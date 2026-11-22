@@ -1,0 +1,22 @@
+data/
+# 密钥与本地环境配置（DeepSeek API Key 在 data/llm.env；即使以后不再忽略 data/ 也不能提交）
+*.env
+.env*
+!.env.example
+data/llm.env
+node_modules/
+.DS_Store
+# Flink 生成物
+streaming/flink/jobs/jobs_rendered.sql
+streaming/flink/jobs/out/
+streaming/flink/jobs/fl_test.sql
+# 模型权重与训练/评测产物
+*.pt
+runs/
+# Python 缓存
+__pycache__/
+*.pyc
+# dbt 编译产物与日志
+dbt/target/
+dbt/logs/
+dbt/.user.yml

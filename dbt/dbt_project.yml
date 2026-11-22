@@ -1,0 +1,6 @@
+name: selfdata
+version: "1.0"
+config-version: 2
+profile: selfdata
+model-paths: ["models"]
+target-path: "target"

@@ -1,0 +1,41 @@
+# Flink 独立集群（JobManager + TaskManager），用于 stream.flink 作业提交 SQL 程序。
+# 镜像与作业代码均可替换；集群常驻，用 docker compose down 停止。
+services:
+  jobmanager:
+    image: apache/flink:1.20-scala_2.12-java17
+    container_name: sdc-flink-jobmanager
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    environment:
+      - |
+        FLINK_PROPERTIES=
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        parallelism.default: 1
+        state.checkpoints.dir: file:///opt/flink/checkpoints
+    volumes:
+      - ./jobs:/opt/flink/jobs
+    networks:
+      - flink
+
+  taskmanager:
+    image: apache/flink:1.20-scala_2.12-java17
+    container_name: sdc-flink-taskmanager
+    depends_on:
+      - jobmanager
+    command: taskmanager
+    environment:
+      - |
+        FLINK_PROPERTIES=
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        parallelism.default: 1
+    volumes:
+      - ./jobs:/opt/flink/jobs
+    networks:
+      - flink
+
+networks:
+  flink:
+    driver: bridge

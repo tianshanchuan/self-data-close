@@ -1,0 +1,10 @@
+{
+  "name": "self-data-close",
+  "version": "1.0.0",
+  "private": true,
+  "description": "闭环数据全链路控制台：采集、存储、筛选、清洗标注、训练集、训练、仿真、回流",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

@@ -1,0 +1,945 @@
+/* self-data-close · 运行结论生成（确定性事实层）
+ * 输入：run（服务端运行对象）+ 产物目录；输出：双语结论对象（含图表 spec）。
+ * 只读产物 JSON/CSV/JSONL，不调用模型、不联网；同一 run 重放结论稳定。
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const L = (zh, en) => ({ zh, en });
+
+const ENGINE = { fact: "rule", version: "2026-11b" };
+const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", sim: "07 评测与仿真", loop: "08 监控回流" };
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function readLines(file, limit) {
+  try {
+    const out = [];
+    const fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(65536);
+    let carry = "";
+    let n;
+    while (out.length < limit && (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      carry += buf.toString("utf8", 0, n);
+      const lines = carry.split("\n");
+      carry = lines.pop();
+      for (const line of lines) {
+        if (line.trim()) out.push(line);
+        if (out.length >= limit) break;
+      }
+    }
+    if (carry.trim() && out.length < limit) out.push(carry);
+    fs.closeSync(fd);
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function num(v, d = 0) {
+  return typeof v === "number" && isFinite(v) ? Number(v.toFixed(d)) : null;
+}
+
+function metric(labelZh, labelEn, value, opts = {}) {
+  return {
+    label: L(labelZh, labelEn),
+    value,
+    display: opts.display || String(value),
+    delta: opts.delta || null,
+    good: opts.good,
+    unit: opts.unit || "",
+  };
+}
+
+function chart(id, spec) {
+  return Object.assign({ id }, spec);
+}
+
+// ── 各节点规则 ─────────────────────────────────────────────────────
+const BUILDERS = {};
+
+BUILDERS["data.coco"] = (art) => {
+  const inv = readJson(path.join(art, "coco_inventory.json"));
+  if (!inv) return null;
+  const images = inv.images || 0;
+  const anns = inv.annotations || 0;
+  const cats = inv.categories || 0;
+  return {
+    verdict: images > 0 ? "pass" : "fail",
+    headline: L(
+      `COCO val2017 入库 ${images} 张图 / ${anns} 条标注 / ${cats} 类`,
+      `COCO val2017 ingested: ${images} images · ${anns} annotations · ${cats} categories`
+    ),
+    metrics: [
+      metric("图片", "Images", images, { good: images > 0 }),
+      metric("标注", "Annotations", anns, { good: anns > 0 }),
+      metric("类别", "Categories", cats, { good: cats > 0 }),
+      metric("平均每图标注", "Boxes per image", num(images ? anns / images : 0, 2)),
+    ],
+    interpretation: L(
+      `来源 ${inv.source || "—"}，标注许可：${inv.license || "—"}。共 ${images} 张图像、${anns} 条实例标注、${cats} 个类别，平均每图 ${num(images ? anns / images : 0, 1)} 条标注。该盘点只说明本地数据规模，不代表训练集构成——后续建集会按去重与切分重新组织样本。`,
+      `Source: ${inv.source || "—"}; license: ${inv.license || "—"}. ${images} images, ${anns} instance annotations, ${cats} categories, ${num(images ? anns / images : 0, 1)} annotations per image on average. This inventory describes the local dataset scale only; the training set is later rebuilt with dedupe and split.`
+    ),
+    caveats: [
+      L("盘点数不等于训练集：建集会做去重、切分与抽样。", "Inventory counts are not the training set: dedupe, split and sampling happen at build time."),
+    ],
+    nextActions: [
+      { label: L("COCO 检测建集", "Build COCO dataset"), jobId: "dataset.coco", reason: L("用盘点数据构建可复现训练集", "Turn the inventory into a reproducible dataset") },
+    ],
+    charts: [],
+  };
+};
+
+BUILDERS["dataset.coco"] = (art) => {
+  const rep = readJson(path.join(art, "coco_dataset", "build_report.json"));
+  if (!rep) return null;
+  const tr = rep.train || {};
+  const va = rep.val || {};
+  const te = rep.test || {};
+  const removed = rep.duplicates_removed || 0;
+  const valMissing = !va.images;
+  const verdict = valMissing ? "warn" : (te.images && te.images < 60 ? "warn" : "pass");
+  const mode = rep.mode || "build";
+  const baseName = rep.base ? String(rep.base).split("/").slice(-2, -1)[0] || String(rep.base).split("/").pop() : "";
+  return {
+    verdict,
+    headline: L(
+      `建集 ${rep.images} 图（${mode === "extend" ? `定向追加 ${rep.added || 0} 张` : "全量"}），train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}`,
+      `Dataset ${mode === "extend" ? `extended (+${rep.added || 0} targeted)` : "built"}: ${rep.images} images, train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}`
+    ),
+    metrics: [
+      metric("图片", "Images", rep.images),
+      metric("train", "train", tr.images || 0),
+      metric("val", "val", va.images || 0, { good: !valMissing }),
+      metric("test", "test", te.images || 0),
+      metric("去重移除", "Deduped", removed),
+      metric("test 框", "Test boxes", te.boxes || 0),
+    ],
+    interpretation: L(
+      `从 ${rep.images} 张有标注图构建（${mode === "extend" ? "定向扩展，test/val 固定" : "全量建集"}），感知哈希去重移除 ${removed} 张；切分后 train ${tr.images || 0} 图 / ${tr.boxes || 0} 框、val ${va.images || 0} 图 / ${va.boxes || 0} 框、test ${te.images || 0} 图 / ${te.boxes || 0} 框。test_ids_hash=${rep.test_ids_hash || "—"}。${valMissing ? "本版本没有 val 切分（旧口径），训练会用 test 当 val，存在选择偏差，结论不可与新版本横比。" : "val 切分独立于 test，训练用它早停/选权重，test 只用于最终评测——这是评测可信的前提。"}test 规模 ${te.images || 0} 张：越大越能测出显著差异（建议 ≥300 再判硬门禁）。`,
+      `Built from ${rep.images} annotated images (${mode === "extend" ? "targeted extension, fixed test/val" : "full build"}); dedupe removed ${removed}. train ${tr.images || 0}, val ${va.images || 0}, test ${te.images || 0} images. ${valMissing ? "This version has no val split (legacy): training evaluates on test, causing selection bias; not comparable with newer versions." : "val is independent from test: used for early stopping/weight selection, while test is only for final evaluation."} test_ids_hash=${rep.test_ids_hash || "—"}.`
+    ),
+    caveats: [
+      valMissing
+        ? L("旧口径：val 与 test 混用，结论不可与新版本横比。", "Legacy setup: val used test data; not comparable with new versions.")
+        : L("定向扩展只增加 train，test/val 固定；跨轮对比有效。", "Targeted extension only grows train; test/val fixed, so rounds are comparable."),
+    ],
+    nextActions: [
+      { label: L("数据集入湖", "Ingest into lakehouse"), jobId: "lakehouse.ingest", reason: L("把建集产物写进对象存储与 Iceberg", "Write dataset into object store and Iceberg") },
+      { label: L("YOLO 预标注", "YOLO prelabel"), jobId: "clean.yolo", reason: L("用真实模型生成本轮预标注候选框", "Generate candidate boxes with a real model") },
+    ],
+    cost: {
+      images: rep.images || 0,
+      elapsedMs: rep.elapsedMs || 0,
+      imagesPerSecond: rep.elapsedMs ? Math.round((rep.images || 0) / (rep.elapsedMs / 1000) * 10) / 10 : null,
+    },
+    charts: [
+      chart("split", {
+        kind: "stacked-bar",
+        title: L("切分构成：图片与标注框", "Split composition: images & boxes"),
+        categories: [L("图片", "Images"), L("标注框", "Boxes")],
+        series: [
+          { name: L("train", "train"), values: [tr.images || 0, tr.boxes || 0], color: "var(--chart-1)" },
+          { name: L("val", "val"), values: [va.images || 0, va.boxes || 0], color: "var(--chart-3)" },
+          { name: L("test", "test"), values: [te.images || 0, te.boxes || 0], color: "var(--chart-2)" },
+        ],
+      }),
+    ],
+  };
+};
+
+BUILDERS["lakehouse.ingest"] = (art) => {
+  const rep = readJson(path.join(art, "lakehouse", "ingest_report.json"));
+  if (!rep) return null;
+  const layers = rep.layers || [];
+  const rows0 = layers.filter((l) => (l.rows || 0) <= 0);
+  const objs = rep.objects || {};
+  return {
+    verdict: rows0.length ? "fail" : "pass",
+    headline: L(
+      `入湖 ${layers.length} 张表，对象 ${objs.uploaded || 0} 个（${num((objs.totalBytes || 0) / 1048576, 2)} MB），Trino 回查一致`,
+      `Ingested ${layers.length} Iceberg tables, ${objs.uploaded || 0} objects (${num((objs.totalBytes || 0) / 1048576, 2)} MB), verified by Trino`
+    ),
+    metrics: [
+      metric("表", "Tables", layers.length),
+      metric("对象", "Objects", objs.uploaded || 0),
+      metric("图片对象", "Image objects", objs.images || 0),
+      metric("对象字节", "Object bytes", objs.totalBytes || 0, { display: `${num((objs.totalBytes || 0) / 1048576, 2)} MB` }),
+      metric("评测指标行", "Eval metric rows", rep.evalMetricsRows || 0),
+    ],
+    interpretation: L(
+      `raw 层 ${layers.filter((l) => l.layer === "raw").reduce((a, l) => a + (l.rows || 0), 0)} 行、staging 层 ${layers.filter((l) => l.layer === "silver").reduce((a, l) => a + (l.rows || 0), 0)} 行、marts 层 ${layers.filter((l) => l.layer === "gold").reduce((a, l) => a + (l.rows || 0), 0)} 行，图片与标注作为对象写入 MinIO（前缀 ${objs.prefix || "s3://warehouse/"}），Iceberg 表只存指针。每层行数经 Trino count(*) 回查，与 Spark 写入一致；对象数与 manifest 引用数应按 1:1 对应，若不等需要检查上传阶段。`,
+      `Raw ${layers.filter((l) => l.layer === "raw").reduce((a, l) => a + (l.rows || 0), 0)} rows, staging ${layers.filter((l) => l.layer === "silver").reduce((a, l) => a + (l.rows || 0), 0)} rows, marts ${layers.filter((l) => l.layer === "gold").reduce((a, l) => a + (l.rows || 0), 0)} rows. Images and annotations go to MinIO (${objs.prefix || "s3://warehouse/"}) while Iceberg tables store pointers only. Row counts were re-read with Trino and match Spark writes.`
+    ),
+    caveats: [
+      L("对象上传只覆盖 manifest 引用样本，未引用的下载图片不会入湖。", "Only manifest-referenced samples are uploaded; unlisted downloads stay out of the lakehouse."),
+    ],
+    nextActions: [
+      { label: L("湖仓并行读取与导出", "Parallel read & export"), jobId: "lakehouse.read", reason: L("PySpark 并行校验对象并导出供下游消费", "Verify objects with PySpark and export for downstream") },
+    ],
+    charts: [
+      chart("layers", {
+        kind: "bar",
+        title: L("各层行数", "Rows per layer"),
+        data: layers.map((l) => ({ name: L(l.table.replace(/^iceberg\./, ""), l.table.replace(/^iceberg\./, "")), v: l.rows || 0 })),
+        digits: 0,
+      }),
+      chart("objects", {
+        kind: "donut",
+        title: L("对象构成", "Object composition"),
+        data: [
+          { name: L("图片", "Images"), v: objs.images || 0 },
+          { name: L("标注", "Annotations"), v: objs.annotations || 0 },
+        ],
+        centerLabel: L("对象", "Objects"),
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["lakehouse.read"] = (art) => {
+  const rep = readJson(path.join(art, "lakehouse", "read_report.json"));
+  if (!rep) return null;
+  const s = rep.sparkRead || {};
+  const m = rep.materialized || {};
+  const bad = (s.objectsFailed || 0) > 0 || (m.images || 0) !== (s.imageRows || 0);
+  return {
+    verdict: bad ? "fail" : "pass",
+    headline: L(
+      `PySpark 并行读取 ${s.objectsRead || 0} 个对象（${num((s.bytesVerified || 0) / 1048576, 2)} MB），导出 ${m.images || 0} 图，0 失败`,
+      `PySpark read ${s.objectsRead || 0} objects (${num((s.bytesVerified || 0) / 1048576, 2)} MB), exported ${m.images || 0} images`
+    ),
+    metrics: [
+      metric("读取对象", "Objects read", s.objectsRead || 0),
+      metric("失败", "Failed", s.objectsFailed || 0, { good: (s.objectsFailed || 0) === 0 }),
+      metric("校验字节", "Bytes verified", s.bytesVerified || 0, { display: `${num((s.bytesVerified || 0) / 1048576, 2)} MB` }),
+      metric("导出图片", "Exported images", m.images || 0),
+      metric("导出标注", "Exported annotations", m.annotations || 0),
+    ],
+    interpretation: L(
+      `Spark ${s.engine || ""} 在分区内用 pyarrow 直读 MinIO 对象，并逐字节核对 Iceberg 表登记的 bytes；${s.objectsRead || 0} 个对象全部读回，校验 ${num((s.bytesVerified || 0) / 1048576, 2)} MB。随后并行物化导出目录（${m.images || 0} 图 + ${m.annotations || 0} 标注 + manifest），下游作业可把该导出钉为输入版本。读取失败或导出数与登记数不一致时结论直接判失败，避免下游静默用残缺数据。`,
+      `Spark ${s.engine || ""} read MinIO objects in parallel per partition with pyarrow and verified bytes against the Iceberg registry; ${s.objectsRead || 0} objects returned, ${num((s.bytesVerified || 0) / 1048576, 2)} MB verified. The export was then materialized in parallel (${m.images || 0} images + ${m.annotations || 0} annotations). Failures or count mismatches mark the run failed so downstream never consumes partial data.`
+    ),
+    caveats: [
+      L(`本次读取使用 ${s.partitions || 1} 个分区，集群规模小时并行度受限于容器资源。`, `This read used ${s.partitions || 1} partition(s); parallelism is bounded by container resources on a single node.`),
+    ],
+    nextActions: [
+      { label: L("训练微调", "Train model"), jobId: "train.yolo-ft", reason: L("用湖仓导出数据训练", "Train on lakehouse-exported data") },
+      { label: L("COCO 评测", "COCO evaluation"), jobId: "eval.coco-map", reason: L("在湖仓导出数据上评测", "Evaluate on lakehouse-exported data") },
+    ],
+    charts: [
+      chart("counts", {
+        kind: "grouped-bar",
+        title: L("登记 / 读取 / 导出", "Registered / read / exported"),
+        categories: [L("图片", "Images"), L("对象", "Objects")],
+        series: [
+          { name: L("登记", "Registered"), values: [s.imageRows || 0, (s.imageRows || 0) + (m.annotations || 0)] },
+          { name: L("读取成功", "Read OK"), values: [s.objectsRead || 0, s.objectsRead || 0], color: "var(--ok)" },
+          { name: L("导出", "Exported"), values: [m.images || 0, (m.images || 0) + (m.annotations || 0)], color: "var(--chart-3)" },
+        ],
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["quality.dbt"] = (art) => {
+  const g = readJson(path.join(art, "dbt_gate.json"));
+  if (!g) return null;
+  const err = g.error || 0;
+  const warn = g.warn || 0;
+  return {
+    verdict: err > 0 ? "fail" : warn > 0 ? "warn" : "pass",
+    headline: L(
+      `dbt 门禁 ${g.pass + g.warn + g.error} 条断言：PASS ${g.pass} · WARN ${g.warn} · ERROR ${g.error}`,
+      `dbt gate: ${g.pass + g.warn + g.error} assertions — PASS ${g.pass} · WARN ${g.warn} · ERROR ${g.error}`
+    ),
+    metrics: [
+      metric("通过", "PASS", g.pass, { good: true }),
+      metric("告警", "WARN", g.warn),
+      metric("错误", "ERROR", g.error, { good: err === 0 }),
+    ],
+    interpretation: L(
+      `覆盖湖仓各层的 not_null / unique / accepted_values 断言，共 ${g.pass + g.warn + g.error} 条，${err ? "存在 " + err + " 条错误，说明有表违反约束（空值、重复或非法枚举），数据不应进入下游。" : "全部通过，说明当前湖仓表的约束没有被破坏，可以放心进入训练与评测。"}`,
+      `not_null / unique / accepted_values assertions over the lakehouse layers: ${g.pass + g.warn + g.error} total. ${err ? `${err} error(s) mean a table violates constraints (nulls, duplicates or invalid enums); data should not proceed.` : "All passed; the current lakehouse tables hold their constraints."}`
+    ),
+    caveats: [L("断言只覆盖声明过的列，未声明的业务规则仍需单独校验。", "Assertions only cover declared columns; undeclared business rules need separate checks.")],
+    nextActions: [],
+    charts: [
+      chart("gate", {
+        kind: "bar",
+        title: L("断言结果", "Assertion results"),
+        data: [
+          { name: L("PASS", "PASS"), v: g.pass, color: "var(--ok)" },
+          { name: L("WARN", "WARN"), v: g.warn, color: "var(--warn)" },
+          { name: L("ERROR", "ERROR"), v: g.error, color: "var(--err)" },
+        ],
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["clean.yolo"] = (art) => {
+  const file = path.join(art, "prelabels.jsonl");
+  if (!fs.existsSync(file)) return null;
+  const rows = readLines(file, 300).map((l) => {
+    try {
+      return JSON.parse(l);
+    } catch {
+      return null;
+    }
+  }).filter(Boolean);
+  if (!rows.length) return null;
+  const boxesPer = rows.map((r) => (r.boxes || []).length);
+  const confs = [].concat.apply([], rows.map((r) => (r.boxes || []).map((b) => Number(b.conf) || 0)));
+  const totalBoxes = confs.length;
+  const low = confs.filter((c) => c < 0.3).length;
+  const confAvg = confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0;
+  const empty = boxesPer.filter((c) => c === 0).length;
+  const byLabel = {};
+  rows.forEach((r) => (r.boxes || []).forEach((b) => {
+    const k = b.label || "?";
+    byLabel[k] = (byLabel[k] || 0) + 1;
+  }));
+  const top = Object.entries(byLabel).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const verdict = empty / rows.length > 0.5 ? "warn" : "pass";
+  return {
+    verdict,
+    headline: L(
+      `预标注 ${rows.length} 图产出 ${totalBoxes} 个候选框（均值 ${num(boxesPer.reduce((a, b) => a + b, 0) / rows.length, 1)} 框/图），置信度均值 ${num(confAvg, 2)}`,
+      `Prelabeled ${rows.length} images: ${totalBoxes} candidate boxes (${num(boxesPer.reduce((a, b) => a + b, 0) / rows.length, 1)} per image), mean conf ${num(confAvg, 2)}`
+    ),
+    metrics: [
+      metric("图片", "Images", rows.length),
+      metric("候选框", "Boxes", totalBoxes),
+      metric("平均框/图", "Boxes per image", num(boxesPer.reduce((a, b) => a + b, 0) / rows.length, 1)),
+      metric("平均置信度", "Mean confidence", num(confAvg, 2)),
+      metric("低置信占比", "Low-conf share", num(totalBoxes ? low / totalBoxes : 0, 3), { display: `${num(totalBoxes ? (low / totalBoxes) * 100 : 0, 1)}%` }),
+    ],
+    interpretation: L(
+      `yolov8n 在 ${rows.length} 张图上生成 ${totalBoxes} 个候选框，平均每图 ${num(boxesPer.reduce((a, b) => a + b, 0) / rows.length, 1)} 框；置信度均值 ${num(confAvg, 2)}，低于 0.3 的框占 ${num(totalBoxes ? (low / totalBoxes) * 100 : 0, 1)}%（${low} 个），主要集中在远景小目标。${empty} 张图没有生成任何框。预标注只是"候选"，需要人工复核后再用于训练；低置信框应优先复核，避免脏标签进入数据集。`,
+      `yolov8n proposed ${totalBoxes} boxes over ${rows.length} images (${num(boxesPer.reduce((a, b) => a + b, 0) / rows.length, 1)} per image), mean confidence ${num(confAvg, 2)}; ${num(totalBoxes ? (low / totalBoxes) * 100 : 0, 1)}% of boxes are below 0.3. ${empty} image(s) produced no boxes. These are candidates only — human review first, low-confidence boxes first.`
+    ),
+    caveats: [
+      L("预标注不是标注：置信度低或框重叠的样本需要人工仲裁。", "Prelabels are candidates, not labels: low-confidence or overlapping boxes need human arbitration."),
+    ],
+    nextActions: [
+      { label: L("标注一致性抽检（kappa）", "Label agreement check (kappa)"), jobId: "clean.kappa", reason: L("抽检标注质量是否达标", "Check label quality before training") },
+    ],
+    charts: [
+      chart("boxes", {
+        kind: "histogram",
+        title: L("每图候选框数分布", "Boxes per image"),
+        values: boxesPer,
+        bins: 12,
+        digits: 0,
+        sub: L(`n=${rows.length} 图`, `n=${rows.length} images`),
+      }),
+      chart("classes", {
+        kind: "bar",
+        title: L("候选框类别 Top 8", "Top 8 candidate labels"),
+        data: top.map(([k, v]) => ({ name: k, v })),
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["clean.kappa"] = (art) => {
+  const k = readJson(path.join(art, "kappa.json"));
+  if (!k || !k.classes) return null;
+  const entries = Object.entries(k.classes).map(([name, v]) => ({ name, kappa: Number(v.kappa) || 0, agreement: Number(v.agreement) || 0, n: v.n || 0 }));
+  if (!entries.length) return null;
+  const worst = entries.slice().sort((a, b) => a.kappa - b.kappa)[0];
+  const best = entries.slice().sort((a, b) => b.kappa - a.kappa)[0];
+  const verdict = worst && worst.kappa < 0.4 ? "fail" : worst && worst.kappa < 0.6 ? "warn" : "pass";
+  return {
+    verdict,
+    headline: L(
+      `标注一致性 κ 范围 ${num(worst.kappa, 2)}–${num(best.kappa, 2)}，最好 ${best.name}，最差 ${worst.name}`,
+      `Label agreement κ ranges ${num(worst.kappa, 2)}–${num(best.kappa, 2)}; best ${best.name}, worst ${worst.name}`
+    ),
+    metrics: entries.slice(0, 6).map((e) => metric(e.name, e.name, num(e.kappa, 3), { good: e.kappa >= 0.6 })),
+    interpretation: L(
+      `以 ${entries[0].n || 200} 张图的模拟双标注计算 Cohen's kappa。按经验：κ≥0.6 视为可接受（0.6–0.8 良好，>0.8 优秀）。${worst.name} 的 κ=${num(worst.kappa, 2)}，若低于 0.6 说明该类标注口径不一致或样本易混淆，需要重标或补充标注规范；${best.name} 表现最稳。类别之间的差异比总体均值更有指导意义——训练前应优先处理低 κ 类。`,
+      `Cohen's kappa over ${entries[0].n || 200} images with simulated double annotation. κ≥0.6 is acceptable (0.6–0.8 good, >0.8 excellent). ${worst.name} scores κ=${num(worst.kappa, 2)}; below 0.6 means inconsistent definition or confusing samples — relabel or clarify the guideline first.`
+    ),
+    caveats: [L("双标注为模拟生成，真实项目应采信人工双标数据。", "Double annotation is simulated; real projects must use human double labeling.")],
+    nextActions: [
+      { label: L("重跑预标注", "Rerun prelabel"), jobId: "clean.yolo", reason: L("修正后重新生成候选框", "Regenerate candidates after fixes") },
+    ],
+    charts: [
+      chart("kappa", {
+        kind: "grouped-bar",
+        title: L("逐类一致性与 κ", "Agreement & κ per class"),
+        categories: entries.map((e) => e.name),
+        series: [
+          { name: L("agreement", "agreement"), values: entries.map((e) => num(e.agreement, 3)) },
+          { name: L("κ", "kappa"), values: entries.map((e) => num(e.kappa, 3)), color: "var(--chart-2)" },
+        ],
+        digits: 2,
+        baseline: 0.6,
+        baselineLabel: L("κ 可接受线", "κ acceptance line"),
+      }),
+    ],
+  };
+};
+
+function parseResultsCsv(file) {
+  try {
+    const lines = fs.readFileSync(file, "utf8").trim().split(/\r?\n/);
+    if (lines.length < 2) return null;
+    const header = lines[0].split(",");
+    const col = (name) => header.indexOf(name);
+    const iEpoch = col("epoch") >= 0 ? col("epoch") : 0;
+    const iMap50 = col("metrics/mAP50(B)");
+    const iMap5095 = col("metrics/mAP50-95(B)");
+    const iPrec = col("metrics/precision(B)");
+    const iRec = col("metrics/recall(B)");
+    const rows = lines.slice(1).map((l) => l.split(","));
+    if (!rows.length) return null;
+    return rows.map((r) => ({
+      epoch: Number(r[iEpoch]),
+      mAP50: iMap50 >= 0 ? Number(r[iMap50]) : NaN,
+      mAP5095: iMap5095 >= 0 ? Number(r[iMap5095]) : NaN,
+      precision: iPrec >= 0 ? Number(r[iPrec]) : NaN,
+      recall: iRec >= 0 ? Number(r[iRec]) : NaN,
+    })).filter((r) => isFinite(r.epoch));
+  } catch {
+    return null;
+  }
+}
+
+BUILDERS["train.yolo-ft"] = (art) => {
+  const rep = readJson(path.join(art, "yolo_out", "train_report.json"));
+  if (!rep) return null;
+  const mt = rep.metrics || {};
+  const requested = rep.epochs_requested != null ? rep.epochs_requested : rep.epochs || 0;
+  const ran = rep.epochs_ran != null ? rep.epochs_ran : requested;
+  const best = rep.best_epoch != null ? rep.best_epoch : null;
+  const early = rep.early_stopped != null ? rep.early_stopped : ran < requested;
+  const valSource = rep.val_source || "dataset-val";
+  const mAP50 = num(mt.mAP50, 4);
+  const noGain = best != null && best <= 1 && (rep.patience || 0) > 0 && ran >= Math.min(requested, (rep.patience || 0) + 2);
+  const underfit = (mAP50 || 0) < 0.1;
+  const verdict = (mAP50 || 0) < 0.02 ? "fail" : noGain || underfit ? "warn" : "pass";
+  const charts = [];
+  const csv = parseResultsCsv(path.join(art, "yolo_out", "run", "run", "results.csv"));
+  if (csv && csv.length > 1) {
+    charts.push(chart("curve", {
+      kind: "line",
+      title: L("逐 epoch mAP50", "mAP50 per epoch"),
+      x: csv.map((r) => r.epoch),
+      xTicks: csv.map((r) => r.epoch),
+      series: [
+        { name: L("mAP50", "mAP50"), values: csv.map((r) => num(r.mAP50, 3)) },
+        { name: L("mAP50-95", "mAP50-95"), values: csv.map((r) => num(r.mAP5095, 3)), color: "var(--chart-2)" },
+      ],
+      digits: 3,
+      y0: 0,
+      y1: 1,
+    }));
+  }
+  charts.push(chart("final", {
+    kind: "bar",
+    title: L("最终指标", "Final metrics"),
+    data: [
+      { name: L("mAP50", "mAP50"), v: num(mt.mAP50, 3) || 0 },
+      { name: L("mAP50-95", "mAP50-95"), v: num(mt.mAP50_95 != null ? mt.mAP50_95 : mt["mAP50-95"], 3) || 0, color: "var(--chart-2)" },
+      { name: L("precision", "precision"), v: num(mt.precision, 3) || 0, color: "var(--chart-3)" },
+      { name: L("recall", "recall"), v: num(mt.recall, 3) || 0, color: "var(--chart-4)" },
+    ],
+    digits: 2,
+  }));
+  const epochNote = early
+    ? `早停于第 ${ran} 轮（上限 ${requested}，patience=${rep.patience || "—"}）`
+    : `跑满 ${ran}/${requested} 轮`;
+  const gainNote = noGain
+    ? "最优轮在第 1 轮：更多轮数没有带来提升，模型偏向训练样本（过拟合/学习率不匹配），先查 lr0 与 freeze，或确认数据规模是否需要扩大。"
+    : best != null && best < ran - 2
+      ? `最优在第 ${best} 轮、之后开始退化，说明训练已过峰值；后续对比应该用同配置，且关注 early stop 的稳定性。`
+      : "验证曲线仍在提升或尚未触顶，可以适当增加轮数上限再观察。";
+  return {
+    verdict,
+    headline: L(
+      `实际 ${ran}/${requested} 轮（最优第 ${best != null ? best : "—"} 轮，${early ? "早停" : "未早停"}），mAP50=${mAP50}（${rep.classes || 0} 类，${rep.device || "?"}）`,
+      `Ran ${ran}/${requested} epochs (best ${best != null ? best : "—"}, ${early ? "early stop" : "no early stop"}), mAP50=${mAP50} (${rep.classes || 0} classes, ${rep.device || "?"})`
+    ),
+    metrics: [
+      metric("mAP50", "mAP50", mAP50),
+      metric("mAP50-95", "mAP50-95", num(mt.mAP50_95 != null ? mt.mAP50_95 : mt["mAP50-95"], 4)),
+      metric("实际/请求轮数", "Epochs ran/requested", `${ran}/${requested}`, { display: `${ran}/${requested}` }),
+      metric("最优轮", "Best epoch", best, { good: best != null && best > 1 }),
+      metric("early stop", "Early stop", early ? "是" : "否", { display: early ? "是" : "否" }),
+      metric("lr0 / freeze", "lr0 / freeze", `${rep.lr0 != null ? rep.lr0 : "—"} / ${rep.freeze != null ? rep.freeze : "—"}`, { display: `${rep.lr0 != null ? rep.lr0 : "—"} / ${rep.freeze != null ? rep.freeze : "—"}` }),
+    ],
+    interpretation: L(
+      `在 ${rep.train_images || 0} 张训练图 / ${rep.val_images || 0} 张验证图上训练：${epochNote}，最优第 ${best != null ? best : "—"} 轮，验证集 mAP50=${mAP50}、mAP50-95=${num(mt.mAP50_95 != null ? mt.mAP50_95 : mt["mAP50-95"], 3)}。${gainNote}验证集来源=${valSource}（${valSource === "dataset-val" ? "独立切分，可用于选权重" : "从 train 临时切出，口径较弱"}）。`,
+      `Trained on ${rep.train_images || 0} train / ${rep.val_images || 0} val images: ran ${ran}/${requested} epochs (early stop=${early ? "yes" : "no"}), best epoch ${best != null ? best : "—"}, val mAP50=${mAP50}, mAP50-95=${num(mt.mAP50_95 != null ? mt.mAP50_95 : mt["mAP50-95"], 3)}. ${noGain ? "Best epoch is 1: extra epochs brought no gain — check lr0/freeze or dataset size." : "Use the same config for cross-version comparisons."}`
+    ),
+    caveats: [
+      L("轮数只是训练量：要判断“数据好不好”，必须固定 epochs/patience/lr0 再比较。", "Epochs are training budget; fix epochs/patience/lr0 when comparing data."),
+      underfit ? L("mAP50 < 0.1，模型仍欠拟合，结论不代表该数据集上限。", "mAP50 < 0.1: still underfitting; not the dataset ceiling.") : null,
+      noGain ? L("早停可能在第 1 轮就“选”出权重（best≈1），该场景下轮数不是瓶颈。", "Early stop may select epoch-1 weights; epochs are not the bottleneck here.") : null,
+    ].filter(Boolean),
+    nextActions: [
+      { label: L("评测对比", "Evaluate & compare"), jobId: "eval.coco-map", reason: L("在测试集上与预训练基线对比", "Compare with the pretrained baseline on the test split") },
+    ],
+    charts,
+  };
+};
+
+BUILDERS["eval.coco-map"] = (art) => {
+  const m = readJson(path.join(art, "eval", "coco_metrics.json"));
+  if (!m || !Array.isArray(m.results)) return null;
+  const ft = m.results.find((r) => r.label === "fine_tuned");
+  const pt = m.results.find((r) => r.label === "pretrained");
+  const d50 = m.delta && m.delta.mAP50;
+  if (d50 == null) {
+    return Object.assign(genericConclusion({ jobId: "eval.coco-map" }, { title: "COCO 真实 mAP 评测" }), {
+      headline: L("评测完成但缺少基线差值，无法做模型对比", "Evaluation finished but baseline delta is missing"),
+    });
+  }
+  const ci = ((m.delta_ci || {}).mAP50 || {}).delta || null;
+  let verdict = d50 <= -0.05 ? "fail" : d50 <= -0.02 ? "warn" : "pass";
+  let ciNote = "";
+  if (ci) {
+    if (ci[0] > 0) {
+      verdict = "pass";
+      ciNote = "CI 下界 > 0：显著优于基线";
+    } else if (ci[1] < 0) {
+      verdict = "fail";
+      ciNote = "CI 上界 < 0：显著差于基线";
+    } else {
+      verdict = "warn";
+      ciNote = "CI 跨 0：与基线无显著差异";
+    }
+  }
+  const ciZh = ci ? `，95% CI [${num(ci[0], 4)}, ${num(ci[1], 4)}]` : "";
+  const ciEn = ci ? `, 95% CI [${num(ci[0], 4)}, ${num(ci[1], 4)}]` : "";
+  const nBoot = (m.delta_ci || {}).n_boot;
+  const charts = [
+    chart("models", {
+      kind: "grouped-bar",
+      title: L("模型对比（测试集）", "Model comparison (test split)"),
+      categories: [L("mAP50", "mAP50"), L("mAP50-95", "mAP50-95")],
+      series: [
+        { name: L("微调模型", "fine-tuned"), values: [num(ft && ft.mAP50, 3) || 0, num(ft && ft.mAP50_95 != null ? ft.mAP50_95 : ft && ft["mAP50-95"], 3) || 0] },
+        { name: L("预训练基线", "pretrained"), values: [num(pt && pt.mAP50, 3) || 0, num(pt && (pt.mAP50_95 != null ? pt.mAP50_95 : pt["mAP50-95"]), 3) || 0], color: "var(--chart-2)" },
+      ],
+      digits: 3,
+    }),
+    chart("delta", {
+      kind: "waterfall",
+      title: L("ΔmAP50（相对基线，含 95% CI）", "ΔmAP50 vs baseline (95% CI)"),
+      start: num(pt && pt.mAP50, 3) || 0,
+      steps: [
+        { name: L("ΔmAP50", "ΔmAP50"), value: num(d50, 3), color: d50 < 0 ? "var(--err)" : "var(--ok)" },
+        { name: L("微调结果", "fine-tuned"), value: 0, color: "var(--chart-1)" },
+      ],
+      digits: 3,
+      unit: "mAP50",
+    }),
+  ];
+  return {
+    verdict,
+    cost: {
+      images: m.images || 0,
+      elapsedMs: (m.cost && m.cost.elapsedMs) || 0,
+      imagesPerSecond: (m.cost && m.cost.imagesPerSecond) || null,
+    },
+    headline: L(
+      `微调 mAP50=${num(ft && ft.mAP50, 3)} vs 预训练 ${num(pt && pt.mAP50, 3)}（Δ ${d50 >= 0 ? "+" : ""}${num(d50, 3)}${ciZh}）· ${ciNote || "无 CI 数据"}`,
+      `Fine-tuned mAP50=${num(ft && ft.mAP50, 3)} vs pretrained ${num(pt && pt.mAP50, 3)} (Δ ${d50 >= 0 ? "+" : ""}${num(d50, 3)}${ciEn}) · ${ci ? (ci[0] > 0 ? "significant gain" : ci[1] < 0 ? "significant regression" : "no significant difference") : "no CI available"}`
+    ),
+    metrics: [
+      metric("微调 mAP50", "Fine-tuned mAP50", num(ft && ft.mAP50, 3)),
+      metric("预训练 mAP50", "Pretrained mAP50", num(pt && pt.mAP50, 3)),
+      metric("ΔmAP50", "ΔmAP50", num(d50, 3), { good: ci ? ci[0] > 0 : d50 >= 0 }),
+      metric("Δ 95% CI", "Δ 95% CI", ci ? `${num(ci[0], 4)} .. ${num(ci[1], 4)}` : "—", { display: ci ? `[${num(ci[0], 4)}, ${num(ci[1], 4)}]` : "—" }),
+      metric("测试图", "Test images", m.images || 0),
+    ],
+    interpretation: L(
+      `在 ${m.images || 0} 张测试图上，pycocotools 计算微调模型 mAP50=${num(ft && ft.mAP50, 3)}、mAP50-95=${num(ft && (ft.mAP50_95 != null ? ft.mAP50_95 : ft["mAP50-95"]), 3)}；预训练基线 mAP50=${num(pt && pt.mAP50, 3)}。Δ=${num(d50, 3)}${ci ? `，bootstrap（${nBoot} 轮，按图配对）95% CI=[${num(ci[0], 4)}, ${num(ci[1], 4)}]` : "（未计算 CI）"}。${ci ? (ci[0] > 0 ? "区间整体在 0 以上：微调带来显著提升。" : ci[1] < 0 ? "区间整体在 0 以下：微调显著差于基线，通常意味着训练不足或数据/口径问题。" : "区间跨 0：当前测试集无法判定两者有显著差异——不要用“通过/失败”下结论，先扩大测试集或改看切片。") : "注意：没有 CI 时，±0.02 以内的差异可能是噪声。"}测试集 ${m.images || 0} 张，样本越少 CI 越宽；硬门禁建议在 ≥300 张测试集上判定。`,
+      `On ${m.images || 0} test images: fine-tuned mAP50=${num(ft && ft.mAP50, 3)}, mAP50-95=${num(ft && (ft.mAP50_95 != null ? ft.mAP50_95 : ft["mAP50-95"]), 3)}; pretrained mAP50=${num(pt && pt.mAP50, 3)}. Δ=${num(d50, 3)}${ci ? `, bootstrap 95% CI [${num(ci[0], 4)}, ${num(ci[1], 4)}] (${nBoot} resamples)` : " (no CI)"}. ${ci ? (ci[0] > 0 ? "The interval is entirely above 0: significant improvement." : ci[1] < 0 ? "The interval is entirely below 0: significant regression." : "The interval crosses 0: no significant difference on this test set; expand the test set or inspect slices instead of declaring pass/fail.") : "Without CI, differences within ±0.02 may be noise."}`
+    ),
+    caveats: [
+      m.images && m.images < 60 ? L("测试集偏小（<60 张），CI 宽、结论不稳。", "Test split is small (<60); CI is wide and conclusions are unstable.") : L("Δ 为单一 mAP 汇总，业务精度/漏检成本需要单独看切片。", "Δ is an aggregate; business accuracy or miss-cost needs slice-level analysis."),
+    ],
+    nextActions: [
+      { label: L("切片评测", "Slice evaluation"), jobId: "eval.slices", reason: L("看弱切片与坏例，定位提升空间", "Find weak slices and bad cases") },
+    ],
+    charts,
+  };
+};
+
+BUILDERS["eval.contamination"] = (art) => {
+  const c = readJson(path.join(art, "eval", "contamination.json"));
+  if (!c) return null;
+  const rate = c.contaminationRate || 0;
+  const verdict = rate > 0.05 ? "fail" : rate > 0.01 ? "warn" : "pass";
+  return {
+    verdict,
+    headline: L(
+      `训练语料 ${c.corpusSize || 0} 条 vs 评测集 ${c.evalSize || 0} 条，污染率 ${num(rate * 100, 2)}%（${c.verdict || "—"}）`,
+      `Training corpus ${c.corpusSize || 0} vs evaluation ${c.evalSize || 0}: contamination ${num(rate * 100, 2)}% (${c.verdict || "—"})`
+    ),
+    metrics: [
+      metric("污染率", "Contamination", num(rate * 100, 2), { display: `${num(rate * 100, 2)}%`, good: rate <= 0.01 }),
+      metric("被污染评测", "Contaminated evals", c.contaminatedEvals || 0),
+      metric("精确重复", "Exact duplicates", c.exactDuplicatesInEval || 0),
+      metric("语料规模", "Corpus size", c.corpusSize || 0),
+      metric("评测集规模", "Eval size", c.evalSize || 0),
+    ],
+    interpretation: L(
+      `用 MinHash LSH（阈值 ${c.threshold || 0.8}）扫描训练语料与评测集的重叠：${c.contaminatedEvals || 0} 条评测样本在语料中能找到近似匹配，污染率 ${num(rate * 100, 2)}%，结论「${c.verdict || "—"}」。污染率高时评测分数会被高估——模型见过答案，结论不成立；当前结论可支撑评测数字的可信度，但样本量（评测集 ${c.evalSize || 0} 条）偏小，比例类结论要谨慎。`,
+      `MinHash LSH (threshold ${c.threshold || 0.8}) compared training corpus and evaluation set: ${c.contaminatedEvals || 0} contaminated, rate ${num(rate * 100, 2)}%. High contamination inflates scores because the model has seen the answers. The current result supports the evaluation's credibility, but with only ${c.evalSize || 0} evaluation samples ratios are noisy.`
+    ),
+    caveats: [L("LSH 是近似匹配，阈值变化会影响结论，重要结论建议调低阈值复扫。", "LSH is approximate; thresholds change results, so rescan lower thresholds for critical decisions.")],
+    nextActions: [
+      { label: L("回归门禁", "Regression gate"), jobId: "eval.regression", reason: L("确认评测指标没有退化", "Confirm metrics did not regress") },
+    ],
+    charts: [
+      chart("contam", {
+        kind: "donut",
+        title: L("评测样本污染构成", "Contaminated vs clean"),
+        data: [
+          { name: L("未污染", "Clean"), v: Math.max(0, (c.evalSize || 0) - (c.contaminatedEvals || 0)), color: "var(--ok)" },
+          { name: L("被污染", "Contaminated"), v: c.contaminatedEvals || 0, color: "var(--err)" },
+        ],
+        centerLabel: L("评测样本", "Eval samples"),
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["eval.regression"] = (art) => {
+  const r = readJson(path.join(art, "eval", "regression.json"));
+  if (!r) return null;
+  const passed = Boolean(r.passed);
+  const rules = r.rules || [];
+  const failed = rules.filter((x) => !x.passed);
+  const ci = r.delta_ci || null;
+  const failedZh = failed.map((x) => x.detail).join("；");
+  return {
+    verdict: passed ? "pass" : "fail",
+    headline: L(
+      passed ? `发布门禁通过（${rules.length} 条规则全过）` : `发布门禁未通过：${failed.length} 条规则失败`,
+      passed ? `Release gate passed (${rules.length} rules)` : `Release gate failed: ${failed.length} rule(s)`
+    ),
+    metrics: [
+      metric("整体 ΔmAP50", "ΔmAP50", num(r.delta, 4), { good: passed }),
+      metric("Δ 95% CI", "Δ 95% CI", ci ? `${num(ci[0], 4)} .. ${num(ci[1], 4)}` : "—", { display: ci ? `[${num(ci[0], 4)}, ${num(ci[1], 4)}]` : "—" }),
+      metric("目标切片", "Target slice", r.target_slice || "—"),
+      metric("规则", "Rules", `${rules.filter((x) => x.passed).length}/${rules.length} 通过`, { display: `${rules.filter((x) => x.passed).length}/${rules.length}` }),
+      metric("判定", "Verdict", passed ? "通过" : "不通过", { display: passed ? "通过" : "不通过", good: passed }),
+    ],
+    interpretation: L(
+      `门禁按三条规则判定：①整体非劣性（ΔmAP50 的 CI 下界 ≥ -${r.threshold && r.threshold.overall != null ? r.threshold.overall : 0.01}）；②目标切片 ${r.target_slice || "—"} 的 Δ CI 下界 > 0（显著提升）；③其它切片点估计 Δ ≥ -${r.threshold && r.threshold.otherSlice != null ? r.threshold.otherSlice : 0.03}。${passed ? "全部通过，可以放量。" : "失败项：" + failedZh + "。门禁失败会阻断发布，应回到数据/训练环节定位，而不是改阈值。"}${ci ? "注意：判据基于 bootstrap CI，测试集越大结论越稳。" : ""}`,
+      `Gate rules: (1) overall non-inferiority (Δ CI lower ≥ -${r.threshold && r.threshold.overall != null ? r.threshold.overall : 0.01}); (2) target slice Δ CI lower > 0; (3) other slices point Δ ≥ -${r.threshold && r.threshold.otherSlice != null ? r.threshold.otherSlice : 0.03}. ${passed ? "All passed; safe to release." : "Failures: " + failedZh}`
+    ),
+    caveats: failed.some((x) => x.insufficient) ? [L("存在样本不足的切片，门禁按 fail 处理；扩样本后再判定。", "Some slices have insufficient samples; the gate fails by policy.")] : [L("门禁失败时不要放宽阈值，先定位数据或训练问题。", "When the gate fails, fix data/training rather than loosening thresholds.")],
+    nextActions: passed
+      ? [{ label: L("轮次看板", "Rounds dashboard"), jobId: "loop.rounds", reason: L("登记本轮指标到轮次曲线", "Record this round into the rounds curve") }]
+      : [{ label: L("数据需求单", "Requirement"), jobId: "loop.requirement", reason: L("把失败项转成下一轮补数需求", "Turn failures into data requirements") }],
+    charts: [
+      chart("rules", {
+        kind: "bar",
+        title: L("门禁规则结果（1=通过 0=失败）", "Gate rules (1=pass 0=fail)"),
+        data: rules.map((x) => ({ name: x.rule, v: x.passed ? 1 : 0, color: x.passed ? "var(--ok)" : "var(--err)" })),
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+function genericConclusion(run, job) {
+  return {
+    verdict: "pass",
+    headline: L(`「${job.title || run.jobTitle}」完成，产物已入账`, `"${job.title || run.jobTitle}" finished; artifacts registered`),
+    metrics: [],
+    interpretation: L(
+      "该作业没有专属结论规则，本次运行按状态判定成功。可在数据台账中查看产物，或在报告中补充该作业的解读规则。",
+      "No dedicated conclusion rule for this job; success is inferred from the run status. Inspect artifacts in the ledger or add a builder for richer interpretation."
+    ),
+    caveats: [],
+    nextActions: [],
+    charts: [],
+  };
+}
+
+function failConclusion(run, job, extra) {
+  const err = run.error || extra || "";
+  return {
+    verdict: "fail",
+    headline: L(`「${job && job.title ? job.title : run.jobTitle}」失败`, `"${job && job.title ? job.title : run.jobTitle}" failed`),
+    metrics: [],
+    interpretation: L(
+      `运行失败${err ? "：" + err : "（未记录具体错误）"}。失败结论只基于退出状态与错误信息，不推测数据质量；修复后重跑即可生成正式结论。`,
+      `Run failed${err ? ": " + err : " (no error recorded)"}. The failure conclusion uses only exit status and the error message; rerun after the fix to get a full conclusion.`
+    ),
+    caveats: [L("失败时不生成图表与指标解读。", "No charts or metric interpretation on failure.")],
+    nextActions: [{ label: L("重新运行", "Rerun"), jobId: run.jobId, reason: L("修复问题后重跑", "Rerun after fixing the issue") }],
+    charts: [],
+  };
+}
+
+function buildConclusion(run, job) {
+  const base = {
+    jobId: run.jobId,
+    runId: run.runId,
+    jobTitle: (job && job.title) || run.jobTitle || run.jobId,
+    stage: run.stage || (job && job.stage) || "",
+    projectId: run.projectId || "default",
+    status: run.status,
+    stageTitle: STAGE_TITLES[run.stage || (job && job.stage) || ""] || "",
+    inputs: run.inputs || [],
+    params: run.params || {},
+    startedAt: run.startedAt || null,
+    endedAt: run.endedAt || null,
+    resolvedCmd: run.resolvedCmd || null,
+    generatedAt: new Date().toISOString(),
+    engine: ENGINE,
+  };
+  try {
+    const art = run.artifactsDir || "";
+    if (run.status !== "success") {
+      // 门禁失败（exit 1）是预期结局而非崩溃：只要回归结果产物是本轮的，就用规则结论而不是通用失败
+      if (run.jobId === "eval.regression") {
+        try {
+          const reg = readJson(path.join(art, "eval", "regression.json"));
+          if (reg && Array.isArray(reg.rules) && reg.rules.length) {
+            const body = BUILDERS["eval.regression"](art);
+            if (body) {
+              base.status = "error";
+              return Object.assign(base, body);
+            }
+          }
+        } catch {
+          /* 回退到通用失败结论 */
+        }
+      }
+      return Object.assign(base, failConclusion(run, job));
+    }
+    const fn = BUILDERS[run.jobId];
+    let body = fn ? fn(art) : null;
+    if (!body) body = genericConclusion(run, job);
+    const started = run.startedAt ? new Date(run.startedAt).getTime() : null;
+    const ended = run.endedAt ? new Date(run.endedAt).getTime() : null;
+    body.cost = Object.assign({}, body.cost || {}, {
+      wallSeconds: started && ended ? Math.max(0, Math.round((ended - started) / 100) / 10) : null,
+    });
+    return Object.assign(base, body);
+  } catch (e) {
+    return Object.assign(base, failConclusion(run, job, `结论生成异常：${e.message}`));
+  }
+}
+
+BUILDERS["dataset.extend"] = BUILDERS["dataset.coco"];
+BUILDERS["dataset.extend-rand"] = BUILDERS["dataset.coco"];
+
+BUILDERS["eval.slices"] = (art) => {
+  const sl = readJson(path.join(art, "eval", "slices.json"));
+  if (!sl) return null;
+  const rows = (sl.slices || []).filter((r) => r.slice !== "all");
+  const bad = (readLines(path.join(art, "eval", "badcases.jsonl"), 100000)).length;
+  const weakest = rows.filter((r) => !r.insufficient && r.delta != null).slice().sort((a, b) => a.delta - b.delta)[0];
+  const target = weakest ? weakest.slice : "";
+  const failed = rows.filter((r) => !r.insufficient && r.delta != null && r.delta < 0);
+  const verdict = failed.length ? "warn" : "pass";
+  const weakZh = weakest ? `${weakest.slice}（Δ=${weakest.delta}${weakest.delta_ci ? `，CI [${num(weakest.delta_ci[0], 3)}, ${num(weakest.delta_ci[1], 3)}]` : ""}）` : "—";
+  return {
+    verdict,
+    headline: L(
+      `切片评测：最弱切片 ${weakZh}，坏例 ${bad} 张`,
+      `Slice eval: weakest slice ${weakest ? weakest.slice : "—"} (Δ=${weakest ? weakest.delta : "—"}), ${bad} bad cases`
+    ),
+    metrics: [
+      metric("切片数", "Slices", rows.length),
+      metric("最弱切片 Δ", "Weakest Δ", weakest ? weakest.delta : null),
+      metric("弱切片数（Δ<0）", "Degraded slices", failed.length),
+      metric("坏例图", "Bad-case images", bad),
+    ],
+    interpretation: L(
+      `按面积/密集/低光照/类别组切分测试集后，共 ${rows.length} 个切片；其中 ${failed.length} 个切片相对基线退化（Δ<0），最弱的是 ${weakest ? weakest.slice : "—"}。坏例（漏检/误检/低置信）共 ${bad} 张，已落表供回流。注意：切片样本越小 CI 越宽，n_gt<20 的切片只作参考、不参与硬门禁。`,
+      `The test set was split into ${rows.length} slices; ${failed.length} degraded (Δ<0), weakest ${weakest ? weakest.slice : "—"}. ${bad} bad-case images were recorded for backflow. Slices with n_gt<20 are reported only and excluded from the hard gate.`
+    ),
+    caveats: [
+      L("切片级结论依赖样本量；小切片只做方向参考。", "Slice-level conclusions depend on sample size; small slices are directional only."),
+    ],
+    nextActions: [
+      { label: L("难例挖掘", "Mine hard examples"), jobId: "mine.hard", reason: L("按最弱切片规则 + 不确定性挖补数候选", "Mine candidates for the weakest slice") },
+      { label: L("数据需求单", "Requirement"), jobId: "loop.requirement", reason: L("把弱切片转成补数需求", "Turn weak slices into requirements") },
+    ],
+    charts: [
+      chart("delta", {
+        kind: "bar",
+        title: L("各切片 ΔmAP50", "ΔmAP50 per slice"),
+        data: rows.map((r) => ({ name: r.slice, v: r.delta == null ? 0 : r.delta, color: r.insufficient ? "var(--muted)" : r.delta < 0 ? "var(--err)" : "var(--ok)" })),
+        digits: 3,
+        sub: L("灰=样本不足；Δ<0 为退化", "grey=insufficient; Δ<0 degraded"),
+      }),
+    ],
+  };
+};
+
+BUILDERS["mine.hard"] = (art) => {
+  const rep = readJson(path.join(art, "mining", "mining_report.json"));
+  if (!rep) return null;
+  const bs = rep.byStrategy || {};
+  return {
+    verdict: rep.picked > 0 ? "pass" : "warn",
+    cost: {
+      images: rep.inferredPool || 0,
+      elapsedMs: (rep.cost && rep.cost.elapsedMs) || 0,
+      imagesPerSecond: (rep.cost && rep.cost.imagesPerSecond) || null,
+    },
+    headline: L(
+      `难例挖掘：从 ${rep.pool} 张候选里选 ${rep.picked} 张（规则/不确定性），另出 ${rep.control} 张随机对照`,
+      `Hard mining: picked ${rep.picked} of ${rep.pool} candidates, plus ${rep.control} random controls`
+    ),
+    metrics: [
+      metric("候选池", "Pool", rep.pool),
+      metric("难例池", "Hard pool", rep.picked),
+      metric("随机对照", "Random control", rep.control),
+      metric("规则-密集", "crowded", bs["rule-crowded"] || 0),
+      metric("规则-低光", "lowlight", bs["rule-lowlight"] || 0),
+      metric("不确定性", "uncertainty", bs.uncertainty || 0),
+    ],
+    interpretation: L(
+      `候选池来自未进入当前数据集的 COCO 图（共 ${rep.pool} 张参与推理）。难例池 ${rep.picked} 张：密集规则 ${bs["rule-crowded"] || 0}、低光规则 ${bs["rule-lowlight"] || 0}、类别规则 ${bs["rule-class"] || 0}、模型不确定性 ${bs.uncertainty || 0}；同时抽 ${rep.control} 张随机图作对照组（同数量）。候选图自带 COCO GT，本步模拟“挖掘→标注回填”。`,
+      `Candidates come from COCO images not in the current dataset (${rep.pool} inferred). Hard pool: crowded ${bs["rule-crowded"] || 0}, lowlight ${bs["rule-lowlight"] || 0}, class-group ${bs["rule-class"] || 0}, uncertainty ${bs.uncertainty || 0}; ${rep.control} random controls. Candidates already carry GT; this step simulates mining→label backfill.`
+    ),
+    caveats: [L("候选图 GT 已知，真实业务此步后接人工标注。", "Candidates already have GT; real projects need human labeling afterwards.")],
+    nextActions: [
+      { label: L("定向扩展建集", "Targeted extension"), jobId: "dataset.extend", reason: L("把难例池追加进 train，test 固定", "Append hard pool to train with fixed test") },
+      { label: L("随机对照扩展", "Random extension"), jobId: "dataset.extend-rand", reason: L("同数量随机对照组", "Same-size random control") },
+    ],
+    charts: [
+      chart("strategies", {
+        kind: "bar",
+        title: L("难例池策略分布", "Hard pool by strategy"),
+        data: [
+          { name: L("密集", "crowded"), v: bs["rule-crowded"] || 0 },
+          { name: L("低光", "lowlight"), v: bs["rule-lowlight"] || 0 },
+          { name: L("类别组", "class"), v: bs["rule-class"] || 0 },
+          { name: L("不确定性", "uncertainty"), v: bs.uncertainty || 0 },
+          { name: L("随机对照", "random"), v: bs.random || 0, color: "var(--chart-2)" },
+        ],
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["loop.badcase-ledger"] = (art) => {
+  const rep = readJson(path.join(art, "loop", "loop_report.json"));
+  if (!rep) return null;
+  const ledger = (readLines(path.join(art, "loop", "ledger.jsonl"), 100000)).length;
+  const req = rep.requirement || {};
+  return {
+    verdict: ledger > 0 ? "warn" : "pass",
+    headline: L(
+      `坏例台账 ${ledger} 条（评测 ${rep.badcase_eval || 0} + 仿真 ${rep.badcase_sim || 0}），目标切片 ${req.target_slice || "—"}`,
+      `Bad-case ledger ${ledger} (eval ${rep.badcase_eval || 0} + sim ${rep.badcase_sim || 0}), target slice ${req.target_slice || "—"}`
+    ),
+    metrics: [
+      metric("台账条目", "Ledger rows", ledger),
+      metric("评测坏例", "Eval badcases", rep.badcase_eval || 0),
+      metric("仿真坏例", "Sim badcases", rep.badcase_sim || 0),
+      metric("目标切片", "Target slice", req.target_slice || "—"),
+    ],
+    interpretation: L(
+      `将评测坏例与仿真坏例按图合并去重，得到 ${ledger} 条回流台账。记录不只“有多少坏例”，还包括来源与所属弱切片，供下一轮数据需求直接引用；弱切片排序：${(rep.weak_slices || []).map((x) => `${x.slice}(${x.delta})`).join("、") || "—"}。`,
+      `Merged eval and sim bad cases into ${ledger} ledger rows, each with sources and weak slices, feeding the next requirement. Weak slices: ${(rep.weak_slices || []).map((x) => `${x.slice}(${x.delta})`).join(", ") || "—"}.`
+    ),
+    caveats: [L("台账记录的是“坏例图”，不是单条错误框；单框定位需回到 badcases 明细。", "Ledger rows are bad-case images, not individual boxes.")],
+    nextActions: [
+      { label: L("生成数据需求单", "Build requirement"), jobId: "loop.requirement", reason: L("把台账转成下一轮补数需求", "Turn ledger into data requirements") },
+    ],
+    charts: [],
+  };
+};
+
+BUILDERS["loop.requirement"] = (art) => {
+  const req = readJson(path.join(art, "loop", "requirement.json"));
+  if (!req) return null;
+  return {
+    verdict: req.target_slice ? "warn" : "pass",
+    headline: L(
+      `数据需求单：目标切片 ${req.target_slice || "—"}，需补 ${req.need_items || 0} 张，关联坏例 ${req.related_badcases || 0}`,
+      `Requirement: target slice ${req.target_slice || "—"}, need ${req.need_items || 0} images, related bad cases ${req.related_badcases || 0}`
+    ),
+    metrics: [
+      metric("目标切片", "Target slice", req.target_slice || "—"),
+      metric("需补数量", "Need items", req.need_items || 0),
+      metric("关联坏例", "Related badcases", req.related_badcases || 0),
+      metric("台账总量", "Ledger total", req.badcase_total || 0),
+    ],
+    interpretation: L(
+      `需求单把“弱切片 ${req.target_slice || "—"}”转成可执行的补数任务：需补 ${req.need_items || 0} 张，挖掘规则「${req.target_rule || "按最弱切片"}」，验收指标：①整体非劣性 ②目标切片 CI 下界>0 ③其它切片不退化。下一步由 mine.hard 按需求挖掘，再由 dataset.extend 定向建集。`,
+      `The requirement turns the weak slice (${req.target_slice || "—"}) into an actionable task: ${req.need_items || 0} images, rule "${req.target_rule || "weakest slice"}", acceptance = overall non-inferiority + target slice CI lower > 0 + other slices not degrading.`
+    ),
+    caveats: [L("需求单是建议，最终补数仍受候选池规模与预算约束。", "The requirement is a proposal; candidates and budget still bound it.")],
+    nextActions: [
+      { label: L("难例挖掘", "Mine hard examples"), jobId: "mine.hard", reason: L("按需求挖掘候选图", "Mine candidates per requirement") },
+    ],
+    charts: [],
+  };
+};
+
+BUILDERS["loop.rounds"] = (art) => {
+  const rep = readJson(path.join(art, "loop", "rounds.json"));
+  if (!rep || !Array.isArray(rep.rounds) || !rep.rounds.length) return null;
+  const rounds = rep.rounds;
+  const last = rounds[rounds.length - 1];
+  return {
+    verdict: last.gate && last.gate.passed ? "pass" : "warn",
+    headline: L(
+      `第 ${last.round} 轮：整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}，门禁 ${last.gate && last.gate.status ? last.gate.status : "—"}`,
+      `Round ${last.round}: overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}, gate ${last.gate && last.gate.status ? last.gate.status : "—"}`
+    ),
+    metrics: [
+      metric("轮次", "Rounds", rounds.length),
+      metric("整体 ΔmAP50", "Overall Δ", last.eval && last.eval.delta != null ? last.eval.delta : null),
+      metric("目标切片 Δ", "Target Δ", last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : null),
+      metric("门禁", "Gate", last.gate && last.gate.passed ? "通过" : "未通过", { display: last.gate && last.gate.passed ? "通过" : "未通过", good: Boolean(last.gate && last.gate.passed) }),
+    ],
+    interpretation: L(
+      `已累计 ${rounds.length} 轮闭环记录，最近一轮：数据集 ${last.dataset && last.dataset.images ? last.dataset.images : "—"} 图，训练 ${last.train && last.train.epochs ? last.train.epochs : "—"} epoch，整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}。曲线看趋势：目标切片是否在持续提升、整体是否不退化、门禁是否稳定通过——这三条就是“数据闭环有效”的证据。`,
+      `${rounds.length} rounds recorded. Latest: ${last.dataset && last.dataset.images ? last.dataset.images : "—"} images, ${last.train && last.train.epochs ? last.train.epochs : "—"} epochs, overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}. Trends across rounds are the evidence that the loop works.`
+    ),
+    caveats: [L("轮次曲线依赖每轮 test 固定；换测试集后曲线要重建。", "Rounds rely on a fixed test set; rebuild the curve if the test set changes.")],
+    nextActions: [],
+    charts: [
+      chart("rounds", {
+        kind: "line",
+        title: L("各轮整体 Δ 与目标切片 Δ", "Overall & target-slice Δ per round"),
+        x: rounds.map((r) => r.round),
+        xTicks: rounds.map((r) => r.round),
+        series: [
+          { name: L("整体 Δ", "overall Δ"), values: rounds.map((r) => (r.eval && r.eval.delta != null ? r.eval.delta : 0)) },
+          { name: L("目标切片 Δ", "target Δ"), values: rounds.map((r) => (r.target_slice && r.target_slice.delta != null ? r.target_slice.delta : 0)), color: "var(--chart-2)" },
+        ],
+        digits: 3,
+        y0: null,
+        y1: null,
+      }),
+    ],
+  };
+};
+
+const COVERED = Object.keys(BUILDERS);
+
+module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED };

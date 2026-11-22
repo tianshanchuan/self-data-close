@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""真实 COCO mAP 评测：pycocotools + 预测缓存 + bootstrap 置信区间。
+
+要点：
+- 同一份预测缓存被「总体评测 / bootstrap / 切片评测」复用，避免重复推理（几百图从 20s+ 降到秒级重算）；
+- 两模型（微调 / 预训练）使用同一推理分辨率与同一测试集；
+- ΔmAP50 给出 95% bootstrap CI（按图像配对重抽样），供门禁做非劣性判定；
+- 输出逐类 AP50 与 GT 框数，供切片/坏例分析。
+"""
+import argparse
+import json
+import os
+import time
+
+from _common import write_json_atomic
+from _coco_shared import (
+    bootstrap_ci,
+    ds_key,
+    eval_result,
+    load_preds_cache,
+    preds_cache_path,
+    predict_model,
+    save_preds_cache,
+)
+
+
+def load_train_meta(weights):
+    """weights = .../yolo_out/run/run/weights/best.pt → .../yolo_out/train_report.json"""
+    if not weights:
+        return {}
+    d = os.path.abspath(weights)
+    for _ in range(4):
+        d = os.path.dirname(d)
+    p = os.path.join(d, "train_report.json")
+    if not os.path.isfile(p):
+        return {}
+    try:
+        rep = json.load(open(p, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    mt = rep.get("metrics") or {}
+    return {
+        "train_report": p,
+        "train_imgsz": rep.get("imgsz"),
+        "epochs": rep.get("epochs"),
+        "classes": rep.get("classes"),
+        "classes_mode": rep.get("classes_mode", "subset"),
+        "head_reset": rep.get("head_reset", rep.get("classes") not in (None, 80)),
+        "train_images": rep.get("train_images"),
+        "train_map50": mt.get("mAP50"),
+        "val_source": rep.get("val_source"),
+        "metric_source": rep.get("metric_source", f"ultralytics val（imgsz={rep.get('imgsz')}）"),
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dataset", required=True, help="dataset.coco 产物目录（或湖仓导出的同构目录）")
+    ap.add_argument("--weights", default="", help="微调权重路径；为空则只评预训练基线")
+    ap.add_argument("--out", required=True, help="coco_metrics.json 输出路径")
+    ap.add_argument("--conf", type=float, default=0.001)
+    ap.add_argument("--iou", type=float, default=0.6)
+    ap.add_argument("--imgsz", type=int, default=0, help="推理分辨率；0 = 跟随微调训练分辨率（无则 640）")
+    ap.add_argument("--boot", type=int, default=300, help="bootstrap 重抽样次数（0=不做 CI）")
+    ap.add_argument("--seed", type=int, default=42)
+    args = ap.parse_args()
+
+    t0 = time.time()
+    img_dir = os.path.join(args.dataset, "images")
+    gt_path = os.path.join(args.dataset, "annotations", "instances_test.json")
+    if not os.path.isfile(gt_path):
+        raise SystemExit(f"缺少评测标注：{gt_path}（先跑「COCO 检测建集」作业）")
+
+    import numpy as np
+    import torch
+    from pycocotools.coco import COCO
+    from ultralytics import YOLO
+
+    coco_gt = COCO(gt_path)
+    imgs = sorted(coco_gt.getImgIds())
+    cats = coco_gt.loadCats(coco_gt.getCatIds())
+    name2id = {c["name"]: c["id"] for c in cats}
+    id2name = {c["id"]: c["name"] for c in cats}
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+
+    weights = args.weights if args.weights and os.path.exists(args.weights) else ""
+    meta = load_train_meta(weights) if weights else {}
+    imgsz = args.imgsz or meta.get("train_imgsz") or 640
+    cache_dir = os.path.dirname(os.path.abspath(args.out))
+    dkey = ds_key(coco_gt, img_dir)
+    print(f"评测口径：pycocotools · 测试集 {len(imgs)} 张 · 推理分辨率 {imgsz}px（两模型一致）· conf≥{args.conf} · NMS IoU {args.iou}")
+
+    def get_preds(wpath, label):
+        mt = 0
+        try:
+            mt = int(os.path.getmtime(wpath))
+        except OSError:
+            pass
+        meta_key = f"{dkey}|{label}|{wpath}|{mt}|{imgsz}|{args.conf}|{args.iou}"
+        cache = preds_cache_path(cache_dir, label)
+        cached = load_preds_cache(cache, meta_key)
+        if cached is not None:
+            print(f"复用预测缓存：{os.path.basename(cache)}（{len(cached)} 个框，跳过推理）")
+            return cached, 0
+        model = YOLO(wpath)
+        preds, skipped = predict_model(model, coco_gt, img_dir, name2id, imgsz, args.conf, args.iou, device, label)
+        save_preds_cache(cache, meta_key, preds)
+        print(f"推理完成：{label} {len(preds)} 个框（跳过未映射类 {skipped} 条），缓存 {os.path.basename(cache)}")
+        return preds, skipped
+
+    results = []
+    preds_ft = None
+    if weights:
+        print(f"评测微调权重：{weights}")
+        preds_ft, sk = get_preds(weights, "fine_tuned")
+        ev = eval_result(coco_gt, preds_ft)
+        results.append({
+            "weights": weights, "label": "fine_tuned", "classes": meta.get("classes") or 80,
+            "num_predictions": len(preds_ft), "skipped_other_classes": sk,
+            "mAP50": ev["mAP50"], "mAP50-95": ev["mAP50-95"],
+            "AP_small": ev.get("AP_small"), "AP_medium": ev.get("AP_medium"), "AP_large": ev.get("AP_large"),
+            "per_class_ap50": {id2name[cid]: v for cid, v in (ev.get("per_class") or {}).items()},
+        })
+    elif args.weights:
+        print(f"⚠ 微调权重不存在：{args.weights}，只评预训练基线")
+    print("评测预训练基线：yolov8n.pt")
+    preds_pt, sk_pt = get_preds("yolov8n.pt", "pretrained")
+    evpt = eval_result(coco_gt, preds_pt)
+    results.append({
+        "weights": "yolov8n.pt", "label": "pretrained", "classes": 80,
+        "num_predictions": len(preds_pt), "skipped_other_classes": sk_pt,
+        "mAP50": evpt["mAP50"], "mAP50-95": evpt["mAP50-95"],
+        "AP_small": evpt.get("AP_small"), "AP_medium": evpt.get("AP_medium"), "AP_large": evpt.get("AP_large"),
+        "per_class_ap50": {id2name[cid]: v for cid, v in (evpt.get("per_class") or {}).items()},
+    })
+
+    base = next((r for r in results if r["label"] == "pretrained"), None)
+    fine = next((r for r in results if r["label"] == "fine_tuned"), None)
+    delta = None
+    delta_ci = None
+    if base and fine:
+        delta = {"mAP50": round(fine["mAP50"] - base["mAP50"], 4), "mAP50-95": round(fine["mAP50-95"] - base["mAP50-95"], 4)}
+        print(f"微调 vs 预训练：ΔmAP@0.5 = {delta['mAP50']:+.4f}，ΔmAP@0.5:0.95 = {delta['mAP50-95']:+.4f}")
+        if args.boot and preds_ft:
+            print(f"bootstrap CI（{args.boot} 轮，seed={args.seed}，按图像配对重抽样）…")
+            delta_ci = bootstrap_ci(coco_gt, preds_ft, preds_pt, n_boot=args.boot, seed=args.seed)
+            if delta_ci:
+                ci = delta_ci["mAP50"]["delta"]
+                print(f"ΔmAP50 95% CI = [{ci[0]:+.4f}, {ci[1]:+.4f}]（{delta_ci.get('n_boot')} 轮）")
+                delta_ci["note"] = "按图像配对 bootstrap；CI 跨 0 表示无显著差异"
+
+    per_class = []
+    for cid, name in id2name.items():
+        per_class.append({
+            "name": name,
+            "n_gt": len(coco_gt.getAnnIds(catIds=[cid], iscrowd=False)),
+            "ap50_ft": (fine or {}).get("per_class_ap50", {}).get(name),
+            "ap50_pt": (base or {}).get("per_class_ap50", {}).get(name),
+        })
+    per_class.sort(key=lambda r: -r["n_gt"])
+
+    report = {
+        "task": "COCO 真实 mAP 评测（pycocotools + bootstrap CI）",
+        "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "device": device,
+        "gt": "instances_test.json",
+        "dataset": os.path.abspath(args.dataset),
+        "images": len(imgs),
+        "gt_boxes": len(coco_gt.getAnnIds(iscrowd=False)),
+        "gt_classes": len(cats),
+        "imgsz": imgsz,
+        "conf": args.conf,
+        "iou": args.iou,
+        "results": results,
+        "delta": delta,
+        "delta_ci": delta_ci,
+        "per_class": per_class,
+        "fine_tuned_meta": meta,
+        "cost": {"elapsedMs": int((time.time() - t0) * 1000), "images": len(imgs),
+                 "imagesPerSecond": round(len(imgs) / max(0.001, (time.time() - t0)), 2)},
+    }
+    write_json_atomic(args.out, report)
+    print(f"写入 {args.out}（{report['cost']['elapsedMs']}ms）")
+
+
+if __name__ == "__main__":
+    main()

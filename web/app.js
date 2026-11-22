@@ -1,0 +1,3203 @@
+/* self-data-close · 前端应用（零依赖） */
+"use strict";
+
+// ── 静态数据：八站定义与文案 ─────────────────────────────────────
+const STAGES = [
+  { id: "collect", code: "01", name: "采集与摄取" },
+  { id: "storage", code: "02", name: "存储与湖仓" },
+  { id: "quality", code: "03", name: "挖掘筛选" },
+  { id: "clean", code: "04", name: "清洗与标注" },
+  { id: "dataset", code: "05", name: "训练集构建" },
+  { id: "train", code: "06", name: "训练" },
+  { id: "sim", code: "07", name: "评测与仿真" },
+  { id: "loop", code: "08", name: "监控回流" },
+];
+
+const STAGE_CONTENT = {
+  collect: {
+    purpose: "把分散的视频、图像与标注文件收拢成可复用的原始料，下游只认这里的目录结构。",
+    why: "采集不是下载一下就完。来源、时间戳、格式和规模都要盘点清楚，后面的去重、标注与评测才有基准。",
+    verify: [
+      "盘点清单里每个数据源的样本数与磁盘占用对得上",
+      "抽帧产物的帧数等于视频帧数除以抽帧间隔",
+      "原始文件的时间戳不晚于作业启动时间",
+    ],
+    note: "nuScenes mini 约 4.2 GB，支持断点续传；KITTI 标签约 5.6 MB。",
+  },
+  storage: {
+    purpose: "原始料与产物进入可被 SQL 与 Spark 直接查询的存储层：MinIO 放对象、Iceberg REST 管表与版本、Spark 做计算，Trino 做 SQL 查询。",
+    why: "闭环的前提是同一条数据既能被程序读写，也能被人查询。没有表格式与元数据，训练集的版本就无从追溯。",
+    verify: [
+      "MinIO 控制台 9001 能看到 warehouse 桶",
+      "Iceberg REST 8181 的配置接口返回目录信息，命名空间可列",
+      "SQL 工作台能查到 iceberg.warehouse.demo 的演示数据",
+    ],
+    note: "上游 compose 只有 MinIO + Iceberg REST + Spark；本机通过 override 补齐 Trino 8090 与 Jupyter 免登录（8890），并替换了已下架的 MinIO 官方镜像。详见栈目录 docker-compose.override.yml。",
+  },
+  quality: {
+    purpose: "用感知哈希与 MinHash 筛掉重复帧与近似重复文本，只留下信息密度高的样本。",
+    why: "三成重复样本会让模型收敛变快、泛化变差。去重要在标注与训练之前做，成本最低。",
+    verify: [
+      "去重后帧数下降，抽样确认保留帧内容不同",
+      "MinHash 日志给出重复组数量",
+      "保留样本的哈希分布不集中在少数簇",
+    ],
+    note: "阈值可调：phash 默认汉明距离 5，MinHash 默认相似度 0.85。",
+  },
+  clean: {
+    purpose: "规则清洗之后交给标注平台；YOLO 预标注先出候选框，标注人员只做审核与修正。",
+    why: "标注是闭环里最贵的环节。预标注把人工从画框降到审框，一致性与成本同时改善。",
+    verify: [
+      "预标注 JSONL 每张图都有框，坐标落在图像范围内",
+      "CVAT 任务中的标注与预标注结果对得上",
+      "清洗规则日志可以逐条复现",
+    ],
+    note: "CVAT 是 dataclose 里的独立 compose 栈，资源占用大，按需启动。",
+  },
+  dataset: {
+    purpose: "清洗后的样本按 8:2 切分，写成 Parquet 与数据集卡片，让训练过程可复现。",
+    why: "没有卡片的数据集等于没有版本。训练指标一旦波动，无法归因是数据变了还是代码变了。",
+    verify: [
+      "卡片记录的原始行数等于清洗前样本数",
+      "Parquet 行数等于 train 与 test 之和",
+      "切分种子与比例符合参数",
+    ],
+    note: "卡片记录空文本、精确去重、切分比例与随机种子。",
+  },
+  train: {
+    purpose: "在小模型上走一遍加载—生成—评测的完整链路，验证数据到指标的端到端通路。",
+    why: "闭环岗位不关心模型多大，关心数据改动能不能被端到端度量出来。dry-run 先保流程，再谈指标。",
+    verify: [
+      "dry-run 能跑通并输出流程结论",
+      "真实评测为每条问题生成回答并统计长度",
+      "模型权重来自本地缓存而非临时目录",
+    ],
+    note: "真实评测首次需下载约 1 GB 权重，作业已内置 HF 镜像。",
+  },
+  sim: {
+    purpose: "在评测闭环里验证模型行为，并把仿真场景当作数据质量的最后一道闸。",
+    why: "离线指标通过不代表场景可用。仿真能把数据缺口变成可观察的失败案例，再回流成采集需求。",
+    verify: [
+      "评测脚本 dry-run 输出结论",
+      "MetaDrive 可用时跑通一个场景",
+      "失败案例写入回流清单",
+    ],
+    note: "MetaDrive 未安装时只做环境检查；CARLA 不支持 macOS。",
+  },
+  loop: {
+    purpose: "汇总八站状态、作业运行与产物缺口，把断点变回下一轮的采集与筛选任务。",
+    why: "闭环的价值在回流。没有监控，数据管线只是一次性的脚本集合。",
+    verify: [
+      "报告中的站点状态与最近运行一致",
+      "失败作业进入回流水单",
+      "报告保留历史副本，可按时间对比",
+    ],
+    note: "每次生成都会覆盖当前报告，并在 monitor-history/ 保留历史副本。",
+  },
+};
+
+const RAIL_LINKS = [
+  { href: "#/data", label: "项目与数据" },
+  { href: "#/labs", label: "实战教程" },
+  { href: "#/eval", label: "评测工作台" },
+  { href: "#/knowledge", label: "学习地图" },
+  { href: "#/code", label: "作业代码" },
+  { href: "#/orchestration", label: "编排调度" },
+  { href: "#/observe", label: "观测中心" },
+  { href: "#/about", label: "关于与自检" },
+];
+
+const ICON = {
+  play: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>',
+  log: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3h10M3 8h10M3 13h6"/></svg>',
+  stop: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9"/></svg>',
+  refresh: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5V5h-2.5"/></svg>',
+  arrow: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 8h9M9 4l4 4-4 4"/></svg>',
+  close: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+};
+
+// ── 状态与工具 ───────────────────────────────────────────────────
+const state = {
+  config: null,
+  health: null,
+  jobs: [],
+  runs: [],
+  inventory: null,
+  artifacts: [],
+  ds: { session: null, projects: [], selected: null, defs: [], instances: [] },
+  drawer: { runId: null, es: null, status: null, autoScroll: true, lastLen: 0 },
+  runFilter: "all",
+  services: null,
+  iceberg: { namespaces: null, nsSel: null, tables: null, tableError: null, loading: false },
+  query: { sql: "SELECT * FROM iceberg.warehouse.demo ORDER BY id", loading: false, error: null, result: null },
+  projects: null,
+  currentProjectId: (() => {
+    try {
+      return localStorage.getItem("sdc.project") || "default";
+    } catch {
+      return "default";
+    }
+  })(),
+  projectDetail: null,
+  dataFilter: "all",
+  asset: { id: null, asset: null, project: null, preview: null, previewError: null, loading: false, q: { sql: "", loading: false, error: null, result: null } },
+  code: { entries: null, byJob: {}, open: null, entry: null, content: "", backups: [], editor: null, saving: false },
+  evalData: null,
+  evalLoading: false,
+  runReport: { id: null, loading: false, error: null, run: null, conclusion: null },
+  stageTrack: "all",
+  paramsOpen: {},
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function num(v, d = "—") {
+  return typeof v === "number" && Number.isFinite(v) ? v : (v == null || v === "" ? d : v);
+}
+function pct(v, d = "—") {
+  const n = num(v, null);
+  return n == null ? d : `${(n * 100).toFixed(1)}%`;
+}
+function safeHref(u) {
+  const x = String(u || "");
+  return /^(https?:\/\/|\/|#)/.test(x) ? x : "#";
+}
+const ls = {
+  get(k) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  },
+};
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// ── 运行结论（双语展示）────────────────────────────────────────────
+const VERDICT = {
+  pass: { cls: "pass", zh: "通过", en: "PASS" },
+  warn: { cls: "warn", zh: "关注", en: "WARN" },
+  fail: { cls: "fail", zh: "不达标", en: "FAIL" },
+  insufficient: { cls: "insufficient", zh: "数据不足", en: "INSUFFICIENT" },
+};
+
+// 输入的统一展示：未使用的可选输入不显示；经取代型输入生效的标注来源
+function inputTagJS(i) {
+  if (!i) return "—";
+  const v = i.version ? "v" + i.version : "—";
+  if (i.source === "live-artifacts") return `${v}（实时产物回退）`;
+  if (i.source === "missing") return `${v}（缺失）`;
+  if (i.source === "via") return `${v}（经 ${i.via} 生效）`;
+  return v;
+}
+function effInputs(list) {
+  return (list || []).filter((i) => i && i.source !== "unused");
+}
+function stageTitleOf(id) {
+  const s = STAGES.find((x) => x.id === id);
+  return s ? `${s.code} ${s.name}` : id || "";
+}
+function fmtDateTime(iso) {
+  return iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—";
+}
+
+function labelZh(v) {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  return v.zh != null ? v.zh : v.en != null ? v.en : "";
+}
+function labelEn(v) {
+  if (v == null || typeof v === "string") return "";
+  return v.en || "";
+}
+function verdictBadge(v) {
+  const m = VERDICT[v] || { cls: "insufficient", zh: v || "—", en: "" };
+  return `<span class="badge ${m.cls}">${esc(m.zh)}${m.en ? ` / ${esc(m.en)}` : ""}</span>`;
+}
+function fmtBytes(n) {
+  if (!n && n !== 0) return "—";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function fmtDur(ms) {
+  if (ms == null) return "—";
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  const m = Math.floor(ms / 60000);
+  const s = Math.round((ms % 60000) / 1000);
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function elapsed(run) {
+  const start = new Date(run.startedAt).getTime();
+  const end = run.endedAt ? new Date(run.endedAt).getTime() : Date.now();
+  return Math.max(0, end - start);
+}
+
+function hhmmss(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  const p2 = (n) => String(n).padStart(2, "0");
+  const t = `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? t : `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${t}`;
+}
+
+async function getJSON(url) {
+  const resp = await fetch(url, { headers: { Accept: "application/json" } });
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(body.error || `请求失败 ${resp.status}`);
+  return body;
+}
+
+async function postJSON(url, data) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(data || {}),
+  });
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(body.error || `请求失败 ${resp.status}`);
+  return body;
+}
+
+async function postForm(url, params) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams(params).toString(),
+  });
+  return resp.json().catch(() => ({}));
+}
+
+// ── 渲染：导航与探针 ─────────────────────────────────────────────
+function stageById(id) {
+  return STAGES.find((s) => s.id === id);
+}
+
+function stageRuns(id) {
+  return state.runs.filter((r) => r.stage === id && (r.projectId || "default") === state.currentProjectId);
+}
+
+function stageJobs(id) {
+  return state.jobs.filter((j) => j.stage === id);
+}
+
+function stationState(id) {
+  const runs = stageRuns(id);
+  const running = runs.some((r) => r.status === "running");
+  let ok = false;
+  if (id === "collect") {
+    const frames = (state.inventory?.artifacts || []).find((a) => a.name === "frames");
+    ok = Boolean((state.inventory?.datasets || []).length) || Boolean(frames && frames.files > 0);
+  } else if (id === "storage") {
+    const svc = (state.health?.services || []);
+    const up = (sid) => svc.find((s) => s.id === sid)?.ok;
+    ok = up("minio") || up("trino") || runs.some((r) => r.jobId === "storage.up" && r.status === "success");
+  } else if (id === "quality") {
+    ok = runs.some((r) => r.status === "success");
+  } else if (id === "clean") {
+    ok = runs.some((r) => r.status === "success");
+  } else if (id === "dataset") {
+    ok = Boolean((state.inventory?.artifacts || []).find((a) => a.name === "dataset"));
+  } else if (id === "train") {
+    ok = runs.some((r) => r.status === "success");
+  } else if (id === "sim") {
+    ok = runs.some((r) => r.status === "success");
+  } else if (id === "loop") {
+    ok = Boolean((state.inventory?.artifacts || []).find((a) => a.name === "monitor-report.json")) ||
+      runs.some((r) => r.status === "success");
+  }
+  return { ok, running };
+}
+
+function stationStateLabel(id) {
+  const st = stationState(id);
+  if (st.running) return "运行中";
+  return st.ok ? "就绪" : "待跑";
+}
+
+function railHTML(activeHash) {
+  const items = STAGES.map((s) => {
+    const st = stationState(s.id);
+    const dot = st.running ? "dot dot-live" : st.ok ? "dot dot-ok" : "dot";
+    return `<li class="rail-station"><a class="station-link${activeHash === "#/stage/" + s.id ? " is-active" : ""}" href="#/stage/${s.id}" data-kp="${typeof STATION_KP !== "undefined" ? STATION_KP[s.id] || "" : ""}">
+      <span class="station-code">${s.code}</span>
+      <span>${esc(s.name)}</span>
+      <span class="${dot}" aria-hidden="true"></span>
+    </a></li>`;
+  }).join("");
+  const links = RAIL_LINKS.map((l) => {
+    const on = activeHash === l.href;
+    return `<li><a class="link-item${on ? " is-active" : ""}" href="${l.href}">${esc(l.label)}</a></li>`;
+  }).join("");
+  return { items, links };
+}
+
+function renderRail(activeHash) {
+  const r = railHTML(activeHash);
+  $("#rail-stations").innerHTML = r.items;
+  $("#rail-links").innerHTML = r.links;
+  const running = state.runs.filter((x) => x.status === "running");
+  const foot = $("#rail-foot");
+  if (foot) {
+    foot.textContent = running.length
+      ? `运行中 ${running.length} 个作业 · 每 15 秒刷新`
+      : "页面每 15 秒刷新 · 探针随刷新更新";
+  }
+}
+
+function renderProbes() {
+  const box = $("#probes");
+  if (!box) return;
+  const svc = state.health?.services || [];
+  const short = { "ds-api": "调度 API", "ds-ui": "调度台", minio: "MinIO", "iceberg-rest": "Iceberg", spark: "Spark", jupyter: "Jupyter", trino: "Trino" };
+  box.innerHTML = svc
+    .map((s) => {
+      const dot = s.ok ? "dot dot-ok" : "dot dot-err";
+      const ms = s.ok && s.ms != null ? `<span class="ms">${s.ms}ms</span>` : "";
+      return `<span class="probe" title="${esc(s.note || (s.ok ? "在线" : "离线"))}"><span class="${dot}" aria-hidden="true"></span><b>${esc(short[s.id] || s.id)}</b>${ms}</span>`;
+    })
+    .join("");
+}
+
+// ── 视图：总览 ───────────────────────────────────────────────────
+function overviewStats() {
+  const svc = state.health?.services || [];
+  const up = svc.filter((s) => s.ok).length;
+  const running = state.runs.filter((r) => r.status === "running").length;
+  const art = state.artifacts.length;
+  const last = state.runs[0];
+  return { up, total: svc.length, running, art, last };
+}
+
+function stationCardHTML(s) {
+  const st = stationState(s.id);
+  const dot = st.running ? "dot dot-live" : st.ok ? "dot dot-ok" : "dot";
+  const runs = stageRuns(s.id);
+  const done = runs.filter((r) => r.status === "success").length;
+  const meta = st.running ? "运行中" : st.ok ? "就绪" : "待跑";
+  return `<a class="station-card" href="#/stage/${s.id}">
+    <span class="station-card-top">
+      <span class="station-card-code">${s.code}</span>
+      <span class="station-card-name">${esc(s.name)}</span>
+      <span class="station-card-state">${meta}</span>
+      <span class="${dot}" aria-hidden="true"></span>
+    </span>
+    <span class="station-card-blurb">${esc(STAGE_CONTENT[s.id].purpose)}</span>
+    <span class="station-card-foot">
+      <span>成功运行 ${done} 次</span>
+      <span class="station-card-go">进入 →</span>
+    </span>
+  </a>`;
+}
+
+function runsTableHTML(runs, limit) {
+  const list = (runs || []).slice(0, limit || 8);
+  if (!list.length) {
+    return `<div class="empty"><b>还没有运行记录</b>从上方任意站点选一个作业开始，结果和日志会出现在这里。</div>`;
+  }
+  return `<div class="table-wrap"><table class="table">
+    <thead><tr><th>时间</th><th>作业</th><th>状态</th><th>耗时</th><th></th></tr></thead>
+    <tbody>${list
+      .map((r) => {
+        const cls = r.status === "success" ? "ok" : r.status === "error" ? "err" : "live";
+        const label = r.status === "success" ? "成功" : r.status === "error" ? "失败" : "运行中";
+        return `<tr>
+          <td class="num">${hhmmss(r.startedAt)}</td>
+          <td>${esc(r.jobTitle || r.jobId)}</td>
+          <td><span class="state-label ${cls}"><span class="dot ${r.status === "running" ? "dot-live" : r.status === "success" ? "dot-ok" : "dot-err"}"></span>${label}</span></td>
+          <td class="num">${fmtDur(elapsed(r))}</td>
+          <td class="row-actions"><button class="btn btn-quiet btn-sm" data-open-run="${esc(r.runId)}" type="button">日志</button></td>
+        </tr>`;
+      })
+      .join("")}</tbody>
+  </table></div>`;
+}
+
+function viewOverview() {
+  const st = overviewStats();
+  return `
+  <div class="overview-head">
+    <div>
+      <div class="kicker"><span>闭环管线</span><span class="kicker-sep">/</span><span class="kicker-cn">八站</span></div>
+      <h1 class="page-title">数据铸造厂</h1>
+      <p class="page-lead">数据从采集到回流的八站都在这一个页面里：每站能看输入产出、能跑作业、能追日志。编排与调度直连 DolphinScheduler。</p>
+    </div>
+  </div>
+
+  <div class="status-board">
+    <div class="status-cell"><div class="status-num">${st.up}<span style="font-size:var(--fs-ui);color:var(--muted)">/${st.total}</span></div><div class="status-label">探针在线</div></div>
+    <div class="status-cell"><div class="status-num">${state.jobs.length}</div><div class="status-label">可运行作业</div></div>
+    <div class="status-cell"><div class="status-num">${st.running}</div><div class="status-label">运行中</div></div>
+    <div class="status-cell"><div class="status-num">${st.art}</div><div class="status-label">产物文件</div></div>
+  </div>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">站点状态</h2>
+      <span class="section-note">状态按产物与运行记录实时推导，点卡片进入站点</span>
+    </div>
+    <div class="station-grid">${STAGES.map(stationCardHTML).join("")}</div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">最近运行</h2>
+      <a class="btn btn-quiet btn-sm" href="#/observe">全部运行 →</a>
+    </div>
+    ${runsTableHTML(state.runs, 8)}
+  </section>
+
+  <div class="callout">
+    <b>首次使用</b>
+    <span>先在顶栏选一个项目（或到「项目与数据」新建），再跑「合成测试视频」→「视频抽帧」→「帧级感知哈希去重」，然后「生成演示语料」→「构建训练集」，最后用「评测闭环（dry-run）」验证流程。产物会自动入账到项目台账，按节点保留版本，可预览、可查 SQL。</span>
+  </div>`;
+}
+
+// ── 视图：站点 ───────────────────────────────────────────────────
+async function loadCodeEntries() {
+  try {
+    const d = await getJSON("/api/code/list");
+    state.code.entries = d.entries || [];
+    const byJob = {};
+    for (const e of state.code.entries) {
+      for (const j of e.jobs || []) if (!byJob[j.id]) byJob[j.id] = e;
+    }
+    state.code.byJob = byJob;
+  } catch {
+    state.code.entries = [];
+    state.code.byJob = {};
+  }
+}
+
+const TRACK_LABEL = { ad: "主线", llm: "大模型数据", robot: "具身", infra: "基础设施" };
+const DEMO_JOBS = new Set(["eval.metrics", "eval.compare"]);
+
+function stageUpstreamInputs(stageId) {
+  const out = [];
+  const seen = new Set();
+  for (const j of state.jobs.filter((x) => x.stage === stageId)) {
+    for (const inp of j.inputOptions || []) {
+      if (!inp.node || seen.has(inp.node)) continue;
+      seen.add(inp.node);
+      out.push({ path: inp.node, val: inp.latest ? `最新 v${inp.latest}` : "未产出" });
+    }
+  }
+  return out;
+}
+
+async function openConclusionDialog(runId, jobId) {
+  let c = null;
+  try {
+    const d = await getJSON(`/api/runs/${runId}/conclusion`);
+    c = d.conclusion || null;
+  } catch (e) {
+    toast("结论读取失败：" + e.message, "err");
+    return;
+  }
+  if (!c) {
+    toast("该运行还没有结论，请先打开完整报告生成", "info");
+    return;
+  }
+  const kpis = (c.metrics || [])
+    .slice(0, 6)
+    .map((m) => `<div class="concl-kpi"><b>${esc(m.display != null ? m.display : m.value)}</b><span>${esc(labelZh(m.label))}</span></div>`)
+    .join("");
+  const ai = c.llm || { status: "disabled" };
+  const inputs = (c.inputs || []).map((i) => `${esc(i.key)}=${i.version ? "v" + i.version : "—"}`).join(" · ");
+  const body = `<div class="concl-dialog">
+    <div class="concl-head">${verdictBadge(c.verdict)}<span class="concl-job">${esc(labelZh(c.jobTitle) || jobId || "")}</span></div>
+    <p class="concl-headline">${esc(labelZh(c.headline))}<span class="en">${esc(labelEn(c.headline))}</span></p>
+    ${kpis ? `<div class="concl-kpis">${kpis}</div>` : ""}
+    <p class="concl-meta">输入版本：${inputs || "—"} · AI 解读：${ai.status === "ready" ? "已生成（见完整报告）" : "不可用或未配置（见完整报告）"}</p>
+    <div class="concl-links">
+      <a class="btn btn-primary" href="#/run/${esc(runId)}" data-close-dialog>查看完整报告 →</a>
+      <a class="btn btn-quiet" href="/api/runs/${esc(runId)}/report.html" target="_blank" rel="noopener">导出 HTML</a>
+    </div>
+  </div>`;
+  const done = openDialog({ title: "本轮结论", body, confirmText: "关闭" });
+  requestAnimationFrame(() => {
+    document.querySelectorAll("[data-close-dialog]").forEach((a) =>
+      a.addEventListener("click", () => {
+        const btn = document.getElementById("dlg-cancel");
+        if (btn) btn.click();
+      })
+    );
+  });
+  await done;
+}
+
+function paramControl(p) {
+  const isText = p.type === "text";
+  const isBool = p.type === "bool";
+  return isBool
+    ? `<input type="checkbox" ${p.default ? "checked" : ""} data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}">`
+    : isText
+      ? `<input type="text" value="${esc(p.default ?? "")}" placeholder="${esc(p.hint || "留空=默认")}" data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}">`
+      : `<input type="number" inputmode="numeric" min="${p.min ?? 0}" max="${p.max ?? 99999}" step="1" value="${p.default ?? ""}" placeholder="${esc(p.hint || "留空=默认")}" data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}">`;
+}
+
+function jobParamsHTML(job) {
+  const params = job.params || [];
+  if (!params.length) {
+    return `<div class="job-params job-section is-empty" data-section="params">
+      <div class="job-params-head">
+        <span class="job-params-title">参数 <span class="job-params-count">0</span></span>
+        <span class="job-params-summary">无运行参数，直接运行</span>
+      </div>
+    </div>`;
+  }
+  const inputs = params
+    .map((p) => `<label class="job-param"><span>${esc(p.label || p.key)}</span>${paramControl(p)}<em>${esc(p.hint || "")}</em></label>`)
+    .join("");
+  const bodyId = `params-${job.id.replace(/[^\w-]/g, "-")}`;
+  const keys = params.slice(0, 3).map((p) => p.key);
+  const summary = params.slice(0, 3).map((p) => `${p.key}=${p.default ?? ""}`).join(" · ");
+  const open = Boolean(state.paramsOpen && state.paramsOpen[`${job.id}:params`]);
+  return `<div class="job-params job-section${open ? " is-open" : ""}" data-params data-section="params" data-params-job="${esc(job.id)}" data-params-kind="params" data-keys="${esc(JSON.stringify(keys))}">
+    <div class="job-params-head">
+      <span class="job-params-title">参数 <span class="job-params-count">${params.length}</span></span>
+      <span class="job-params-summary" data-params-summary title="${esc(summary)}">${esc(summary)}</span>
+      <button class="job-params-toggle" type="button" data-params-toggle aria-expanded="${open}" aria-controls="${esc(bodyId)}">${open ? "收起" : `展开 ${params.length} 项`}</button>
+    </div>
+    <div class="job-params-body" data-params-body id="${esc(bodyId)}">${inputs}</div>
+  </div>`;
+}
+
+function jobConfigHTML(job) {
+  const opts = job.inputOptions || [];
+  if (!opts.length) {
+    return `<div class="job-params job-section is-empty" data-section="inputs">
+      <div class="job-params-head">
+        <span class="job-params-title">配置 <span class="job-params-count">0</span></span>
+        <span class="job-params-summary">无输入配置（使用默认/上游版本）</span>
+      </div>
+    </div>`;
+  }
+  const items = opts
+    .map((o) => {
+      const vers = (o.versions || []).map((v) => `<option value="v${v}">v${v}</option>`).join("");
+      const latestLabel = o.latest ? `latest（v${o.latest}）` : "latest（无快照，用实时产物）";
+      const noneOpt = o.optional ? `<option value="none"${o.defaultLatest ? "" : " selected"}>不使用</option>` : "";
+      const latestOpt = `<option value="latest"${o.optional && !o.defaultLatest ? "" : " selected"}>${esc(latestLabel)}</option>`;
+      const hint = o.supersedes ? `<em>选中后取代「${esc(o.supersedes)}」</em>` : o.optional ? "<em>可选</em>" : "";
+      return `<label class="job-input"><span>${esc(o.label)}</span><select data-input-key="${esc(o.key)}" aria-label="${esc(o.label)}">${noneOpt}${latestOpt}${vers}</select>${hint}</label>`;
+    })
+    .join("");
+  const bodyId = `inputs-${job.id.replace(/[^\w-]/g, "-")}`;
+  const keys = opts.slice(0, 3).map((o) => o.key);
+  const summary = opts
+    .slice(0, 3)
+    .map((o) => `${o.key}=${o.optional && !o.defaultLatest ? "不使用" : o.latest ? "v" + o.latest : "latest"}`)
+    .join(" · ");
+  const open = Boolean(state.paramsOpen && state.paramsOpen[`${job.id}:inputs`]);
+  return `<div class="job-params job-section${open ? " is-open" : ""}" data-params data-section="inputs" data-params-job="${esc(job.id)}" data-params-kind="inputs" data-keys="${esc(JSON.stringify(keys))}">
+    <div class="job-params-head">
+      <span class="job-params-title">配置 <span class="job-params-count">${opts.length}</span></span>
+      <span class="job-params-summary" data-params-summary title="${esc(summary)}">${esc(summary)}</span>
+      <button class="job-params-toggle" type="button" data-params-toggle aria-expanded="${open}" aria-controls="${esc(bodyId)}">${open ? "收起" : `展开 ${opts.length} 项`}</button>
+    </div>
+    <div class="job-params-body" data-params-body id="${esc(bodyId)}">${items}</div>
+  </div>`;
+}
+
+function jobCardHTML(job) {
+  const last = job.lastRun;
+  const isRunning = job.running;
+  const needsTitles = (job.needs || []).map((id) => (state.jobs.find((j) => j.id === id) || {}).title || id);
+  const lastLine = last
+    ? last.status === "success"
+      ? `上次运行 ${hhmmss(last.startedAt)} 成功 · ${fmtDur(elapsed(last))}`
+      : last.status === "error"
+        ? `上次运行 ${hhmmss(last.startedAt)} 失败${last.exitCode != null ? ` · 退出码 ${last.exitCode}` : " · 已中断"}${last.note ? `（${esc(last.note)}）` : ""}`
+        : `正在运行 · ${fmtDur(elapsed(last))}`
+    : "尚未运行";
+  const codeEntry = state.code.byJob[job.id] || null;
+  const hasConclusion = Boolean(last && last.status !== "running");
+  const actions = isRunning
+    ? `<div class="job-actions"><button class="btn btn-primary btn-sm" data-open-run="${esc(last.runId)}" type="button">${ICON.log} 查看日志</button><button class="btn btn-danger btn-sm" data-kill-run="${esc(last.runId)}" type="button">${ICON.stop} 停止</button></div>`
+    : `<div class="job-actions"><button class="btn btn-primary" data-run-job="${esc(job.id)}" type="button">${ICON.play} 运行</button></div>`;
+  const aux = `<div class="job-actions job-actions-aux">
+      ${codeEntry ? `<button class="btn btn-quiet btn-sm" data-code-job="${esc(job.id)}" type="button">查看代码</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="该作业没有可查看的代码">无代码</button>`}
+      ${hasConclusion ? `<button class="btn btn-quiet btn-sm" data-conclusion-run="${esc(last.runId)}" data-conclusion-job="${esc(job.id)}" type="button">本轮结论</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="运行后自动生成结论">暂无结论</button>`}
+    </div>`;
+  const warn = job.warn ? `<span class="chip chip-run" title="${esc(job.warn)}">注意</span>` : "";
+  const needs = needsTitles.length ? `前置：${esc(needsTitles.join("、"))}` : "";
+  return `<article class="job${isRunning ? " is-running" : ""}">
+    <div class="job-head">
+      <h3 class="job-title" title="${esc(job.title)}">${esc(job.title)}</h3>
+      ${job.track ? `<span class="chip chip-track chip-track-${esc(job.track)}">${esc(TRACK_LABEL[job.track] || job.track)}</span>` : ""}
+      ${DEMO_JOBS.has(job.id) ? `<span class="chip chip-run" title="方法演示：用模拟预测讲评测流程，与真实模型评测无关">方法演示</span>` : ""}
+      ${warn}
+      ${JOB_KP[job.id] ? kpChip(JOB_KP[job.id]) : ""}
+    </div>
+    <p class="job-blurb" title="${esc(job.blurb)}">${esc(job.blurb)}</p>
+    <div class="job-meta" title="${esc(needs)}">${needs ? `<span class="chip chip-wrap">${esc(needs)}</span>` : ""}${job.timeout ? `<span class="chip chip-mono">上限 ${job.timeout}s</span>` : ""}</div>
+    ${jobParamsHTML(job)}
+    ${jobConfigHTML(job)}
+    ${actions}
+    ${aux}
+    <div class="job-last${last && last.status === "error" ? " err-text" : ""}" title="${esc(lastLine)}">${esc(lastLine)}</div>
+  </article>`;
+}
+
+function stageIOHTML(stageId) {
+  const inv = state.inventory || {};
+  const inputs = [];
+  if (stageId === "collect") {
+    (inv.datasets || []).slice(0, 6).forEach((d) => inputs.push({ path: `datasets/data/${d.name}`, val: `${d.files} 个文件 · ${fmtBytes(d.bytes)}` }));
+    (inv.inputs || []).forEach((d) => inputs.push({ path: `data/inputs/${d.name}`, val: fmtBytes(d.bytes) }));
+  } else if (["quality", "dataset", "train"].includes(stageId)) {
+    (inv.inputs || []).forEach((d) => inputs.push({ path: `data/inputs/${d.name}`, val: fmtBytes(d.bytes) }));
+    if (stageId === "quality") {
+      const frames = (inv.artifacts || []).find((a) => a.name === "frames");
+      if (frames) inputs.push({ path: "data/artifacts/frames/", val: `${frames.files} 张帧` });
+    }
+  } else if (stageId === "clean") {
+    const frames = (inv.artifacts || []).find((a) => a.name === "frames");
+    if (frames) inputs.push({ path: "data/artifacts/frames/", val: `${frames.files} 张帧` });
+  } else if (stageId === "loop") {
+    inputs.push({ path: "data/runs/", val: `${state.runs.length} 条运行记录` });
+    inputs.push({ path: "data/artifacts/", val: `${(inv.artifacts || []).length} 个产物目录` });
+  }
+  stageUpstreamInputs(stageId).forEach((u) => inputs.push(u));
+
+  const outputs = [];
+  const relevantArtifacts = (inv.artifacts || []).filter((a) =>
+    ({
+      collect: ["frames"],
+      quality: [],
+      clean: ["prelabels.jsonl"],
+      dataset: ["dataset"],
+      train: [],
+      sim: [],
+      loop: ["monitor-report.json", "monitor-history"],
+      storage: [],
+    }[stageId] || []).includes(a.name)
+  );
+  relevantArtifacts.forEach((a) => outputs.push({ path: `data/artifacts/${a.name}`, val: `${a.files} 个文件 · ${fmtBytes(a.bytes)}` }));
+  const lastRun = stageRuns(stageId).find((r) => r.status === "success");
+  if (lastRun && lastRun.jobId) {
+    const job = state.jobs.find((j) => j.id === lastRun.jobId);
+    (job?.produces || []).forEach((p) => {
+      const rel = p
+        .replace(/^.*self-data-close\//, "")
+        .replace(/\$\{ARTIFACTS\}/g, "artifacts")
+        .replace(/\$\{INPUTS\}/g, "inputs")
+        .replace(/\$\{DATACLOSE\}\//g, "dataclose/")
+        .replace(/\$\{PROJ\}\//g, "");
+      if (outputs.some((o) => o.path === rel || o.path.startsWith(rel))) return;
+      outputs.push({ path: rel, val: "由最近一次成功运行产出" });
+    });
+  }
+
+  const fmtList = (arr, emptyText) =>
+    arr.length
+      ? `<div class="io-list">${arr
+          .map((x) => `<div class="io-item"><span class="io-path">${esc(x.path)}</span><span class="io-val">${esc(x.val)}</span></div>`)
+          .join("")}</div>`
+      : `<p class="io-empty">${esc(emptyText)}</p>`;
+
+  return `<div class="io-grid">
+    <div class="panel"><h3 class="panel-title">输入</h3>${fmtList(inputs, "还没有可用的输入，先回到上一站完成采集或语料生成。")}</div>
+    <div class="panel"><h3 class="panel-title">产出</h3>${fmtList(outputs, "本阶段的产物尚未生成。运行上方作业后会自动出现。")}</div>
+  </div>`;
+}
+
+// ── 湖仓服务入口 · 元数据 · SQL 工作台 ─────────────────────────
+const SQL_SAMPLES = [
+  { label: "查看目录", sql: "SHOW CATALOGS" },
+  { label: "查看命名空间", sql: "SHOW SCHEMAS FROM iceberg" },
+  { label: "查看表", sql: "SHOW TABLES FROM iceberg.warehouse" },
+  { label: "演示数据", sql: "SELECT * FROM iceberg.warehouse.demo ORDER BY id" },
+];
+
+function svcCardHTML(s) {
+  const dot = s.status === "up" ? "dot dot-ok" : s.status === "down" ? "dot dot-err" : "dot";
+  const entries = (s.entries || [])
+    .map((e) => {
+      if (e.kind === "open") {
+        return `<a class="svc-entry" href="${esc(e.href)}" target="_blank" rel="noreferrer">${esc(e.label)} ↗</a>`;
+      }
+      if (e.kind === "action") {
+        return `<button class="svc-entry" data-svc-action="${esc(e.action)}" type="button">${esc(e.label)}</button>`;
+      }
+      return `<span class="svc-entry is-info">${esc(e.label)}</span>`;
+    })
+    .join("");
+  const svcKp = { minio: "k-service-minio", "iceberg-rest": "k-service-iceberg", spark: "k-service-spark", trino: "k-service-trino" }[s.id];
+  return `<article class="svc-card">
+    <div class="svc-head"><span class="${dot}" aria-hidden="true"></span><span class="svc-name">${esc(s.name)}</span><span class="chip">${esc(s.role)}</span>${svcKp ? kpChip(svcKp) : ""}</div>
+    <p class="svc-desc">${esc(s.desc)}</p>
+    <div class="svc-entries">${entries}</div>
+    <p class="svc-note">${esc(s.note)}</p>
+  </article>`;
+}
+
+function svcSectionHTML() {
+  const list = state.services || [];
+  if (!list.length) {
+    return `<div class="empty"><b>还没有服务入口</b>先运行上方「启动湖仓栈」，入口与实时状态会出现在这里。</div>`;
+  }
+  return `<div class="svc-grid">${list.map(svcCardHTML).join("")}</div>`;
+}
+
+function exploreSectionHTML() {
+  const ice = state.iceberg || {};
+  const ns = Array.isArray(ice.namespaces) ? ice.namespaces : [];
+  const nsBtns = ns
+    .map((n) => {
+      const name = Array.isArray(n) ? n.join(".") : n.namespace ? (Array.isArray(n.namespace) ? n.namespace.join(".") : n.namespace) : String(n);
+      return `<button class="ns-chip${ice.nsSel === name ? " is-on" : ""}" data-ns="${esc(name)}" type="button">${esc(name)}</button>`;
+    })
+    .join("");
+  let tablesHTML = "";
+  if (ice.tableError) {
+    tablesHTML = `<p class="io-empty">读取表列表失败：${esc(ice.tableError)}</p>`;
+  } else if (Array.isArray(ice.tables)) {
+    tablesHTML = ice.tables.length
+      ? `<div class="io-list">${ice.tables
+          .map((t) => {
+            const name = Array.isArray(t.name) ? t.name.join(".") : t.name;
+            return `<div class="io-item"><span class="io-path">${esc(name)}</span><button class="btn btn-quiet btn-sm" data-query-table="${esc(name)}" type="button">查询此表</button></div>`;
+          })
+          .join("")}</div>`
+      : `<p class="io-empty">该命名空间下还没有表。运行「初始化演示表」，或去 Jupyter 里建表。</p>`;
+  } else if (ice.nsSel) {
+    tablesHTML = `<p class="io-empty">正在读取表列表…</p>`;
+  } else {
+    tablesHTML = `<p class="io-empty">选择一个命名空间查看表。</p>`;
+  }
+  return `<div class="panel">
+    <div>${nsBtns ? `<div class="ns-chips">${nsBtns}</div>` : `<p class="io-empty">还没有命名空间。运行「初始化演示表」会创建 warehouse。</p>`}</div>
+    <div style="margin-top:var(--sp-3)">${tablesHTML}</div>
+  </div>`;
+}
+
+function workbenchHTML() {
+  const q = state.query || {};
+  let resultHTML;
+  if (q.loading) {
+    resultHTML = `<p class="io-empty">执行中…</p>`;
+  } else if (q.error) {
+    resultHTML = `<div class="wb-error"><b>查询失败</b><p>${esc(q.error)}</p></div>`;
+  } else if (q.result) {
+    const cols = (q.result.columns || []).map((c) => c.name);
+    const rows = q.result.rows || [];
+    if (!cols.length) {
+      resultHTML = `<p class="io-empty">执行完成，没有返回列（DDL / DML 已生效）。</p>`;
+    } else {
+      const shown = rows.slice(0, 200);
+      const body = shown
+        .map((r) => `<tr>${(r || []).map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(String(v))}</td>`).join("")}</tr>`)
+        .join("");
+      resultHTML = `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>
+        <p class="io-empty">返回 ${rows.length} 行 · 耗时 ${q.result.elapsedMs}ms${rows.length > 200 ? " · 仅显示前 200 行" : ""}</p>`;
+    }
+  } else {
+    resultHTML = `<p class="io-empty">在上面的编辑器写 SQL，点「运行 SQL」或按 Ctrl+Enter。示例：SELECT * FROM iceberg.warehouse.demo。</p>`;
+  }
+  return `<div class="workbench">
+    <div class="wb-samples">
+      ${SQL_SAMPLES.map((s) => `<button class="svc-entry" data-sample-sql="${esc(s.sql)}" type="button">${esc(s.label)}</button>`).join("")}
+    </div>
+    <textarea id="wb-sql" class="wb-editor" spellcheck="false" aria-label="SQL 编辑器">${esc(q.sql || "")}</textarea>
+    <div class="wb-actions">
+      <button class="btn btn-primary" data-run-query type="button">运行 SQL</button>
+      <span class="wb-meta">${q.loading ? "执行中…" : q.result ? `上次返回 ${q.result.rows.length} 行 · ${q.result.elapsedMs}ms` : "Trino 8090 · Ctrl+Enter 执行"}</span>
+    </div>
+    <div class="wb-result">${resultHTML}</div>
+  </div>`;
+}
+
+async function loadServices() {
+  try {
+    const d = await getJSON("/api/services");
+    state.services = d.services || [];
+  } catch (e) {
+    state.services = [];
+  }
+  renderView();
+}
+
+function unwrapList(payload, key) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload[key])) return payload[key];
+  return [];
+}
+
+async function loadIceberg() {
+  state.iceberg.loading = true;
+  try {
+    const d = await getJSON("/api/iceberg/namespaces");
+    state.iceberg.namespaces = unwrapList(d.namespaces, "namespaces");
+  } catch (e) {
+    state.iceberg.namespaces = [];
+    state.iceberg.tableError = e.message;
+  }
+  state.iceberg.loading = false;
+  renderView();
+}
+
+async function loadTables(ns) {
+  state.iceberg.nsSel = ns;
+  state.iceberg.tables = null;
+  state.iceberg.tableError = null;
+  renderView();
+  try {
+    const d = await getJSON(`/api/iceberg/tables?ns=${encodeURIComponent(ns)}`);
+    state.iceberg.tables = unwrapList(d.tables, "identifiers");
+  } catch (e) {
+    state.iceberg.tableError = e.message;
+    state.iceberg.tables = null;
+  }
+  renderView();
+}
+
+async function runQuery(sql) {
+  const q = state.query;
+  q.sql = sql;
+  q.loading = true;
+  q.error = null;
+  renderView();
+  try {
+    const d = await postJSON("/api/query", { sql });
+    if (d.ok) {
+      q.result = d;
+      q.error = null;
+    } else {
+      q.result = null;
+      q.error = d.error || "查询失败";
+    }
+  } catch (e) {
+    q.result = null;
+    q.error = e.message;
+  }
+  q.loading = false;
+  renderView();
+}
+
+function viewStage(id) {
+  const s = stageById(id);
+  if (!s) return viewOverview();
+  const c = STAGE_CONTENT[id];
+  const track = state.stageTrack || "all";
+  const jobs = stageJobs(id).filter((j) => (track === "all" ? true : track === "main" ? j.track === "ad" : j.track !== "ad"));
+  const idx = STAGES.findIndex((x) => x.id === id);
+  const prev = STAGES[idx - 1];
+  const next = STAGES[idx + 1];
+  const running = stageRuns(id).some((r) => r.status === "running");
+
+  return `
+  <div class="page-head">
+    <div class="kicker"><span>${s.code}</span><span class="kicker-sep">/ 08</span><span class="kicker-cn">${esc(s.name)}</span></div>
+    <h1 class="page-title">${esc(s.name)}</h1>
+    <p class="page-lead">${esc(c.purpose)}</p>
+  </div>
+
+  <div class="callout"><b>为什么这一站重要</b><span>${esc(c.why)}</span></div>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">运行作业</h2>
+      <div class="track-filter">
+        ${[["all", "全部"], ["main", "主线"], ["ext", "扩展"]]
+          .map(([k, label]) => `<button class="btn btn-quiet btn-sm${(state.stageTrack || "all") === k ? " is-active" : ""}" data-track-filter="${k}" type="button">${label}</button>`)
+          .join("")}
+      </div>
+      <span class="section-note">${running ? "有作业正在运行 · 日志在右侧抽屉" : "运行后日志实时输出，失败会标红并可直接定位"}</span>
+    </div>
+    <div class="job-grid">${jobs.length ? jobs.map(jobCardHTML).join("") : '<div class="empty"><b>本阶段的作业在别处</b>当前阶段没有独立脚本，能力通过编排调度与上下游作业体现。</div>'}</div>
+  </section>
+
+  ${
+    id === "storage"
+      ? `<section class="section">
+    <div class="section-head">
+      <h2 class="section-title">服务入口 ${kpChip("k-service-minio")}</h2>
+      <span class="section-note">启动湖仓栈后从这里进入开发、管理或查询 · 状态来自探针</span>
+    </div>
+    ${svcSectionHTML()}
+  </section>
+
+  <section class="section" id="explore">
+    <div class="section-head">
+      <h2 class="section-title">元数据浏览 ${kpChip("k-service-iceberg")}</h2>
+      <span class="section-note">命名空间 → 表 · 来自 Iceberg REST 8181</span>
+    </div>
+    ${exploreSectionHTML()}
+  </section>
+
+  <section class="section" id="workbench">
+    <div class="section-head">
+      <h2 class="section-title">SQL 工作台 ${kpChip("k-sql-trino")}</h2>
+      <span class="section-note">Trino 8090 · 结果直接在这里看</span>
+    </div>
+    ${workbenchHTML()}
+  </section>`
+      : ""
+  }
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">本项目资产 ${kpChip("k-data-version")}</h2>
+      <span class="section-note">${esc((state.projectDetail && state.projectDetail.project && state.projectDetail.project.name) || "当前项目")} · 本节点产出的数据，按版本归属</span>
+    </div>
+    ${stageAssetsHTML(id)}
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">输入与产出 ${kpChip("k-data-lineage")}</h2><span class="section-note">数据来自本机环境包，计数为实时盘点</span></div>
+    ${stageIOHTML(id)}
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">本阶段最近运行</h2><a class="btn btn-quiet btn-sm" href="#/observe">观测中心 →</a></div>
+    ${runsTableHTML(stageRuns(id), 5)}
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">如何验证这一站</h2></div>
+    <ol class="verify">${c.verify.map((v, i) => `<li><span class="verify-num">${i + 1}</span><span class="verify-text">${esc(v)}</span></li>`).join("")}</ol>
+    <div class="callout"><b>备注</b><span>${esc(c.note)}</span></div>
+  </section>
+
+  <div class="section" style="display:flex;gap:var(--sp-2);flex-wrap:wrap">
+    ${prev ? `<a class="btn btn-quiet" href="#/stage/${prev.id}">← ${esc(prev.name)}</a>` : ""}
+    ${next ? `<a class="btn" href="#/stage/${next.id}">${esc(next.name)} →</a>` : '<a class="btn" href="#/observe">观测中心 →</a>'}
+  </div>`;
+}
+
+// ── 视图：编排调度 ───────────────────────────────────────────────
+function dsStateLabel(st) {
+  const map = {
+    0: "提交成功", 1: "运行中", 2: "就绪暂停", 3: "就绪停止", 4: "失败", 5: "成功",
+    6: "失败", 7: "成功", 8: "需要容错", 9: "已终止", 10: "等待线程", 11: "等待依赖",
+    12: "延迟执行", 13: "强制成功", 14: "串行等待", 15: "暂停", 16: "阻塞",
+  };
+  return map[st] || `状态 ${st}`;
+}
+
+function dsStateClass(st) {
+  if (st === 5 || st === 7 || st === 13) return "ok";
+  if ([1, 0, 6, 10, 11, 14, 16].includes(st)) return st === 1 ? "live" : "idle";
+  return "err";
+}
+
+function viewOrchestration() {
+  const ds = state.ds;
+  const sess = ds.session;
+  const reachable = sess?.reachable;
+  const projects = ds.projects || [];
+  const sel = projects.find((p) => p.code === ds.selected);
+
+  const sessionRows = sess
+    ? `<div class="ds-rows">
+        <div>状态：<strong>${reachable ? "已连接" : "不可达"}</strong></div>
+        <div>接口：<strong>${esc(sess.api)}</strong></div>
+        <div>控制台：<a href="${esc(sess.ui)}" target="_blank" rel="noreferrer">${esc(sess.ui)}</a></div>
+        <div>账号：<strong>${esc(sess.user || "—")}</strong></div>
+      </div>`
+    : `<p class="panel-note">正在读取调度器状态…</p>`;
+
+  const projectRows = projects.length
+    ? projects
+        .map(
+          (p) => `<button class="project-row${p.code === ds.selected ? " is-active" : ""}" data-select-project="${esc(p.code)}" type="button">
+            <span><span class="project-name">${esc(p.name)}</span><br><span class="project-meta">code ${esc(p.code)} · 工作流 ${p.defCount ?? "—"} · 运行中 ${p.instRunningCount ?? 0}</span></span>
+            <span class="project-meta">${p.createTime ? esc(p.createTime.slice(0, 10)) : ""}</span>
+          </button>`
+        )
+        .join("")
+    : "";
+
+  const defs = (ds.defs || [])
+    .map(
+      (d) => `<tr>
+        <td>${esc(d.name)}</td>
+        <td class="mono">${esc(d.code)}</td>
+        <td class="num">${d.releaseState ?? "—"}</td>
+        <td class="row-actions"><button class="btn btn-quiet btn-sm" data-start-def="${esc(d.code)}" data-def-name="${esc(d.name)}" type="button">启动</button></td>
+      </tr>`
+    )
+    .join("");
+
+  const instances = (ds.instances || [])
+    .map((i) => `<tr>
+        <td>${esc(i.name || "—")}</td>
+        <td><span class="state-label ${dsStateClass(i.state)}">${esc(dsStateLabel(i.state))}</span></td>
+        <td class="num">${esc((i.startTime || "").slice(0, 19))}</td>
+        <td class="num">${fmtDur(i.duration ? Math.round(i.duration / 1e6) : null)}</td>
+      </tr>`)
+    .join("");
+
+  return `
+  <div class="page-head">
+    <div class="kicker"><span>编排与调度</span><span class="kicker-sep">/</span><span class="kicker-cn">DolphinScheduler</span></div>
+    <h1 class="page-title">编排调度</h1>
+    <p class="page-lead">工作流的定义、启动与实例都在 DolphinScheduler 里。这里直连它的 API：项目与实例实时可查，新建项目、启动工作流一步完成，复杂编排去控制台画。</p>
+  </div>
+
+  <div class="ds-grid">
+    <div class="ds-card">
+      <div class="ds-card-head"><span class="${reachable ? "dot dot-ok" : "dot dot-err"}" aria-hidden="true"></span><span class="ds-card-title">连接状态</span></div>
+      ${sessionRows}
+      ${reachable ? "" : `<p class="panel-note" style="margin-top:var(--sp-2)">调度器不可达：在 dataclose 目录运行 <b>./start.sh scheduler</b>，UI 起来后点「重新连接」。</p>`}
+      <div class="ds-actions">
+        <button class="btn btn-sm" data-ds-refresh type="button">重新连接</button>
+        <a class="btn btn-sm" href="${esc(sess?.ui || "http://localhost:25333/dolphinscheduler/ui/")}" target="_blank" rel="noreferrer">打开控制台</a>
+      </div>
+    </div>
+    <div class="ds-card">
+      <div class="ds-card-head"><span class="dot ${projects.length ? "dot-ok" : ""}" aria-hidden="true"></span><span class="ds-card-title">项目</span></div>
+      <form class="inline-form" data-create-project>
+        <input name="projectName" placeholder="新项目名称，例如 data-loop-demo" aria-label="新项目名称" required maxlength="32">
+        <button class="btn btn-sm btn-primary" type="submit">创建示例项目</button>
+      </form>
+      <p class="panel-note" style="margin-top:var(--sp-2)">项目用于组织工作流；创建后再去控制台定义任务，或直接用下方「启动」触发已定义的工作流。</p>
+      <div style="margin-top:var(--sp-3)">${projects.length ? projectRows : `<div class="empty"><b>还没有项目</b>先创建一个示例项目，把闭环作业登记到调度器里。</div>`}</div>
+    </div>
+  </div>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">工作流${sel ? "：" + esc(sel.name) : ""}</h2>
+      <span class="section-note">${sel ? "启动后实例出现在下方，日志去控制台查看" : "在上方选择或创建一个项目"}</span>
+    </div>
+    ${
+      defs
+        ? `<div class="table-wrap"><table class="table"><thead><tr><th>工作流</th><th>code</th><th>发布状态</th><th></th></tr></thead><tbody>${defs}</tbody></table></div>`
+        : `<div class="empty"><b>还没有工作流</b>在控制台（${esc(sess?.ui || "25333")}）里创建任务与依赖，保存后回到这里即可启动与查看实例。<br><br><a class="btn btn-sm" href="${esc(sess?.ui || "http://localhost:25333/dolphinscheduler/ui/")}" target="_blank" rel="noreferrer">去控制台创建工作流</a></div>`
+    }
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">运行实例</h2>
+      <span class="section-note">${instances ? "最近 20 条" : "当前项目暂无实例"}</span>
+    </div>
+    ${
+      instances
+        ? `<div class="table-wrap"><table class="table"><thead><tr><th>实例</th><th>状态</th><th>开始时间</th><th>耗时</th></tr></thead><tbody>${instances}</tbody></table></div>`
+        : `<div class="empty"><b>暂无运行实例</b>启动工作流或等待调度触发后，实例与状态会实时出现在这里。</div>`
+    }
+  </section>`;
+}
+
+// ── 视图：观测中心 ───────────────────────────────────────────────
+function viewObserve() {
+  const svc = state.health?.services || [];
+  const filter = state.runFilter;
+  const runs = state.runs.filter((r) => (filter === "all" ? true : filter === "running" ? r.status === "running" : r.status === filter));
+  const filters = [
+    { id: "all", label: "全部" },
+    { id: "running", label: "运行中" },
+    { id: "success", label: "成功" },
+    { id: "error", label: "失败" },
+  ];
+
+  const probeRows = svc
+    .map(
+      (s) => `<tr>
+        <td>${esc(s.name)}</td>
+        <td><span class="state-label ${s.ok ? "ok" : "err"}"><span class="dot ${s.ok ? "dot-ok" : "dot-err"}"></span>${s.ok ? "在线" : "离线"}</span></td>
+        <td class="num">${s.ms != null ? s.ms + "ms" : "—"}</td>
+        <td>${esc(s.note || "")}</td>
+      </tr>`
+    )
+    .join("");
+
+  const runRows = runs
+    .map((r) => {
+      const cls = r.status === "success" ? "ok" : r.status === "error" ? "err" : "live";
+      const label = r.status === "success" ? "成功" : r.status === "error" ? "失败" : "运行中";
+      const dot = r.status === "running" ? "dot-live" : r.status === "success" ? "dot-ok" : "dot-err";
+      const cb = r.conclusion;
+      const concl = cb
+        ? `${verdictBadge(cb.verdict)} <a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">报告</a>`
+        : `<a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">结论 →</a>`;
+      return `<tr>
+        <td class="num">${hhmmss(r.startedAt)}</td>
+        <td>${esc(r.jobTitle || r.jobId)}</td>
+        <td class="mono">${esc(r.stage)}</td>
+        <td><span class="state-label ${cls}"><span class="dot ${dot}"></span>${label}</span></td>
+        <td class="num">${fmtDur(elapsed(r))}</td>
+        <td class="num">${r.exitCode ?? "—"}</td>
+        <td>${concl}</td>
+        <td class="row-actions"><button class="btn btn-quiet btn-sm" data-open-run="${esc(r.runId)}" type="button">日志</button></td>
+      </tr>`;
+    })
+    .join("");
+
+  const artRows = state.artifacts
+    .slice(0, 80)
+    .map(
+      (a) => `<div class="artifact-row"><span class="artifact-path">${esc(a.path)}</span><span class="artifact-size">${fmtBytes(a.bytes)}</span><span class="artifact-time">${esc(a.mtime.slice(5, 16).replace("T", " "))}</span></div>`
+    )
+    .join("");
+
+  return `
+  <div class="page-head">
+    <div class="kicker"><span>观测</span><span class="kicker-sep">/</span><span class="kicker-cn">服务 · 作业 · 产物</span></div>
+    <h1 class="page-title">观测中心</h1>
+    <p class="page-lead">探针看服务是否可达，运行表看作业成败与耗时，产物看每一步到底留下了什么。失败运行的日志会标出错误行，点开即可定位。</p>
+  </div>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">服务探针</h2>
+      <button class="btn btn-quiet btn-sm" data-ds-refresh type="button">${ICON.refresh} 重新探测</button>
+    </div>
+    ${
+      probeRows
+        ? `<div class="table-wrap"><table class="table probe-table"><thead><tr><th>服务</th><th>状态</th><th>延迟</th><th>备注</th></tr></thead><tbody>${probeRows}</tbody></table></div>`
+        : `<div class="empty"><b>探针还没有结果</b>点击右上角刷新。</div>`
+    }
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2 class="section-title">作业运行</h2>
+      <span class="section-note">${runs.length} 条 · 点击日志查看完整输出</span>
+    </div>
+    <div class="filter-row">${filters
+      .map((f) => `<button class="filter-btn${filter === f.id ? " is-on" : ""}" data-filter-run="${f.id}" type="button">${f.label}</button>`)
+      .join("")}</div>
+    ${
+      runRows
+        ? `<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>作业</th><th>站点</th><th>状态</th><th>耗时</th><th>退出码</th><th>结论</th><th></th></tr></thead><tbody>${runRows}</tbody></table></div>`
+        : `<div class="empty"><b>没有符合条件的运行</b>换个筛选，或去站点页运行一个作业。</div>`
+    }
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">产物</h2><span class="section-note">data/artifacts 下的文件，按修改时间倒序</span></div>
+    ${artRows ? `<div class="artifact-list">${artRows}</div>` : `<div class="empty"><b>还没有产物</b>运行作业后，抽帧、数据集、报告会出现在 data/artifacts。</div>`}
+  </section>`;
+}
+
+// ── 视图：关于与自检 ─────────────────────────────────────────────
+function viewAbout() {
+  const cfg = state.config || {};
+  return `
+  <div class="page-head">
+    <div class="kicker"><span>关于</span><span class="kicker-sep">/</span><span class="kicker-cn">设计说明与自检</span></div>
+    <h1 class="page-title">关于与自检</h1>
+    <p class="page-lead">这是一个本地控制台：一个页面管住闭环数据的八站，直连本机的 DolphinScheduler 与 dataclose 环境包。设计上只押一个记忆点——左侧那条八站管线。</p>
+  </div>
+
+  <div class="about-grid">
+    <div class="panel">
+      <h2 class="panel-title">系统</h2>
+      <dl class="kv">
+        <dt>环境包</dt><dd>${esc(cfg.dataclose || "—")}</dd>
+        <dt>控制台</dt><dd>http://127.0.0.1:${esc(cfg.port || 8400)}</dd>
+        <dt>调度接口</dt><dd>${esc(cfg.ds?.api || "—")}</dd>
+        <dt>调度控制台</dt><dd>${esc(cfg.ds?.ui || "—")}</dd>
+        <dt>湖仓查询</dt><dd>${esc(cfg.lakehouse?.trino || "—")}</dd>
+        <dt>元数据目录</dt><dd>${esc(cfg.lakehouse?.rest || "—")}</dd>
+        <dt>Jupyter</dt><dd>${esc(cfg.lakehouse?.jupyter || "—")}</dd>
+        <dt>启动命令</dt><dd>node server.js</dd>
+      </dl>
+      <p class="panel-note" style="margin-top:var(--sp-3)">页面每 15 秒刷新探针与运行；作业日志经服务端实时转发，刷新页面不丢历史（日志落盘在 data/runs/）。</p>
+    </div>
+    <div class="panel">
+      <h2 class="panel-title">设计说明</h2>
+      <p class="panel-note">纸面仪表盘：暖纸底、墨色正文、火漆红只做信号。数据用等宽字体与表格式对齐，读起来像仪表读数而不是营销页。</p>
+      <div class="swatch-row">
+        <span class="swatch"><i style="background:#f3ede0"></i>paper</span>
+        <span class="swatch"><i style="background:#221b12"></i>ink</span>
+        <span class="swatch"><i style="background:#6d5f4d"></i>muted</span>
+        <span class="swatch"><i style="background:#b23a1c"></i>signal</span>
+        <span class="swatch"><i style="background:#2e6b43"></i>ok</span>
+        <span class="swatch"><i style="background:#a92a1c"></i>err</span>
+      </div>
+      <p class="panel-note" style="margin-top:var(--sp-3)">字号阶梯 12 / 13 / 14 / 16 / 20 / 28 / 40；正文 16px、行高 1.75；圆角只用 3px 与 6px 两档；间距全部落在 4 的倍数上。</p>
+    </div>
+  </div>
+
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">自检摘要</h2><span class="section-note">实测数值，不是声明</span></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>检查项</th><th>结果</th></tr></thead><tbody>
+      <tr><td>正文与纸底对比度</td><td class="mono">14.59:1</td></tr>
+      <tr><td>次要文字对比度</td><td class="mono">5.30:1</td></tr>
+      <tr><td>强调色与纸底对比度</td><td class="mono">5.12:1</td></tr>
+      <tr><td>深色日志面板文字对比度</td><td class="mono">12.88:1</td></tr>
+      <tr><td>字体家族数量</td><td class="mono">2（正文栈 + 等宽栈）</td></tr>
+      <tr><td>字号阶梯</td><td class="mono">7 级（12–40px）</td></tr>
+      <tr><td>响应式档位</td><td class="mono">375 / 768 / 1280</td></tr>
+      <tr><td>动效降级</td><td class="mono">prefers-reduced-motion 生效</td></tr>
+    </tbody></table></div>
+    <div class="callout"><b>记忆点</b><span>左侧「闭环管线」：八个站点常驻，状态来自真实探针与产物；有作业在跑时站点状态点转为信号色脉冲。</span></div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">使用提示</h2></div>
+    <ol class="verify">
+      <li><span class="verify-num">1</span><span class="verify-text">在 dataclose 目录运行 <b>./start.sh scheduler</b> 拉起 DolphinScheduler，UI 在 http://localhost:25333。</span></li>
+      <li><span class="verify-num">2</span><span class="verify-text">跑项目脚本前先 <b>source env.sh</b> 激活 Python 与 PySpark 环境；控制台里点「运行」已自动处理。</span></li>
+      <li><span class="verify-num">3</span><span class="verify-text">水位下不了或失败，在「观测中心」看退出码与日志；日志按作业落盘在 data/runs/，可下载留档。</span></li>
+      <li><span class="verify-num">4</span><span class="verify-text">湖仓栈（MinIO / Trino / Spark）需要 <b>./start.sh lakehouse</b> 才会出现在探针里。</span></li>
+    </ol>
+  </section>`;
+}
+
+// ── 项目与数据台账 ─────────────────────────────────────────────
+const KIND_LABELS = {
+  images: "图像",
+  video: "视频",
+  dataset: "数据集",
+  parquet: "Parquet",
+  jsonl: "JSONL",
+  json: "JSON",
+  csv: "CSV",
+  text: "文本",
+  table: "Iceberg 表",
+  other: "文件",
+};
+
+function kindLabel(kind) {
+  return KIND_LABELS[kind] || kind;
+}
+
+async function loadProjects() {
+  try {
+    const d = await getJSON("/api/projects");
+    state.projects = d.projects || [];
+  } catch (e) {
+    state.projects = [];
+  }
+  if (!state.projects.some((p) => p.id === state.currentProjectId)) {
+    state.currentProjectId = "default";
+    localStorage.setItem("sdc.project", "default");
+  }
+  renderProjectPicker();
+  renderView();
+}
+
+function renderProjectPicker() {
+  const sel = document.getElementById("proj-select");
+  if (!sel || !Array.isArray(state.projects)) return;
+  sel.innerHTML = state.projects
+    .map((p) => `<option value="${esc(p.id)}"${p.id === state.currentProjectId ? " selected" : ""}>${esc(p.name)}</option>`)
+    .join("");
+}
+
+let projectDetailReq = 0;
+async function loadProjectDetail(id) {
+  const req = ++projectDetailReq;
+  if (!state.projectDetail || !state.projectDetail.project || state.projectDetail.project.id !== id) {
+    state.projectDetail = { loading: true };
+  }
+  renderView();
+  try {
+    const d = await getJSON(`/api/projects/${encodeURIComponent(id)}`);
+    if (req !== projectDetailReq) return; // 后发请求已作废本响应
+    state.projectDetail = d;
+  } catch (e) {
+    if (req !== projectDetailReq) return;
+    state.projectDetail = { error: e.message };
+  }
+  renderView();
+}
+
+async function createProject(name, desc) {
+  const r = await postJSON("/api/projects", { name, description: desc });
+  if (!r.ok) {
+    toast(r.error || "创建失败", "err");
+    return;
+  }
+  state.currentProjectId = r.project.id;
+  localStorage.setItem("sdc.project", r.project.id);
+  await loadProjects();
+  await loadProjectDetail(r.project.id);
+  toast(`项目「${r.project.name}」已创建，之后的作业与数据归属到它`, "ok");
+}
+
+function projStatsHTML(p) {
+  return `<div class="proj-stats"><span>资产 <b>${p.assets}</b></span><span>节点 <b>${p.stageCount}</b>/8</span><span>版本 <b>v${p.versions}</b></span><span>运行 <b>${p.runs}</b></span></div>`;
+}
+
+function viewProjects() {
+  const list = state.projects || [];
+  const cards = list
+    .map(
+      (p) => `<a class="proj-card" href="#/data/${esc(p.id)}">
+      <div class="proj-card-top"><span class="proj-name">${esc(p.name)}</span>${p.id === state.currentProjectId ? '<span class="chip chip-run">当前项目</span>' : ""}</div>
+      <p class="proj-desc">${esc(p.description || "未填写描述")}</p>
+      ${projStatsHTML(p)}
+      <span class="proj-go">进入台账 →</span>
+    </a>`
+    )
+    .join("");
+  return `<div class="page-head">
+    <div class="kicker"><span>数据台账</span><span class="kicker-sep">/</span><span class="kicker-cn">项目与数据</span></div>
+    <h1 class="page-title">项目与数据</h1>
+    <p class="page-lead">每个项目是一条完整的闭环流水线：从采集到回流，每一步产出的数据都归属到具体节点，保留版本，可预览、可查询。作业在当前项目里运行，成功后自动入账。</p>
+  </div>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">新建项目</h2><span class="section-note">名称必填；可在顶栏切换当前项目</span></div>
+    <form class="inline-form" data-create-proj>
+      <input name="name" placeholder="项目名称，例如 环视数据闭环" aria-label="项目名称" required maxlength="40">
+      <input name="desc" placeholder="一句话说明这个项目要做什么" aria-label="项目描述" maxlength="80">
+      <button class="btn btn-primary" type="submit">新建项目</button>
+    </form>
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">项目</h2><span class="section-note">${list.length} 个</span></div>
+    ${list.length ? `<div class="proj-grid">${cards}</div>` : `<div class="empty"><b>还没有项目</b>先创建一个，把它当作一条完整的闭环流水线。</div>`}
+  </section>`;
+}
+
+function viewProjectDetail(id) {
+  const pd = state.projectDetail;
+  if (!pd || pd.loading) {
+    return `<div class="page-head"><div class="kicker"><span>数据台账</span></div><h1 class="page-title">项目台账</h1><p class="page-lead">正在读取…</p></div>`;
+  }
+  if (pd.error) {
+    return `<div class="page-head"><div class="kicker"><span>数据台账</span></div><h1 class="page-title">项目台账</h1><div class="empty"><b>读取失败</b>${esc(pd.error)}</div></div>`;
+  }
+  const p = pd.project;
+  const assets = pd.assets || [];
+  const filtered = state.dataFilter === "all" ? assets : assets.filter((a) => a.stage === state.dataFilter);
+  const stageCounts = {};
+  for (const a of assets) stageCounts[a.stage] = (stageCounts[a.stage] || 0) + 1;
+  const filters = [{ id: "all", label: `全部 ${assets.length}` }].concat(
+    STAGES.map((x) => ({ id: x.id, label: `${x.code} ${x.name}${stageCounts[x.id] ? "　" + stageCounts[x.id] : ""}` }))
+  );
+  const filterHTML = filters
+    .map((f) => `<button class="filter-btn${state.dataFilter === f.id ? " is-on" : ""}" data-data-filter="${f.id}" type="button">${esc(f.label)}</button>`)
+    .join("");
+  const stagesHTML = (pd.stages || [])
+    .map((st) => {
+      const s = STAGES.find((x) => x.id === st.stage) || { code: "--", name: st.name };
+      const run = st.lastRun;
+      const runText = run
+        ? `${esc(run.jobTitle || run.jobId)} · ${run.status === "success" ? "成功" : run.status === "error" ? "失败" : "运行中"}`
+        : "未运行";
+      return `<tr class="stage-row" data-data-filter="${st.stage}">
+        <td><span class="station-code">${s.code}</span> <span class="stage-name">${esc(st.name)}</span></td>
+        <td class="num">${st.jobs}</td>
+        <td class="num">${st.assets}</td>
+        <td class="num">${st.latestVersion ? "v" + st.latestVersion : "—"}</td>
+        <td>${runText}</td>
+        <td><span class="${st.ok ? "dot dot-ok" : "dot"}" aria-hidden="true"></span></td>
+      </tr>`;
+    })
+    .join("");
+  const assetRows = filtered
+    .map((a) => {
+      const st = STAGES.find((x) => x.id === a.stage) || { code: "--" };
+      return `<tr>
+        <td><span class="asset-name">${esc(a.name)}</span></td>
+        <td class="mono">${st.code} · ${esc(a.nodeTitle || a.node)}</td>
+        <td><span class="vchip">v${a.version}</span></td>
+        <td><span class="chip">${kindLabel(a.kind)}</span></td>
+        <td class="num">${fmtBytes(a.bytes)}</td>
+        <td class="num">${esc((a.createdAt || "").slice(5, 16).replace("T", " "))}</td>
+        <td class="row-actions">
+          <button class="btn btn-quiet btn-sm" data-asset="${esc(a.id)}" type="button">预览</button>
+          <button class="btn btn-quiet btn-sm" data-asset-sql="${esc(a.id)}" type="button">SQL</button>
+        </td>
+      </tr>`;
+    })
+    .join("");
+  return `<div class="page-head">
+    <div class="kicker"><span>台账</span><span class="kicker-sep">/</span><span class="kicker-cn">${esc(p.name)}</span></div>
+    <h1 class="page-title">${esc(p.name)}</h1>
+    <p class="page-lead">${esc(p.description || "未填写描述")}</p>
+    <div class="proj-stats" style="margin-top:var(--sp-3)">
+      <span>创建 ${esc((p.createdAt || "").slice(0, 10))}</span><span>资产 <b>${assets.length}</b></span><span>运行 <b>${(pd.runs || []).length}</b></span>
+    </div>
+  </div>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">闭环节点 ${kpChip("k-data-lineage")}</h2><span class="section-note">一个项目走完 8 站 · 点节点筛选下方资产</span></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>节点</th><th class="num">作业</th><th class="num">资产</th><th class="num">版本</th><th>最近运行</th><th></th></tr></thead><tbody>${stagesHTML}</tbody></table></div>
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">资产台账 ${kpChip("k-data-version")}</h2><span class="section-note">按节点与版本归属 · 预览与查询终端</span></div>
+    <div class="filter-row">${filterHTML}</div>
+    ${
+      filtered.length
+        ? `<div class="table-wrap"><table class="table"><thead><tr><th>资产</th><th>节点</th><th>版本</th><th>类型</th><th class="num">大小</th><th class="num">入账时间</th><th></th></tr></thead><tbody>${assetRows}</tbody></table></div>`
+        : `<div class="empty"><b>暂无资产</b>在当前项目里运行作业（例如「生成演示语料」「构建训练集」），成功后数据会自动入账到这里，并按节点保留版本。</div>`
+    }
+  </section>`;
+}
+
+function stageAssetsHTML(stageId) {
+  const pd = state.projectDetail;
+  if (!pd || pd.loading) return `<p class="io-empty">正在读取项目资产…</p>`;
+  if (pd.error) return `<p class="io-empty">读取失败：${esc(pd.error)}</p>`;
+  const list = (pd.assets || []).filter((a) => a.stage === stageId);
+  if (!list.length) return `<p class="io-empty">当前项目在这个节点还没有资产。运行上方作业后会自动入账，并保留版本。</p>`;
+  return `<div class="table-wrap"><table class="table"><thead><tr><th>资产</th><th>节点</th><th>版本</th><th>类型</th><th class="num">大小</th><th></th></tr></thead><tbody>${list
+    .map(
+      (a) => `<tr>
+      <td class="asset-name">${esc(a.name)}</td>
+      <td class="mono">${esc(a.nodeTitle || a.node)}</td>
+      <td><span class="vchip">v${a.version}</span></td>
+      <td><span class="chip">${kindLabel(a.kind)}</span></td>
+      <td class="num">${fmtBytes(a.bytes)}</td>
+      <td class="row-actions"><button class="btn btn-quiet btn-sm" data-asset="${esc(a.id)}" type="button">预览</button><button class="btn btn-quiet btn-sm" data-asset-sql="${esc(a.id)}" type="button">SQL</button></td>
+    </tr>`
+    )
+    .join("")}</tbody></table></div>`;
+}
+
+// ── 资产预览 / 查询抽屉 ─────────────────────────────────────────
+function assetEscHandler(e) {
+  if (e.key === "Escape") closeAssetDrawer();
+}
+
+function copyText(t) {
+  if (!t) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).then(() => toast("SQL 已复制", "ok")).catch(() => toast("复制失败", "err"));
+  } else {
+    toast("当前环境不允许复制", "warn");
+  }
+}
+
+let assetReq = 0;
+async function openAsset(assetId, mode) {
+  closeDrawer();
+  closeAssetDrawer();
+  closeCodeDrawer();
+  const root = document.getElementById("drawer-root");
+  const backdrop = document.createElement("div");
+  backdrop.className = "drawer-backdrop";
+  backdrop.addEventListener("click", closeAssetDrawer);
+  root.appendChild(backdrop);
+  const el = document.createElement("aside");
+  el.className = "drawer asset-drawer";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  el.setAttribute("aria-label", "数据资产");
+  el.innerHTML = `
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <div class="drawer-title" id="asset-title">数据资产</div>
+        <div class="drawer-meta" id="asset-meta">正在读取…</div>
+      </div>
+      <button class="btn btn-quiet drawer-close" id="asset-close" type="button" aria-label="关闭">${ICON.close}</button>
+    </div>
+    <div class="drawer-body" id="asset-body"><p class="io-empty">正在读取资产…</p></div>
+    <div class="drawer-foot"><button class="btn btn-quiet" id="asset-close2" type="button">关闭</button></div>`;
+  root.appendChild(el);
+  requestAnimationFrame(() => {
+    backdrop.classList.add("is-open");
+    el.classList.add("is-open");
+  });
+  el.querySelector("#asset-close").addEventListener("click", closeAssetDrawer);
+  el.querySelector("#asset-close2").addEventListener("click", closeAssetDrawer);
+  document.addEventListener("keydown", assetEscHandler);
+
+  const myReq = ++assetReq;
+  state.asset = { id: assetId, asset: null, project: null, preview: null, previewError: null, loading: true, q: { sql: "", loading: false, error: null, result: null } };
+
+  try {
+    const d = await getJSON(`/api/assets/${assetId}`);
+    if (myReq !== assetReq) return;
+    state.asset.asset = d.asset;
+    state.asset.project = d.project;
+    const prev = await getJSON(`/api/assets/${assetId}/preview`);
+    if (myReq !== assetReq) return;
+    state.asset.preview = prev.data || prev;
+    if (prev.ok === false) {
+      state.asset.previewError = (prev.data && prev.data.error) || prev.error || "预览失败";
+    }
+  } catch (e) {
+    if (myReq !== assetReq) return;
+    state.asset.previewError = e.message;
+  }
+  state.asset.loading = false;
+  renderAssetBody();
+  if (mode === "sql") {
+    setTimeout(() => document.getElementById("asset-sql")?.focus(), 60);
+  }
+}
+
+let codeDrawerReq = 0;
+function disposeCodeEditor() {
+  if (!state.code.editor) return;
+  try {
+    state.code.editor.toTextArea();
+  } catch {
+    /* 忽略 */
+  }
+  state.code.editor = null;
+}
+
+function closeCodeDrawer() {
+  const root = document.getElementById("drawer-root");
+  const el = root.querySelector(".code-drawer");
+  if (!el) return;
+  disposeCodeEditor();
+  document.removeEventListener("keydown", codeEscHandler);
+  el.classList.remove("is-open");
+  const bd = root.querySelector(".drawer-backdrop");
+  if (bd) bd.classList.remove("is-open");
+  setTimeout(() => {
+    if (!root.querySelector(".code-drawer.is-open")) root.innerHTML = "";
+  }, 260);
+  state.code.open = null;
+}
+
+async function openCode(path, editMode) {
+  if (!state.code.entries) await loadCodeEntries();
+  const entry = (state.code.entries || []).find((e) => e.path === path);
+  if (!entry) {
+    toast("代码条目不存在：先刷新页面", "err");
+    return;
+  }
+  closeDrawer();
+  closeAssetDrawer();
+  closeCodeDrawer();
+  const root = document.getElementById("drawer-root");
+  const backdrop = document.createElement("div");
+  backdrop.className = "drawer-backdrop";
+  backdrop.addEventListener("click", closeCodeDrawer);
+  root.appendChild(backdrop);
+  const el = document.createElement("aside");
+  el.className = "drawer code-drawer";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  el.setAttribute("aria-label", "作业代码");
+  el.innerHTML = `
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <div class="drawer-title" id="code-title">${esc(entry.label)}</div>
+        <div class="drawer-meta" id="code-meta">${esc(entry.path)} · ${esc(entry.lang)} · ${entry.lines} 行${entry.editable ? "" : " · 只读"}</div>
+      </div>
+      <button class="btn btn-quiet drawer-close" id="code-close" type="button" aria-label="关闭">${ICON.close}</button>
+    </div>
+    <div class="code-body" id="code-body"><p class="io-empty">正在读取代码…</p></div>
+    <div class="drawer-foot" id="code-foot"></div>`;
+  root.appendChild(el);
+  requestAnimationFrame(() => {
+    backdrop.classList.add("is-open");
+    el.classList.add("is-open");
+  });
+  el.querySelector("#code-close").addEventListener("click", closeCodeDrawer);
+  document.addEventListener("keydown", codeEscHandler);
+  state.code.open = path;
+  state.code.entry = entry;
+  state.code.saving = false;
+
+  const myReq = ++codeDrawerReq;
+  try {
+    const d = await getJSON(`/api/code?path=${encodeURIComponent(path)}`);
+    if (myReq !== codeDrawerReq) return;
+    state.code.content = d.content;
+    state.code.backups = d.backups || [];
+  } catch (e) {
+    document.getElementById("code-body").innerHTML = `<div class="wb-error"><b>读取失败</b><p>${esc(e.message)}</p></div>`;
+    return;
+  }
+  renderCodeBody(editMode === "edit" && entry.editable);
+}
+
+function codeEscHandler(e) {
+  if (e.key === "Escape") {
+    closeCodeDrawer();
+    document.removeEventListener("keydown", codeEscHandler);
+  }
+}
+
+function renderCodeBody(editMode) {
+  disposeCodeEditor();
+  const body = document.getElementById("code-body");
+  const foot = document.getElementById("code-foot");
+  const entry = state.code.entry;
+  if (!body || !entry) return;
+  const editable = Boolean(entry.editable && editMode);
+  const lang = entry.lang || "text";
+  body.innerHTML = `<div class="code-editor-wrap"><textarea id="code-ta" class="code-ta"></textarea></div>
+    <div class="code-status" id="code-status">${editable ? "编辑中：保存前会做语法检查，原文件自动备份" : "只读预览"}</div>`;
+  const ta = document.getElementById("code-ta");
+  ta.value = state.code.content || "";
+  let cm = null;
+  if (window.CodeMirror && window.CodeMirror.fromTextArea) {
+    try {
+      cm = window.CodeMirror.fromTextArea(ta, {
+        mode: lang === "python" ? "python" : lang === "sql" ? "text/x-sql" : lang === "yaml" ? "yaml" : lang === "markdown" ? "markdown" : lang === "shell" ? "shell" : lang === "javascript" ? "javascript" : null,
+        lineNumbers: true,
+        readOnly: !editable,
+        theme: "sdc",
+        lineWrapping: false,
+        indentUnit: 4,
+        tabSize: 4,
+      });
+      state.code.editor = cm;
+    } catch {
+      /* 回退到 textarea */
+    }
+  }
+  if (cm) {
+    body.querySelector(".CodeMirror").style.height = "100%";
+    setTimeout(() => cm.refresh(), 30);
+  }
+  const getVal = () => (state.code.editor ? state.code.editor.getValue() : ta.value);
+
+  foot.innerHTML = editable
+    ? `<button class="btn btn-primary" id="code-save" type="button">保存</button>
+       <button class="btn btn-quiet" id="code-restore" type="button" title="${esc((state.code.backups || []).slice(0, 5).join("，"))}">恢复备份</button>
+       <span class="wb-meta" id="code-save-msg"></span>
+       <button class="btn btn-quiet" id="code-close2" type="button">关闭</button>`
+    : `<button class="btn btn-primary" id="code-edit" type="button">编辑</button>
+       <span class="wb-meta">只读预览${entry.editable ? " · 可切到编辑（保存前语法检查+备份）" : " · 教学脚本/胶水代码/固定管道不开放编辑"}</span>
+       <button class="btn btn-quiet" id="code-close2" type="button">关闭</button>`;
+  foot.querySelector("#code-close2").addEventListener("click", closeCodeDrawer);
+  const editBtn = foot.querySelector("#code-edit");
+  if (editBtn) editBtn.addEventListener("click", () => renderCodeBody(true));
+  if (editable) {
+    foot.querySelector("#code-save").addEventListener("click", async () => {
+      const msg = document.getElementById("code-save-msg");
+      msg.textContent = "保存中…";
+      try {
+        const d = await postJSON("/api/code/save", { path: entry.path, content: getVal() });
+        if (d.ok) {
+          state.code.content = getVal();
+          entry.lines = d.lines || entry.lines;
+          msg.textContent = `已保存（${d.lines} 行；备份：${d.backup || ""}）`;
+          document.getElementById("code-meta").textContent = `${entry.path} · ${entry.lang} · ${entry.lines} 行`;
+          toast("代码已保存，下次运行作业即生效", "ok");
+        } else {
+          msg.innerHTML = `<span class="err-text">未保存：语法检查失败</span>`;
+          document.getElementById("code-status").innerHTML = `<pre class="code-check">${esc(d.detail || d.error || "")}</pre>`;
+        }
+      } catch (e) {
+        msg.innerHTML = `<span class="err-text">保存失败：${esc(e.message)}</span>`;
+      }
+    });
+    foot.querySelector("#code-restore").addEventListener("click", async () => {
+      const backups = state.code.backups || [];
+      if (!backups.length) {
+        toast("没有可用的备份", "warn");
+        return;
+      }
+      const n = Math.min(10, backups.length);
+      const list = backups.slice(0, n).map((b, i) => `${i + 1}. ${esc(b)}`).join("<br>");
+      const ok = await openDialog({
+        title: `恢复备份：${entry.path}`,
+        body: `<p>当前内容会先自动备份；恢复后立即做语法检查，失败则回滚。</p><p class="mono" style="white-space:normal;word-break:break-all">${list}</p><p>要恢复的备份编号（1–${n}）：</p><input id="restore-idx" class="code-search" type="number" min="1" max="${n}" value="1">`,
+        confirmText: "恢复",
+        danger: true,
+      });
+      if (!ok) return;
+      const input = document.getElementById("restore-idx");
+      const idx = input ? Number(input.value) - 1 : -1;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= n) return;
+      try {
+        const d = await postJSON("/api/code/restore", { path: entry.path, backup: backups[idx] });
+        if (d.ok) {
+          toast("已恢复备份", "ok");
+          const dd = await getJSON(`/api/code?path=${encodeURIComponent(entry.path)}`);
+          state.code.content = dd.content;
+          state.code.backups = dd.backups || [];
+          renderCodeBody(true);
+        } else {
+          toast(d.error || "恢复失败", "err");
+        }
+      } catch (e) {
+        toast("恢复失败：" + e.message, "err");
+      }
+    });
+  }
+}
+
+function setMain(html) {
+  const main = document.getElementById("main");
+  try {
+    main.innerHTML = html;
+  } catch (e) {
+    main.innerHTML = `<div class="empty"><b>渲染失败</b><p>${esc(e.message)}</p></div>`;
+    console.error(e);
+  }
+}
+
+function renderAssetBody() {
+  const box = document.getElementById("asset-body");
+  if (!box) return;
+  const a = state.asset;
+  if (a.loading) {
+    box.innerHTML = `<p class="io-empty">正在读取资产…</p>`;
+    return;
+  }
+  if (a.previewError) {
+    box.innerHTML = `<div class="wb-error"><b>读取失败</b><p>${esc(a.previewError)}</p></div>`;
+    return;
+  }
+  const asset = a.asset || {};
+  const p = a.preview || {};
+  if (a.asset) {
+    const st = STAGES.find((x) => x.id === asset.stage) || { code: "--", name: asset.stage };
+    document.getElementById("asset-title").textContent = asset.name;
+    document.getElementById("asset-meta").innerHTML = `<span>${esc((a.project && a.project.name) || "")}</span><span>${st.code} ${esc(st.name)}</span><span>${esc(asset.nodeTitle || asset.node)}</span><span class="vchip">v${asset.version}</span>`;
+  }
+
+  let previewHTML = "";
+  if (p.kind === "images") {
+    previewHTML = `<div class="img-grid">${(p.files || [])
+      .map((f) => `<figure class="img-cell"><img src="${esc(f.url)}" alt="${esc(f.name)}" loading="lazy"><figcaption>${esc(f.name)}</figcaption></figure>`)
+      .join("")}</div>${p.total > (p.files || []).length ? `<p class="io-empty">共 ${p.total} 张，仅显示前 ${p.files.length} 张。</p>` : ""}`;
+  } else if (p.kind === "video") {
+    previewHTML = `<video class="asset-video" controls preload="metadata" src="${esc(p.url)}"></video>`;
+  } else if (p.kind === "text") {
+    previewHTML = `<pre class="asset-text">${esc(p.text || "")}</pre>`;
+  } else if ((p.kind === "jsonl" || p.kind === "json") && p.columns && p.columns.some((c) => c.name === "image") && p.columns.some((c) => c.name === "boxes")) {
+    const cols = p.columns.map((c) => c.name);
+    const iImg = cols.indexOf("image");
+    const iBox = cols.indexOf("boxes");
+    const gridRows = (p.rows || []).slice(0, 12);
+    let grid = `<div class="prelabel-grid">${gridRows
+      .map((r) => {
+        const img = r[iImg];
+        let boxes = [];
+        try {
+          boxes = Array.isArray(r[iBox]) ? r[iBox] : JSON.parse(r[iBox] || "[]");
+        } catch {
+          boxes = [];
+        }
+        const name = String(img || "").split("/").pop();
+        const smoke = boxes.length && boxes[0] && boxes[0].label === "smoke";
+        return `<figure class="prelabel-cell">
+          <div class="prelabel-img-wrap">
+            <img src="/api/preview-image?path=${encodeURIComponent(img)}" alt="${esc(name)}" loading="lazy" data-boxes="${esc(JSON.stringify(boxes))}">
+          </div>
+          <figcaption>${esc(name)}<span class="prelabel-meta">${boxes.length} 框${smoke ? " · 占位框（冒烟）" : ""}</span></figcaption>
+        </figure>`;
+      })
+      .join("")}</div><p class="io-empty">共 ${p.total || gridRows.length} 行，仅展示前 ${gridRows.length} 张；框坐标叠加在图上方，下方是原始 JSON 行。</p>`;
+    const cols2 = p.columns.map((c) => c.name);
+    const rows2 = p.rows || [];
+    const body = rows2
+      .slice(0, 100)
+      .map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`)
+      .join("");
+    grid += `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols2.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+    previewHTML = grid;
+  } else if (p.kind === "dataset") {
+    const cols = (p.columns || []).map((c) => c.name);
+    const rows = p.rows || [];
+    const body = rows
+      .slice(0, 100)
+      .map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`)
+      .join("");
+    previewHTML = `${p.card ? `<pre class="asset-text">${esc(p.card)}</pre>` : ""}${
+      cols.length
+        ? `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`
+        : ""
+    }${(p.files || []).length ? `<div class="io-list">${p.files.map((f) => `<div class="io-item"><span class="io-path">${esc(f.name)}</span><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div>` : ""}`;
+  } else if (p.columns) {
+    const cols = p.columns.map((c) => c.name);
+    const rows = p.rows || [];
+    const body = rows
+      .slice(0, 100)
+      .map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`)
+      .join("");
+    previewHTML = `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div><p class="io-empty">${rows.length} 行${p.elapsedMs ? " · " + p.elapsedMs + "ms" : ""}</p>`;
+  } else if ((p.files || []).length) {
+    previewHTML = `<div class="io-list">${p.files.map((f) => `<div class="io-item"><span class="io-path">${esc(f.name)}</span><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div>`;
+  } else {
+    previewHTML = `<p class="io-empty">此类型没有表格预览。</p>`;
+  }
+
+  const canQuery = p.engine === "duckdb" || p.engine === "trino";
+  const q = a.q;
+  const hasSQL = Boolean(((q.sql || p.sql) || "").trim());
+  const engineLabel = p.engine === "trino" ? "Trino" : p.engine === "duckdb" ? "DuckDB" : p.engine === "spark" ? "Spark" : "SQL";
+  const resultTable = q.result && q.result.columns
+    ? `<div class="table-wrap"><table class="table result-table"><thead><tr>${q.result.columns.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${(q.result.rows || [])
+        .slice(0, 100)
+        .map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`)
+        .join("")}</tbody></table></div>`
+    : "";
+  const terminal = hasSQL
+    ? `<div class="asset-terminal">
+        <span class="wb-meta">${engineLabel} 查询终端 · ${canQuery ? "对这份数据直接跑 SQL（SQL 可编辑）" : "平台只提供编辑与复制，执行需在本地 Spark/Trino"}</span>
+        <textarea id="asset-sql" class="wb-editor" spellcheck="false" aria-label="SQL 编辑器">${esc(q.sql || p.sql || "")}</textarea>
+        <div class="wb-actions">
+          ${canQuery
+            ? `<button class="btn btn-primary btn-sm" data-asset-run type="button">运行 SQL</button>`
+            : `<button class="btn btn-sm" data-asset-copy type="button">复制 SQL</button>`}
+          <span class="wb-meta">${canQuery ? (q.loading ? "执行中…" : q.result ? `返回 ${(q.result.rows || []).length} 行 · ${q.result.elapsedMs}ms` : "Ctrl+Enter 执行") : esc(p.note || "该类型需在本地执行")}</span>
+        </div>
+        ${q.error ? `<div class="wb-error"><b>查询失败</b><p>${esc(q.error)}</p></div>` : ""}
+        ${resultTable}
+      </div>`
+    : `<div class="sql-snippet">
+        <span class="wb-meta">${esc(p.note || "该资产没有可查询的表格文件")}</span>
+        <pre class="asset-text">—</pre>
+      </div>`;
+
+  box.innerHTML = `<div class="asset-meta-row"><span>类型</span><b>${kindLabel(p.kind || asset.kind)}</b><span>来源节点</span><b>${esc(asset.nodeTitle || asset.node)}</b><span>路径</span><b class="mono asset-path">${esc(asset.path || "（Iceberg 表）")}</b></div>
+    <section class="asset-section"><h3 class="panel-title">数据预览</h3>${previewHTML}</section>
+    <section class="asset-section"><h3 class="panel-title">查询终端</h3>${terminal}</section>`;
+
+  box.querySelectorAll("[data-asset-run]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const ed = document.getElementById("asset-sql");
+      runAssetQuery((ed && ed.value) || q.sql || "");
+    })
+  );
+  const editor = box.querySelector("#asset-sql");
+  if (editor && canQuery) {
+    editor.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        runAssetQuery(editor.value);
+      }
+    });
+  }
+  box.querySelectorAll("[data-asset-copy]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const ed = document.getElementById("asset-sql");
+      copyText((ed && ed.value) || p.sql || "");
+    })
+  );
+  decorateImageCells(box);
+  drawPrelabelBoxes(box);
+}
+
+function drawPrelabelBoxes(root) {
+  root.querySelectorAll(".prelabel-img-wrap img").forEach((img) => {
+    if (img.dataset.boxed) return;
+    img.dataset.boxed = "1";
+    let boxes = [];
+    try {
+      boxes = JSON.parse(img.dataset.boxes || "[]");
+    } catch {
+      boxes = [];
+    }
+    const draw = () => {
+      const wrap = img.parentElement;
+      if (!wrap) return;
+      wrap.querySelectorAll(".box-overlay").forEach((el) => el.remove());
+      if (!img.naturalWidth) return;
+      const scale = img.clientWidth / img.naturalWidth;
+      boxes.forEach((b) => {
+        const xy = b && (b.xyxy || b);
+        if (!xy || !Number.isFinite(xy[0])) return;
+        const el = document.createElement("span");
+        el.className = "box-overlay";
+        el.style.left = `${xy[0] * scale}px`;
+        el.style.top = `${xy[1] * scale}px`;
+        el.style.width = `${Math.max(2, (xy[2] - xy[0]) * scale)}px`;
+        el.style.height = `${Math.max(2, (xy[3] - xy[1]) * scale)}px`;
+        el.title = `${(b && b.label) || "box"}${b && b.conf != null ? " · " + b.conf : ""}`;
+        wrap.appendChild(el);
+      });
+    };
+    img.addEventListener("load", draw);
+    if (img.complete) draw();
+        try {
+      new ResizeObserver(draw).observe(img);
+    } catch (e) {
+      /* 旧浏览器忽略 */
+    }
+  });
+}
+
+function decorateImageCells(root) {
+  const rx = /\.(jpe?g|png|webp|gif|bmp)$/i;
+  let tipEl = null;
+  const hide = () => {
+    if (!tipEl) return;
+    tipEl.remove();
+    tipEl = null;
+    document.removeEventListener("scroll", hide, true);
+  };
+  const show = (td) => {
+    if (tipEl) return;
+    const raw = (td.textContent || "").trim();
+    if (!rx.test(raw)) return;
+    tipEl = document.createElement("div");
+    tipEl.className = "img-hover-tip";
+    tipEl.dataset.name = raw.split("/").pop();
+    const img = document.createElement("img");
+    img.alt = "图片预览";
+    img.loading = "eager";
+    img.src = `/api/preview-image?path=${encodeURIComponent(raw)}`;
+    tipEl.appendChild(img);
+    document.body.appendChild(tipEl);
+    const r = td.getBoundingClientRect();
+    const w = 320;
+    let left = r.right + 10;
+    if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 10);
+    tipEl.style.left = `${left}px`;
+    tipEl.style.top = `${Math.max(8, Math.min(r.top, window.innerHeight - 260))}px`;
+    document.addEventListener("scroll", hide, true);
+  };
+  root.querySelectorAll("td").forEach((td) => {
+    if (td.dataset.imgHover) return;
+    const t = (td.textContent || "").trim();
+    if (!rx.test(t) || t.length > 512) return;
+    td.dataset.imgHover = "1";
+    td.classList.add("cell-img");
+    td.tabIndex = 0;
+    td.title = "悬浮或聚焦查看图片 · 点击放大";
+    td.addEventListener("mouseenter", () => show(td));
+    td.addEventListener("mouseleave", hide);
+    td.addEventListener("focus", () => show(td));
+    td.addEventListener("blur", hide);
+    td.addEventListener("click", () => {
+      hide();
+      window.open(`/api/preview-image?path=${encodeURIComponent(t)}`, "_blank", "noopener");
+    });
+  });
+}
+
+async function runAssetQuery(sql) {
+  const a = state.asset;
+  if (!a.asset || !sql) return;
+  a.q.sql = sql;
+  a.q.loading = true;
+  a.q.error = null;
+  renderAssetBody();
+  try {
+    const d = await postJSON(`/api/assets/${a.asset.id}/query`, { sql });
+    if (d.ok) {
+      a.q.result = d;
+      a.q.error = null;
+    } else {
+      a.q.result = null;
+      a.q.error = d.error || "查询失败";
+    }
+  } catch (e) {
+    a.q.result = null;
+    a.q.error = e.message;
+  }
+  a.q.loading = false;
+  renderAssetBody();
+}
+
+function closeAssetDrawer() {
+  document.removeEventListener("keydown", assetEscHandler);
+  const root = document.getElementById("drawer-root");
+  const el = root.querySelector(".asset-drawer");
+  if (!el) return;
+  el.classList.remove("is-open");
+  const bd = root.querySelector(".drawer-backdrop");
+  if (bd) bd.classList.remove("is-open");
+  setTimeout(() => {
+    if (!root.querySelector(".asset-drawer.is-open")) root.innerHTML = "";
+  }, 260);
+}
+
+// ── 实战教程（三个简历级项目）────────────────────────────────
+function labStepDone(lab, idx, step) {
+  if (step.job) {
+    return state.runs.some(
+      (r) => r.jobId === step.job && r.status === "success" && (r.projectId || "default") === state.currentProjectId
+    );
+  }
+  return localStorage.getItem(`sdc.lab.${lab.id}.${idx}`) === "1";
+}
+
+function viewLabs() {
+  if (typeof LABS === "undefined") return `<div class="empty">教程数据未加载</div>`;
+  const cards = LABS.map((lab) => {
+    const done = lab.steps.map((st, i) => labStepDone(lab, i, st)).filter(Boolean).length;
+    const pct = Math.round((done / lab.steps.length) * 100);
+    const stepsHTML = lab.steps
+      .map((st, i) => {
+        const ok = labStepDone(lab, i, st);
+        const manual = !!st.manual;
+        return `<li class="lab-step${ok ? " is-done" : ""}">
+        <span class="lab-step-num">${String(i + 1).padStart(2, "0")}</span>
+        <div class="lab-step-body">
+          <div class="lab-step-title">${esc(st.title)} ${ok ? '<span class="chip chip-run">已跑通</span>' : ""}${manual ? '<span class="chip">手动</span>' : ""}</div>
+          <p class="lab-step-desc">${esc(st.desc)}</p>
+          ${st.cmd ? `<pre class="lab-cmd">${esc(st.cmd)}</pre>` : ""}
+          <div class="lab-step-foot">
+            <span class="lab-check">检查点：${esc(st.checkpoint || "")}</span>
+            ${st.href ? `<a class="lab-link" href="${esc(st.href)}">进入 →</a>` : ""}
+            ${manual ? `<button class="btn btn-quiet btn-sm" data-lab-step="${lab.id}:${i}" type="button">${ok ? "取消完成" : "标记完成"}</button>` : ""}
+          </div>
+        </div>
+      </li>`;
+      })
+      .join("");
+    return `<article class="lab-card">
+      <div class="lab-head">
+        <div>
+          <h2 class="lab-name">${esc(lab.name)}</h2>
+          <p class="lab-goal">${esc(lab.goal)}</p>
+        </div>
+        <div class="lab-progress-wrap"><span class="lab-progress-text">${done}/${lab.steps.length} 步</span><div class="lab-progress"><i style="width:${pct}%"></i></div></div>
+      </div>
+      <div class="proj-stats"><span>耗时 ${esc(lab.time)}</span><span>磁盘 ${esc(lab.disk)}</span><span>数据 ${esc(lab.data)}</span></div>
+      <ol class="lab-steps">${stepsHTML}</ol>
+      <div class="lab-foot">
+        <p><b>交付物：</b>${esc(lab.deliverable)}</p>
+        <p><b>面试讲法：</b>${esc(lab.interview)}</p>
+        <p><b>注意：</b>${esc((lab.risks || []).join("；"))}</p>
+        <p class="io-empty">完整图文教程见仓库 docs/labs/ 目录（project-a/b/c.md）。</p>
+      </div>
+    </article>`;
+  }).join("");
+  return `<div class="page-head">
+    <div class="kicker"><span>实战教程</span><span class="kicker-sep">/</span><span class="kicker-cn">三个简历级项目</span></div>
+    <h1 class="page-title">实战教程</h1>
+    <p class="page-lead">三个项目都在当前平台上跑：步骤状态自动跟作业运行记录联动，手动步骤（建项目、DS 编排等）可自行标记。按 A → B → C 顺序做，每个项目结束都能拿出一份可讲的交付物。</p>
+  </div>
+  ${cards}`;
+}
+
+// ── 知识点提示与学习地图 ───────────────────────────────────────
+const KP_MAP = {};
+const JOB_KP = {};
+if (typeof KNOWLEDGE !== "undefined") {
+  for (const k of KNOWLEDGE) {
+    KP_MAP[k.id] = k;
+    for (const j of k.jobs || []) JOB_KP[j] = k.id;
+  }
+}
+
+function covClass(cov) {
+  return cov === "平台演示" ? "demo" : cov === "部分覆盖" ? "partial" : "doc";
+}
+
+function kpChip(id, label) {
+  const k = KP_MAP[id];
+  if (!k) return "";
+  return `<button class="kp-chip" data-kp="${esc(id)}" type="button" title="查看概念">${esc(label || "概念")}</button>`;
+}
+
+function showKpTip(el) {
+  const id = el.dataset.kp;
+  const k = KP_MAP[id];
+  if (!k) return;
+  let tip = document.getElementById("kp-tooltip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "kp-tooltip";
+    tip.className = "kp-tooltip";
+    document.body.appendChild(tip);
+  }
+  tip.innerHTML = `<div class="kp-tip-head"><span class="kp-week">${esc(k.week)}</span><span class="kp-cov cov-${covClass(k.coverage)}">${esc(k.coverage)}</span></div>
+    <div class="kp-tip-title">${esc(k.title)}</div>
+    <p class="kp-tip-concept">${esc(k.concept)}</p>
+    <div class="kp-tip-links">${(k.links || [])
+      .map((l) => `<a class="kp-link" href="${esc(l.href)}">${esc(l.label)}</a>`)
+      .join("")}<a class="kp-link" href="#/knowledge">学习地图</a></div>`;
+  tip.classList.add("is-open");
+  const r = el.getBoundingClientRect();
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
+  let left = Math.max(12, Math.min(r.left, window.innerWidth - tw - 12));
+  let top = r.bottom + 8;
+  if (top + th > window.innerHeight - 8) top = Math.max(8, r.top - th - 8);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+
+function hideKpTip() {
+  const tip = document.getElementById("kp-tooltip");
+  if (tip) tip.classList.remove("is-open");
+}
+
+function bindKpEvents() {
+  document.addEventListener("mouseover", (e) => {
+    const el = e.target.closest && e.target.closest("[data-kp]");
+    if (el) showKpTip(el);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const el = e.target.closest && e.target.closest("[data-kp]");
+    if (el && !el.contains(e.relatedTarget)) hideKpTip();
+  });
+  document.addEventListener("focusin", (e) => {
+    const el = e.target.closest && e.target.closest("[data-kp]");
+    if (el) showKpTip(el);
+  });
+  document.addEventListener("focusout", (e) => {
+    const el = e.target.closest && e.target.closest("[data-kp]");
+    if (el) hideKpTip();
+  });
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest && e.target.closest("[data-kp]");
+    if (el && el.classList.contains("kp-chip")) showKpTip(el);
+    else if (!e.target.closest || !e.target.closest("#kp-tooltip")) hideKpTip();
+  });
+}
+
+function viewKnowledge() {
+  if (typeof KNOWLEDGE === "undefined") return `<div class="empty">知识库未加载</div>`;
+  const weeks = ["第 0 周", "阶段一 · 第 1 周", "阶段一 · 第 2 周", "阶段二 · 第 3 周", "阶段二 · 第 4 周", "阶段二 · 第 5 周", "阶段三 · 第 6 周", "阶段三 · 第 7 周", "阶段四 · 第 8 周", "PySpark 专项", "进阶 · 第 9 周", "进阶 · 第 10 周", "进阶 · 第 11 周", "进阶 · 第 12 周", "平台"];
+  const counts = {};
+  for (const k of KNOWLEDGE) counts[k.coverage] = (counts[k.coverage] || 0) + 1;
+  const groups = weeks
+    .map((w) => {
+      const list = KNOWLEDGE.filter((k) => k.week === w);
+      if (!list.length) return "";
+      const rows = list
+        .map((k) => {
+          const done = (k.jobs || []).some((jid) => state.runs.some((r) => r.jobId === jid && r.status === "success"));
+          const jobNames = (k.jobs || [])
+            .map((jid) => {
+              const job = state.jobs.find((j) => j.id === jid);
+              return job ? `<a class="learn-job" href="#/stage/${job.stage}">${esc(job.title)}</a>` : "";
+            })
+            .filter(Boolean)
+            .join("");
+          return `<div class="learn-row" data-kp="${esc(k.id)}" tabindex="0">
+            <span class="learn-title">${esc(k.title)}</span>
+            <span class="kp-cov cov-${covClass(k.coverage)}">${esc(k.coverage)}</span>
+            ${done ? '<span class="chip chip-run">已跑通</span>' : ""}
+            <span class="learn-jobs">${jobNames}</span>
+          </div>`;
+        })
+        .join("");
+      return `<section class="learn-week"><h3 class="learn-week-title">${esc(w)}</h3>${rows}</section>`;
+    })
+    .join("");
+  return `<div class="page-head">
+    <div class="kicker"><span>学习地图</span><span class="kicker-sep">/</span><span class="kicker-cn">知识点 × 平台能力</span></div>
+    <h1 class="page-title">学习地图</h1>
+    <p class="page-lead">12 周路径的全部知识点都在这里：每条标注了覆盖状态与对应作业。页面里带「概念」的地方悬停即可看到概念解释——学习时不用离开工作台。</p>
+    <div class="proj-stats" style="margin-top:var(--sp-3)">
+      <span>共 <b>${KNOWLEDGE.length}</b> 条</span>
+      <span>平台演示 <b>${counts["平台演示"] || 0}</b></span>
+      <span>部分覆盖 <b>${counts["部分覆盖"] || 0}</b></span>
+      <span>仅文档 <b>${counts["仅文档"] || 0}</b></span>
+    </div>
+  </div>
+  ${groups}`;
+}
+
+// ── 评测工作台 ─────────────────────────────────────────────────
+async function fetchJsonOrNull(url) {
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const j = await resp.json();
+    return j && j.ok === false && j.error ? null : j;
+  } catch {
+    return null;
+  }
+}
+
+async function loadEvalData() {
+  const pid = state.currentProjectId;
+  state.evalLoading = true;
+  const assets = state.projectDetail?.assets || [];
+  const latest = (node, name) =>
+    assets
+      .filter((a) => a.node === node && (name ? a.name === name : true))
+      .sort((x, y) => (y.version || 0) - (x.version || 0))[0] || null;
+  const out = { projectId: pid, metrics: null, compare: null, contamination: null, regression: null, cocoMap: null, sim: null };
+  const readRel = async (a, rel) => (a ? fetchJsonOrNull(`/api/assets/${a.id}/file?rel=${encodeURIComponent(rel)}`) : null);
+  const driveA = latest("sim.drive", "sim");
+  const armA = latest("sim.arm", "sim");
+  const bcA = latest("sim.bc_arm", "sim");
+  if (driveA || armA || bcA) {
+    try {
+      out.sim = { drive: await readRel(driveA, "sim_drive.json"), arm: await readRel(armA, "sim_arm.json"), bc: await readRel(bcA, "sim_bc_arm.json") };
+    } catch {
+      out.sim = null;
+    }
+  }
+  try {
+    out.metrics = await readRel(latest("eval.metrics", "eval"), "metrics.json");
+    out.compare = await readRel(latest("eval.compare", "eval"), "compare.json");
+    out.contamination = await readRel(latest("eval.contamination", "eval"), "contamination.json");
+    out.regression = await readRel(latest("eval.regression", "eval"), "regression.json");
+    out.cocoMap = await readRel(latest("eval.coco-map", "eval"), "coco_metrics.json");
+    out.assetId = (out.cocoMap && latest("eval.coco-map", "eval") && latest("eval.coco-map", "eval").id) || null;
+  } catch (e) {
+    out.error = e.message;
+  }
+  if (pid !== state.currentProjectId) return; // 期间切了项目，丢弃
+  out.sig = (state.projectDetail?.assets || [])
+    .filter((a) => a.stage === "sim")
+    .map((a) => a.id)
+    .sort()
+    .join(",");
+  state.evalData = out;
+  state.evalLoading = false;
+  renderView();
+}
+
+function evalCard(title, kp, inner, emptyText) {
+  return `<div class="eval-card">
+    <div class="eval-card-head"><h2 class="eval-title">${esc(title)} ${kp ? kpChip(kp) : ""}</h2></div>
+    ${inner || `<p class="io-empty">${esc(emptyText)}</p>`}
+  </div>`;
+}
+
+function viewEval() {
+  const d = state.evalData;
+  const loading = state.evalLoading;
+  const m = d && d.metrics;
+  const c = d && d.compare;
+  const ct = d && d.contamination;
+  const rg = d && d.regression;
+
+  const metricsHTML = m && m.summary
+    ? `<div class="eval-stats"><div class="eval-stat"><b>${num(m.summary["mAP@0.5"])}</b><span>mAP@0.5</span></div><div class="eval-stat"><b>${num(m.summary["mAP@0.5:0.95"])}</b><span>mAP@0.5:0.95</span></div><div class="eval-stat"><b>${num(m.summary.meanIoU)}</b><span>mean IoU</span></div></div>
+       <div class="table-wrap"><table class="table"><thead><tr><th>类别</th><th class="num">GT</th><th class="num">AP@0.5</th><th class="num">AP@0.5:0.95</th></tr></thead><tbody>${(m.classes || []).map((x) => `<tr><td>${esc(x.name)}</td><td class="num">${x.gt}</td><td class="num">${x.ap50}</td><td class="num">${x.ap5095}</td></tr>`).join("")}</tbody></table></div>`
+    : "";
+
+  let compareHTML = "";
+  if (c && c.datasets && Array.isArray(c.ci95) && c.ci95.length >= 2) {
+    const delta = num(c.delta, 0);
+    const lo = num(c.ci95[0], 0);
+    const hi = num(c.ci95[1], 0);
+    const span = Math.max(Math.abs(lo), Math.abs(hi), 0.01) * 1.6;
+    const px = (v) => Math.max(0, Math.min(100, 50 + (v / span) * 50));
+    compareHTML = `<div class="eval-stats">
+        <div class="eval-stat"><b>${num(c.datasets["A_含重复"] && c.datasets["A_含重复"]["mAP@0.5"])}</b><span>A 含重复</span></div>
+        <div class="eval-stat"><b>${num(c.datasets["B_去重后"] && c.datasets["B_去重后"]["mAP@0.5"])}</b><span>B 去重后</span></div>
+        <div class="eval-stat"><b>${delta > 0 ? "+" : ""}${delta}</b><span>差值 Δ</span></div>
+      </div>
+      <div class="ci-bar" aria-label="95% 置信区间"><span class="ci-zero" style="left:50%"></span><span class="ci-range" style="left:${px(lo)}%;width:${Math.max(2, px(hi) - px(lo))}%"></span><span class="ci-mid" style="left:${px(delta)}%"></span></div>
+      <p class="eval-note">bootstrap 95% CI [${lo}, ${hi}] · <b>${esc(c.significance || "—")}</b> · 污染检查：重复 ${num(c.contamination && c.contamination.duplicateImages)} 张（${pct(c.contamination && c.contamination.duplicateRate)}）</p>`;
+  }
+
+  const cm = d && d.cocoMap;
+  let cocoHTML = "";
+  if (cm && Array.isArray(cm.results) && cm.results.length) {
+    const fine = cm.results.find((r) => r.label === "fine_tuned");
+    const base = cm.results.find((r) => r.label === "pretrained");
+    const main = fine || base;
+    cocoHTML = `<div class="eval-stats">
+         <div class="eval-stat"><b>${main ? num(main.mAP50) : "—"}</b><span>mAP@0.5</span></div>
+         <div class="eval-stat"><b>${main ? num(main.mAP50_95 ?? main["mAP50-95"]) : "—"}</b><span>mAP@0.5:0.95</span></div>
+         <div class="eval-stat"><b>${cm.delta ? (num(cm.delta.mAP50, 0) > 0 ? "+" : "") + num(cm.delta.mAP50, 0) : "—"}</b><span>微调 ΔmAP@0.5</span></div>
+       </div>
+       <p class="eval-note">${fine ? "微调模型 vs 预训练基线" : "预训练基线（尚未微调）"} · GT：instances_test.json · 共 ${cm.images} 张 · 预测 ${cm.results.reduce((n, r) => n + (r.num_predictions || 0), 0)} 个框</p>`;
+  }
+  const sim = d && d.sim && (d.sim.drive || d.sim.arm || d.sim.bc) ? d.sim : null;
+  const sr = (x, i) => {
+    if (!x || !Array.isArray(x.iterations) || !x.iterations[i]) return "—";
+    const it = x.iterations[i];
+    const v = num(it.test_success_rate ?? it.success_rate, null);
+    return v == null ? "—" : `${Math.round(v * 100)}%`;
+  };
+  const dist = (x, i) => (x && Array.isArray(x.iterations) && x.iterations[i] ? num(x.iterations[i].avg_distance) : "—");
+  const simHTML = sim
+    ? `<div class="eval-stats">
+         <div class="eval-stat"><b>${sr(sim.drive, 0)}→${sr(sim.drive, 1)}</b><span>MetaDrive 成功率</span></div>
+         <div class="eval-stat"><b>${num((sim.drive && sim.drive.bad_cases) || (sim.arm && sim.arm.bad_cases), 0)}</b><span>采集坏例</span></div>
+         <div class="eval-stat"><b>${dist(sim.arm, 0)}→${dist(sim.arm, 1)}</b><span>机械臂距离</span></div>
+         <div class="eval-stat"><b>${sr(sim.bc, 0)}→${sr(sim.bc, 1)}</b><span>BC 成功率</span></div>
+       </div>
+       <p class="eval-note">${sim.drive ? `MetaDrive 驾驶（SSS 场景）：弱增益规则 → 坏例驱动参数调整，成功率 Δ ${pct(sim.drive.delta_success)}（${esc(sim.drive.verdict || "—")}）；` : ""}${sim.arm ? `MuJoCo Reacher 机械臂：随机 → PD 控制，平均距离 Δ ${num(sim.arm.delta_distance)}（${esc(sim.arm.verdict || "—")}）。` : ""}${sim.bc ? `BC 独立测试集对比，专家天花板 ${pct(sim.bc.expert_ceiling)}（${esc(sim.bc.verdict || "—")}）。` : ""}坏例 JSONL 已入账，可回灌评测集。</p>`
+    : "";
+
+  const contamHTML = ct
+    ? `<div class="eval-stats"><div class="eval-stat"><b>${pct(ct.contaminationRate)}</b><span>污染率</span></div><div class="eval-stat"><b>${num(ct.contaminatedEvals)}</b><span>命中条数</span></div><div class="eval-stat"><b>${esc(ct.verdict || "—")}</b><span>结论</span></div></div>
+       ${(ct.pairs || []).length ? `<div class="io-list">${ct.pairs.slice(0, 5).map((p) => `<div class="io-item"><span class="io-path">${esc(p.eval)}…</span><span class="io-val">≈ ${esc((p.corpus || []).join(", "))}</span></div>`).join("")}</div>` : `<p class="io-empty">未发现训练/评测近重复。</p>`}`
+    : "";
+
+  const regHTML = rg && rg.current
+    ? `<div class="eval-stats"><div class="eval-stat"><b>${num(rg.current["mAP@0.5"])}</b><span>当前</span></div><div class="eval-stat"><b>${rg.delta == null ? "—" : (num(rg.delta, 0) > 0 ? "+" : "") + num(rg.delta, 0)}</b><span>对比基线</span></div><div class="eval-stat"><b>${esc(rg.status || "—")}</b><span>门禁</span></div></div>
+       <p class="eval-note">阈值 ${num(rg.threshold)}（掉点超过即失败）· ${rg.passed ? "通过" : "失败，禁止上线"}</p>`
+    : "";
+
+  return `<div class="page-head">
+    <div class="kicker"><span>评测工作台</span><span class="kicker-sep">/</span><span class="kicker-cn">指标 · 对照 · 污染 · 门禁</span></div>
+    <h1 class="page-title">评测工作台</h1>
+    <p class="page-lead">数据改动到底让模型变好没有？这里是四个证据面：指标本身、对照实验与置信区间、评测集污染、回归门禁。数据来自当前项目的评测资产，按版本入账。</p>
+    <div class="proj-stats" style="margin-top:var(--sp-3)"><span>当前项目 <b>${esc((state.projectDetail && state.projectDetail.project && state.projectDetail.project.name) || "—")}</b></span>${d ? `<span>评测资产 <b>${esc((state.projectDetail?.assets || []).filter((a) => a.stage === "sim").length)}</b> 项（按节点各取最新版）</span>` : ""}</div>
+  </div>
+  ${loading ? `<p class="io-empty">正在读取评测资产…</p>` : ""}
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">评测指标</h2><span class="section-note">KITTI 真值 + 模拟预测 · 逐类 AP</span></div>
+    ${evalCard("手算 mAP / IoU", "k6-map", metricsHTML, "还没有指标结果。运行「手算 mAP / IoU」作业后自动入账。")}
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">COCO 真实 mAP</h2><span class="section-note">pycocotools · 微调 vs 预训练</span></div>
+    ${evalCard("检测指标（真实 GT）", "k6-coco-map", cocoHTML, "还没有 COCO 评测结果。运行「COCO 真实 mAP 评测」作业（需先完成 COCO 建集与微调）。")}
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">对照实验</h2><span class="section-note">含重复 vs 去重 · bootstrap 95% CI</span></div>
+    ${evalCard("数据改动 → 指标变化", "k6-compare", compareHTML, "还没有对照实验结果。运行「对照实验 + 置信区间」作业。")}
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">污染扫描</h2><span class="section-note">训练语料 × 评测集 · MinHash</span></div>
+    ${evalCard("评测集污染检查", "k4-contamination", contamHTML, "还没有污染扫描结果。运行「评测集污染扫描」作业。")}
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">回归门禁</h2><span class="section-note">固定评测集 × 基线 · 掉点阈值</span></div>
+    ${evalCard("数据上线前的回归防护", "k6-regression", regHTML, "还没有回归结果。运行「回归门禁」作业；首次运行会建立基线。")}
+  </section>
+  <section class="section">
+    <div class="section-head"><h2 class="section-title">仿真验证</h2><span class="section-note">MetaDrive 驾驶 × MuJoCo 机械臂 · 坏例采集 → 调整 → 重跑</span></div>
+    ${evalCard("仿真闭环得分", "k7-sim", simHTML, "还没有仿真结果。运行「MetaDrive 驾驶仿真闭环」与「MuJoCo 机械臂仿真闭环」作业。")}
+  </section>`;
+}
+
+function viewCode() {
+  const entries = state.code.entries;
+  if (!entries) return `<div class="page-head"><div class="kicker"><span>作业代码</span></div><h1 class="page-title">作业代码</h1><p class="page-lead">正在读取代码目录…</p></div>`;
+  const q = String(state.code.search || "").toLowerCase();
+  const match = (e) => !q || e.path.toLowerCase().includes(q) || (e.jobs || []).some((j) => (j.title || "").toLowerCase().includes(q));
+  const tiers = [
+    { id: 1, name: "可编辑 · 算法/数据工程代码", note: "按项目改算法、格式、模型、阈值" },
+    { id: 2, name: "只读 · 胶水与集成代码", note: "查看用，不建议每张卡都改" },
+    { id: 3, name: "只读 · 固定管道", note: "下载/编排/盘点等，一般不动" },
+  ];
+  const stageName = (id) => (STAGES.find((x) => x.id === id) || {}).name || id || "其他";
+  const rows = (list) =>
+    list
+      .map(
+        (e) => `<tr>
+        <td class="mono">${esc(e.path)}</td>
+        <td>${esc(e.lang)} · ${e.lines} 行</td>
+        <td>${(e.jobs || []).slice(0, 3).map((j) => esc(j.title || j.id)).join("、")}${(e.jobs || []).length > 3 ? "…" : ""}</td>
+        <td>${esc(stageName(e.stage))}</td>
+        <td class="row-actions"><button class="btn btn-quiet btn-sm" data-code-path="${esc(e.path)}" type="button">查看</button>${e.editable ? `<button class="btn btn-quiet btn-sm" data-code-path="${esc(e.path)}" data-code-edit="1" type="button">编辑</button>` : ""}</td>
+      </tr>`
+      ).join("");
+  const sections = renderCodeSections();
+  return `<div class="page-head">
+    <div class="kicker"><span>作业代码</span><span class="kicker-sep">/</span><span class="kicker-cn">卡片背后的 Python / YOLO / Spark / Flink / dbt</span></div>
+    <h1 class="page-title">作业代码</h1>
+    <p class="page-lead">这里列出作业卡背后的全部代码：第一档是可随项目改写的算法与数据工程代码（在线编辑，保存前做语法检查并自动备份）；第二档为胶水与集成代码（只读）；第三档为固定管道。点「查看」在抽屉里阅读，可编辑的条目点「编辑」。</p>
+    <div class="code-toolbar">
+      <input id="code-search" class="code-search" type="search" placeholder="搜索文件路径或卡片名…" value="${esc(state.code.search || "")}" aria-label="搜索代码">
+      <span class="section-note">${entries.length} 个代码文件 · 可编辑 ${entries.filter((e) => e.editable).length} 个</span>
+    </div>
+  </div>
+  <div id="code-sections">${sections}</div>`;
+}
+
+function renderCodeSections() {
+  const entries = state.code.entries;
+  if (!entries) return `<div class="empty">正在读取代码目录…</div>`;
+  const q = String(state.code.search || "").toLowerCase();
+  const match = (e) => !q || e.path.toLowerCase().includes(q) || (e.jobs || []).some((j) => (j.title || "").toLowerCase().includes(q));
+  const stageName = (id) => (STAGES.find((x) => x.id === id) || {}).name || id || "其他";
+  const rows = (list) =>
+    list
+      .map(
+        (e) => `<tr>
+        <td class="mono">${esc(e.path)}</td>
+        <td>${esc(e.lang)} · ${e.lines} 行</td>
+        <td>${(e.jobs || []).slice(0, 3).map((j) => esc(j.title || j.id)).join("、")}${(e.jobs || []).length > 3 ? "…" : ""}</td>
+        <td>${esc(stageName(e.stage))}</td>
+        <td class="row-actions"><button class="btn btn-quiet btn-sm" data-code-path="${esc(e.path)}" type="button">查看</button>${e.editable ? `<button class="btn btn-quiet btn-sm" data-code-path="${esc(e.path)}" data-code-edit="1" type="button">编辑</button>` : ""}</td>
+      </tr>`
+      ).join("");
+  const tiers = [
+    { id: 1, name: "可编辑 · 算法/数据工程代码", note: "按项目改算法、格式、模型、阈值" },
+    { id: 2, name: "只读 · 胶水与集成代码", note: "查看用，不建议每张卡都改" },
+    { id: 3, name: "只读 · 固定管道", note: "下载/编排/盘点等，一般不动" },
+  ];
+  const sections = tiers
+    .map((t) => {
+      const list = entries.filter((e) => e.tier === t.id && match(e));
+      if (!list.length) return "";
+      return `<section class="section">
+        <div class="section-head"><h2 class="section-title">${esc(t.name)}</h2><span class="section-note">${esc(t.note)} · ${list.length} 个文件</span></div>
+        <div class="table-wrap"><table class="table"><thead><tr><th>代码文件</th><th>语言 / 行数</th><th>关联卡片</th><th>站</th><th></th></tr></thead><tbody>${rows(list)}</tbody></table></div>
+      </section>`;
+    })
+    .join("");
+  return sections || `<div class="empty"><b>没有匹配的代码</b>换个关键字试试。</div>`;
+}
+
+// ── 抽屉与日志 ───────────────────────────────────────────────────
+function openDrawer(runId) {
+  closeDrawer();
+  closeAssetDrawer();
+  closeCodeDrawer();
+  const backdrop = document.createElement("div");
+  backdrop.className = "drawer-backdrop";
+  backdrop.id = "drawer-backdrop";
+  backdrop.addEventListener("click", closeDrawer);
+  document.getElementById("drawer-root").appendChild(backdrop);
+
+  const el = document.createElement("aside");
+  el.className = "drawer";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  el.setAttribute("aria-label", "作业日志");
+  el.innerHTML = `
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <div class="drawer-title" id="drawer-title">作业日志</div>
+        <div class="drawer-meta" id="drawer-meta"></div>
+      </div>
+      <button class="btn btn-quiet drawer-close" id="drawer-close" type="button" aria-label="关闭日志">${ICON.close}</button>
+    </div>
+    <div class="log" id="drawer-log" tabindex="0"><span class="log-empty">正在读取日志…</span></div>
+    <div class="drawer-foot" id="drawer-foot"></div>`;
+  document.getElementById("drawer-root").appendChild(el);
+  requestAnimationFrame(() => {
+    backdrop.classList.add("is-open");
+    el.classList.add("is-open");
+  });
+  document.getElementById("drawer-close").addEventListener("click", closeDrawer);
+
+  state.drawer.runId = runId;
+  state.drawer.status = null;
+  state.drawer.autoScroll = true;
+  loadRunLog(runId);
+}
+
+async function loadRunLog(runId) {
+  const logEl = document.getElementById("drawer-log");
+  if (!logEl) return;
+  try {
+    const d = await getJSON(`/api/runs/${runId}`);
+    const run = d.run;
+    document.getElementById("drawer-title").textContent = run.jobTitle || run.jobId;
+    const params = run.params && Object.keys(run.params).length
+      ? `<span>参数 ${esc(Object.entries(run.params).map(([k, v]) => `${k}=${v}`).join(" · "))}</span>`
+      : "";
+    const effIn = effInputs(run.inputs);
+    const runInputs = effIn.length ? `<span>输入 ${esc(effIn.map((i) => `${i.key}=${inputTagJS(i)}`).join(" · "))}</span>` : "";
+    document.getElementById("drawer-meta").innerHTML =
+      `<span>${esc(run.runId)}</span><span>${esc(stageTitleOf(run.stage))}</span><span>${hhmmss(run.startedAt)} 开始</span>${params}${runInputs}<span class="${run.status === "running" ? "chip chip-run" : run.status === "success" ? "chip" : "chip chip-err"}" data-run-status>${statusText(run.status)}</span>`;
+    logEl.innerHTML = "";
+    if (d.logTail) appendLog(d.logTail);
+    renderDrawerFoot(run);
+    if (run.status === "running") streamLog(runId, Number(d.logTailFrom) || 0);
+    else scrollToError();
+  } catch (e) {
+    logEl.innerHTML = `<span class="log-err">读取失败：${esc(e.message)}</span>`;
+  }
+}
+
+function statusText(s) {
+  return s === "running" ? "运行中" : s === "success" ? "成功" : s === "error" ? "失败" : s;
+}
+
+function appendLog(text) {
+  const logEl = document.getElementById("drawer-log");
+  if (!logEl || !text) return;
+  const frag = document.createDocumentFragment();
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!raw && i === lines.length - 1) continue;
+    const span = document.createElement("span");
+    span.className = "log-line" + (/(error|exception|traceback|失败|✗|Operation not permitted)/i.test(raw) ? " is-err" : "");
+    span.textContent = raw + (i < lines.length - 1 ? "\n" : "");
+    frag.appendChild(span);
+  }
+  logEl.appendChild(frag);
+  while (logEl.childElementCount > 3000) logEl.firstElementChild.remove();
+  if (state.drawer.autoScroll) logEl.scrollTop = logEl.scrollHeight;
+}
+
+function renderDrawerFoot(run) {
+  const foot = document.getElementById("drawer-foot");
+  if (!foot) return;
+  if (run.status === "running") {
+    foot.innerHTML = `<button class="btn btn-danger" data-kill-run="${esc(run.runId)}" type="button">${ICON.stop} 停止作业</button>
+      <a class="btn" href="/api/runs/${esc(run.runId)}/log" download>下载日志</a>
+      <button class="btn btn-quiet" data-close-drawer type="button">收起</button>`;
+  } else {
+    foot.innerHTML = `<a class="btn" href="/api/runs/${esc(run.runId)}/log" download>下载日志</a>
+      <button class="btn btn-quiet" data-close-drawer type="button">关闭</button>`;
+  }
+  foot.querySelectorAll("[data-close-drawer]").forEach((b) => b.addEventListener("click", closeDrawer));
+}
+
+function streamLog(runId, from) {
+  if (state.drawer.es) state.drawer.es.close();
+  const es = new EventSource(`/api/runs/${runId}/stream?from=${from}`);
+  state.drawer.es = es;
+  es.onmessage = (ev) => {
+    let data;
+    try {
+      data = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    if (data.end) {
+      es.close();
+      state.drawer.es = null;
+      const meta = document.getElementById("drawer-meta");
+      const chip = meta && meta.querySelector("[data-run-status]");
+      if (chip) {
+        chip.textContent = statusText(data.status);
+        chip.classList.toggle("chip-run", data.status === "running");
+      }
+      const run = state.runs.find((r) => r.runId === runId);
+      if (run) run.status = data.status === "success" ? "success" : "error";
+      refreshAll(false);
+      toast(data.status === "success" ? "作业完成" : "作业失败，日志已标红", data.status === "success" ? "ok" : "err");
+      scrollToError();
+      return;
+    }
+    if (data.t) {
+      const logEl = document.getElementById("drawer-log");
+      const nearBottom = logEl && logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
+      state.drawer.autoScroll = nearBottom;
+      appendLog(data.t);
+    }
+  };
+  es.onerror = () => {
+    if (state.drawer.es) {
+      es.close();
+      state.drawer.es = null;
+    }
+  };
+}
+
+function scrollToError() {
+  const logEl = document.getElementById("drawer-log");
+  if (!logEl) return;
+  const firstErr = logEl.querySelector(".log-line.is-err");
+  if (firstErr) firstErr.scrollIntoView({ block: "center" });
+}
+
+function closeDrawer() {
+  disposeCodeEditor();
+  if (state.drawer.es) {
+    state.drawer.es.close();
+    state.drawer.es = null;
+  }
+  document.getElementById("drawer-root").innerHTML = "";
+  state.drawer.runId = null;
+}
+
+// ── 对话框与提示 ─────────────────────────────────────────────────
+function openDialog({ title, body, confirmText, danger }) {
+  const root = document.getElementById("dialog-root");
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      root.innerHTML = "";
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") finish(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    root.innerHTML = `
+      <div class="dialog-backdrop" id="dlg-backdrop">
+        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+          <div class="dialog-title" id="dlg-title">${esc(title)}</div>
+          <div class="dialog-body">${body}</div>
+          <div class="dialog-actions">
+            <button class="btn btn-quiet" id="dlg-cancel" type="button">取消</button>
+            <button class="btn ${danger ? "btn-danger" : "btn-primary"}" id="dlg-ok" type="button">${esc(confirmText || "继续")}</button>
+          </div>
+        </div>
+      </div>`;
+    document.getElementById("dlg-cancel").addEventListener("click", () => finish(false));
+    document.getElementById("dlg-backdrop").addEventListener("click", (e) => {
+      if (e.target.id === "dlg-backdrop") finish(false);
+    });
+    document.getElementById("dlg-ok").addEventListener("click", () => finish(true));
+    document.getElementById("dlg-ok").focus();
+  });
+}
+
+function toast(text, kind) {
+  const root = document.getElementById("toast-root");
+  const el = document.createElement("div");
+  el.className = "toast " + (kind || "");
+  el.textContent = text;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+// ── 行为 ─────────────────────────────────────────────────────────
+async function runJob(jobId, card) {
+  const job = state.jobs.find((j) => j.id === jobId);
+  if (!job) return;
+  if (job.warn) {
+    const ok = await openDialog({
+      title: `运行「${job.title}」`,
+      body: `<p>${esc(job.warn)}</p><p style="margin-top:var(--sp-3);color:var(--muted)">运行期间可以随时在日志抽屉里停止。</p>`,
+      confirmText: "仍然运行",
+    });
+    if (!ok) return;
+  }
+  const params = {};
+  const inputs = {};
+  if (card) {
+    card.querySelectorAll("[data-param]").forEach((inp) => {
+      if (inp.type === "checkbox") {
+        params[inp.dataset.param] = inp.checked ? "1" : "0";
+        return;
+      }
+      const v = String(inp.value ?? "").trim();
+      params[inp.dataset.param] = v === "" ? null : v;
+    });
+    card.querySelectorAll("[data-input-key]").forEach((sel) => {
+      inputs[sel.dataset.inputKey] = sel.value || "latest";
+    });
+  }
+  try {
+    const d = await postJSON(`/api/jobs/${jobId}/run`, { projectId: state.currentProjectId, ...params, inputs });
+    toast(`已启动：${job.title}`, "ok");
+    openDrawer(d.run.runId);
+    refreshAll(false);
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+async function killRun(runId) {
+  try {
+    const d = await postJSON(`/api/runs/${runId}/kill`, {});
+    toast(d && d.marked ? "该运行已标记为中断（进程未跟踪）" : "已发送停止信号", "warn");
+    await refreshAll(false);
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+let refreshReq = 0;
+let lastRefreshErrorAt = 0;
+async function refreshAll(manual) {
+  const req = ++refreshReq;
+  const pid = state.currentProjectId;
+  try {
+    const [health, jobs, runs, inventory, artifacts, codeList] = await Promise.all([
+      getJSON("/api/health" + (manual ? "?fresh=1" : "")),
+      getJSON("/api/jobs?project=" + encodeURIComponent(pid)),
+      getJSON("/api/runs?limit=120&project=" + encodeURIComponent(pid)),
+      getJSON("/api/inventory"),
+      getJSON("/api/artifacts"),
+      getJSON("/api/code/list").catch(() => ({ entries: [] })),
+    ]);
+    if (req !== refreshReq) return; // 后发刷新已作废本响应
+    state.health = health;
+    state.jobs = jobs.jobs;
+    state.runs = runs.runs;
+    state.inventory = inventory.inventory;
+    state.artifacts = artifacts.files;
+    state.code.entries = codeList.entries || [];
+    const byJob = {};
+    for (const e of state.code.entries) for (const j of e.jobs || []) if (!byJob[j.id]) byJob[j.id] = e;
+    state.code.byJob = byJob;
+    renderProbes();
+    renderRail(currentHash());
+    // 用户正在输入或有弹窗时只做静默更新，避免打断操作
+    const active = document.activeElement;
+    const typing = active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName) && document.getElementById("main").contains(active);
+    const dialogOpen = document.querySelector("#dialog-root .dialog");
+    if (!typing && !dialogOpen) renderView();
+  } catch (e) {
+    const now = Date.now();
+    if (now - lastRefreshErrorAt > 30000) {
+      lastRefreshErrorAt = now;
+      toast("刷新失败：" + e.message, "err");
+    }
+  }
+}
+
+async function loadDs() {
+  try {
+    const sess = await getJSON("/api/ds/session");
+    state.ds.session = sess;
+    const proj = await getJSON("/api/ds/projects?pageSize=100&pageNo=1");
+    state.ds.projects = (proj.data && proj.data.totalList) || [];
+    if (state.ds.selected) await loadDsProjectDetail(state.ds.selected);
+    renderView();
+  } catch (e) {
+    state.ds.session = null;
+    state.ds.projects = [];
+    renderView();
+  }
+}
+
+async function loadDsProjectDetail(code) {
+  state.ds.selected = code;
+  try {
+    const [defs, insts] = await Promise.all([
+      getJSON(`/api/ds/projects/${code}/process-definition?pageSize=50&pageNo=1`),
+      getJSON(`/api/ds/projects/${code}/process-instances?pageSize=20&pageNo=1`),
+    ]);
+    state.ds.defs = (defs.data && defs.data.totalList) || [];
+    state.ds.instances = (insts.data && insts.data.totalList) || [];
+  } catch (e) {
+    state.ds.defs = [];
+    state.ds.instances = [];
+    toast("读取项目详情失败：" + e.message, "err");
+  }
+  renderView();
+}
+
+async function createDsProject(name) {
+  const r = await postForm("/api/ds/projects", { projectName: name, description: "自闭环数据全链路演示项目" });
+  if (r && r.code === 0) {
+    toast(`项目「${name}」已创建`, "ok");
+    await loadDs();
+  } else {
+    toast("创建失败：" + (r?.msg || "未知错误"), "err");
+  }
+}
+
+async function startDef(defCode, defName) {
+  const code = state.ds.selected;
+  if (!code) return;
+  try {
+    const d = await postJSON(`/api/ds/projects/${code}/executors/start-process-instance`, {
+      processDefinitionCode: Number(defCode),
+      scheduleTime: "",
+      failureStrategy: "CONTINUE",
+      warningType: "NONE",
+      processInstancePriority: "MEDIUM",
+      workerGroup: "default",
+      environmentCode: -1,
+      taskDependType: "TASK_POST",
+      runMode: "RUN_MODE_SERIAL",
+      startParams: "",
+    });
+    if (d.code === 0) {
+      toast(`已启动「${defName}」`, "ok");
+      setTimeout(() => loadDsProjectDetail(code), 1200);
+    } else {
+      toast(`启动失败：${d.msg || "调度器拒绝"}`, "err");
+    }
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+// ── 运行结论报告页 ───────────────────────────────────────────────
+async function loadRunReport(runId) {
+  state.runReport = { id: runId, loading: true, error: null, run: null, conclusion: null };
+  if (currentHash() === `#/run/${runId}`) renderView();
+  try {
+    const body = await getJSON(`/api/runs/${runId}`);
+    state.runReport = { id: runId, loading: false, error: null, run: body.run || null, conclusion: (body.run && body.run.conclusion) || null };
+  } catch (e) {
+    state.runReport = { id: runId, loading: false, error: e.message, run: null, conclusion: null };
+  }
+  if (currentHash() === `#/run/${runId}`) renderView();
+}
+
+function reportChartHTML(spec) {
+  try {
+    return `<figure class="chart-box">${window.SDCCharts ? window.SDCCharts.renderSVG(spec, "zh") : ""}</figure>`;
+  } catch {
+    return "";
+  }
+}
+
+function viewRunReport(runId) {
+  const st = state.runReport;
+  const back = `<p class="crumb"><a href="#/observe">← 观测中心</a></p>`;
+  if (!st || st.id !== runId || st.loading) {
+    return `<div class="report">${back}<h1 class="page-title">运行结论</h1><p class="empty-hint">正在生成结论报告…</p></div>`;
+  }
+  if (st.error) {
+    return `<div class="report">${back}<h1 class="page-title">运行结论</h1><div class="error-board"><p>${esc(st.error)}</p><button class="btn btn-quiet" data-report-retry="${esc(runId)}" type="button">重试</button></div></div>`;
+  }
+  const run = st.run;
+  const c = st.conclusion;
+  if (!run || !c) {
+    return `<div class="report">${back}<h1 class="page-title">运行结论</h1><p class="empty-hint">该运行还没有结论。</p></div>`;
+  }
+  const inputs = effInputs(c.inputs).map((i) => `${esc(i.key)}=${esc(inputTagJS(i))}`).join(" · ");
+  const kpis = (c.metrics || [])
+    .map(
+      (m) => `<div class="report-kpi"><div class="v">${esc(m.display != null ? m.display : m.value)}${m.unit ? " " + esc(m.unit) : ""}</div><div class="l">${esc(labelZh(m.label))}</div></div>`
+    )
+    .join("");
+  const charts = (c.charts || []).map(reportChartHTML).join("");
+  const caveats = (c.caveats || [])
+    .map((x) => `<li>${esc(labelZh(x))}${labelEn(x) ? `<br><span style="color:var(--muted)">${esc(labelEn(x))}</span>` : ""}</li>`)
+    .join("");
+  const actions = (c.nextActions || [])
+    .map((a) => {
+      const job = state.jobs.find((j) => j.id === a.jobId);
+      const stage = job ? job.stage : "";
+      return `<button class="btn btn-quiet" type="button" data-report-jump="${esc(stage)}" data-report-job="${esc(a.jobId || "")}">${esc(labelZh(a.label))} →</button>`;
+    })
+    .join("");
+  const llm = c.llm || { status: "disabled" };
+  const aiBlock =
+    llm.status === "ready" && llm.narration
+      ? `<div class="report-ai"><div class="tag">AI 解读 · ${esc(llm.engine || "DeepSeek")} · 仅供参考</div><p>${esc(labelZh({ zh: llm.narration.zh.interpretation, en: llm.narration.en.interpretation }) || "")}</p><p class="en">${esc(llm.narration.en.interpretation)}</p>${llm.narration.zh.caveats && llm.narration.zh.caveats.length ? `<p class="en">注意：${esc(llm.narration.zh.caveats.join("；"))}</p>` : ""}</div>`
+      : `<div class="report-ai"><div class="tag">AI 解读</div><p>${esc(llm.reason || "未生成 AI 解读（LLM 未配置或生成失败），以上为确定性事实结论。")}</p></div>`;
+  return `<div class="report">
+    <p class="crumb"><a href="#/observe">← 观测中心</a></p>
+    <div class="kicker">运行结论报告 · ${esc(c.jobId)} · ${esc(c.runId)}</div>
+    <h1 class="page-title">${esc(c.jobTitle || run.jobTitle || c.jobId)}</h1>
+    <div class="report-head"><div class="meta">
+      ${verdictBadge(c.verdict)}
+      <span>运行${esc(statusText(run.status))}</span>
+      <span>${esc(c.stageTitle || stageTitleOf(c.stage))}</span>
+      <span>运行于 ${esc(fmtDateTime(c.startedAt || run.startedAt))}</span>
+      <span>结论生成于 ${esc(fmtDateTime(c.generatedAt))}</span>
+      ${inputs ? `<span>输入：${inputs}</span>` : ""}
+    </div>
+    ${c.gate ? `<p class="report-gate">判定规则：${esc(labelZh(c.gate))}<span class="en">${esc(labelEn(c.gate))}</span></p>` : ""}
+    </div>
+    <h2 class="section-title">结论 / Conclusion</h2>
+    <p class="conclusion-headline">${esc(labelZh(c.headline))}<span class="en">${esc(labelEn(c.headline))}</span></p>
+    ${kpis ? `<div class="report-kpis">${kpis}</div>` : ""}
+    ${charts ? `<div class="report-charts">${charts}</div>` : ""}
+    <h2 class="section-title">数据解读</h2>
+    <div class="report-interpret">${esc(labelZh(c.interpretation))}<span class="en">${esc(labelEn(c.interpretation))}</span></div>
+    ${aiBlock}
+    ${caveats ? `<h3 class="section-title">边界与注意事项</h3><ul class="caveat-list">${caveats}</ul>` : ""}
+    ${actions ? `<h3 class="section-title">下一步</h3><div class="report-actions">${actions}</div>` : ""}
+    <h2 class="section-title">证据</h2>
+    <div class="report-evidence">runId: ${esc(c.runId)}<br>${effInputs(c.inputs).map((i) => `${esc(i.key)}=${esc(inputTagJS(i))}${i.path ? `（${esc(i.path)}）` : ""}`).join("<br>")}${c.resolvedCmd || run.resolvedCmd ? `<br>实际命令：${esc(c.resolvedCmd || run.resolvedCmd)}` : ""}</div>
+    <div class="report-actions">
+      <a class="btn" href="/api/runs/${esc(c.runId)}/report.html" target="_blank" rel="noopener">导出独立 HTML 报告</a>
+      <button class="btn btn-quiet" type="button" data-open-run="${esc(c.runId)}">查看运行日志</button>
+    </div>
+  </div>`;
+}
+
+// ── 路由与渲染 ───────────────────────────────────────────────────
+function currentHash() {
+  return location.hash || "#/";
+}
+
+function renderView() {
+  const h = currentHash();
+  const main = document.getElementById("main");
+  if (h === "#/stage/storage") {
+    if (state.services === null) loadServices();
+    if (state.iceberg.namespaces === null) loadIceberg();
+  }
+  if (h === "#/data" && state.projects === null) loadProjects();
+  if (h === "#/eval") {
+    if (state.projectDetail === null) loadProjectDetail(state.currentProjectId);
+    const d = state.projectDetail;
+    if (d && d.assets && !state.evalLoading) {
+      const simAssets = d.assets.filter((a) => a.stage === "sim");
+      const sig = simAssets.map((a) => a.id).sort().join(",");
+      const stale = !state.evalData || state.evalData.projectId !== state.currentProjectId || state.evalData.sig !== sig;
+      if (!simAssets.length) state.evalData = null;
+      else if (stale) loadEvalData();
+    }
+  }
+  const runReportMatch = h.match(/^#\/run\/([\w-]+)$/);
+  if (runReportMatch && (!state.runReport || state.runReport.id !== runReportMatch[1] || (!state.runReport.loading && !state.runReport.run && !state.runReport.error)) && !state.runReport?.loading) {
+    loadRunReport(runReportMatch[1]);
+  }
+  const dataDetail = h.match(/^#\/data\/([\w-]+)$/);
+  if (dataDetail && (!state.projectDetail || !state.projectDetail.project || state.projectDetail.project.id !== dataDetail[1]) && !state.projectDetail?.loading) {
+    loadProjectDetail(dataDetail[1]);
+  }
+  if (h.startsWith("#/stage/") && state.projectDetail === null) {
+    loadProjectDetail(state.currentProjectId);
+  }
+  if (h === "#/code") {
+    if (!state.code.entries) loadCodeEntries().finally(() => renderView());
+    setMain(viewCode());
+  } else if (h === "#/eval") {
+    setMain(viewEval());
+  } else if (h === "#/labs") {
+    setMain(viewLabs());
+  } else if (h === "#/knowledge") {
+    setMain(viewKnowledge());
+  } else if (runReportMatch) {
+    setMain(viewRunReport(runReportMatch[1]));
+  } else if (dataDetail) {
+    setMain(viewProjectDetail(dataDetail[1]));
+  } else if (h === "#/data") {
+    setMain(viewProjects());
+  } else if (h.startsWith("#/stage/")) {
+    setMain(viewStage(h.slice("#/stage/".length)));
+  } else if (h === "#/orchestration") {
+    setMain(viewOrchestration());
+  } else if (h === "#/observe") {
+    setMain(viewObserve());
+  } else if (h === "#/about") {
+    setMain(viewAbout());
+  } else {
+    setMain(viewOverview());
+  }
+  bindViewEvents();
+}
+
+function bindViewEvents() {
+  const main = document.getElementById("main");
+  main.querySelectorAll("[data-params-toggle]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const box = b.closest("[data-params]");
+      if (!box) return;
+      const open = box.classList.toggle("is-open");
+      if (!state.paramsOpen) state.paramsOpen = {};
+      state.paramsOpen[box.dataset.paramsJob] = open;
+      b.setAttribute("aria-expanded", String(open));
+      b.textContent = open ? "收起" : `展开 ${box.querySelectorAll("[data-param], [data-input-key]").length} 项`;
+    })
+  );
+  main.querySelectorAll("[data-params]").forEach((box) => {
+    const summary = box.querySelector("[data-params-summary]");
+    const keys = (() => {
+      try {
+        return JSON.parse(box.dataset.keys || "[]");
+      } catch {
+        return [];
+      }
+    })();
+    if (!summary || !keys.length) return;
+    const read = (k) => {
+      const p = box.querySelector(`[data-param="${k}"]`);
+      if (p) return p.type === "checkbox" ? (p.checked ? "1" : "0") : p.value || "—";
+      const i = box.querySelector(`[data-input-key="${k}"]`);
+      if (i) return i.value === "none" ? "不使用" : i.value;
+      return "";
+    };
+    const update = () => {
+      summary.textContent = keys
+        .map((k) => ({ k, v: read(k) }))
+        .filter((x) => x.v)
+        .map((x) => `${x.k}=${x.v}`)
+        .join(" · ");
+    };
+    box.querySelectorAll("[data-param]").forEach((inp) => inp.addEventListener("input", update));
+    box.querySelectorAll("[data-input-key]").forEach((sel) => sel.addEventListener("change", update));
+  });
+  main.querySelectorAll("[data-track-filter]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.stageTrack = b.dataset.trackFilter;
+      renderView();
+    })
+  );
+  main.querySelectorAll("[data-report-jump]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const stage = b.dataset.reportJump;
+      if (stage) location.hash = `#/stage/${stage}`;
+      else location.hash = "#/observe";
+    })
+  );
+  main.querySelectorAll("[data-report-retry]").forEach((b) =>
+    b.addEventListener("click", () => loadRunReport(b.dataset.reportRetry))
+  );
+  main.querySelectorAll("[data-code-job]").forEach((b) =>
+    b.addEventListener("click", () => openCode(state.code.byJob[b.dataset.codeJob] ? state.code.byJob[b.dataset.codeJob].path : "", b.dataset.codeEdit ? "edit" : "view"))
+  );
+  main.querySelectorAll("[data-code-path]").forEach((b) =>
+    b.addEventListener("click", () => openCode(b.dataset.codePath, b.dataset.codeEdit ? "edit" : "view"))
+  );
+  const codeSearch = document.getElementById("code-search");
+  if (codeSearch && !codeSearch.dataset.bound) {
+    codeSearch.dataset.bound = "1";
+    let composing = false;
+    let timer = null;
+    const apply = () => {
+      const box = document.getElementById("code-sections");
+      if (!box) return;
+      box.innerHTML = renderCodeSections();
+      box.querySelectorAll("[data-code-path]").forEach((b) =>
+        b.addEventListener("click", () => openCode(b.dataset.codePath, b.dataset.codeEdit ? "edit" : "view"))
+      );
+    };
+    codeSearch.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    codeSearch.addEventListener("compositionend", () => {
+      composing = false;
+      if (timer) clearTimeout(timer);
+      state.code.search = codeSearch.value;
+      apply();
+    });
+    codeSearch.addEventListener("input", () => {
+      state.code.search = codeSearch.value;
+      if (composing) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(apply, 200);
+    });
+  }
+  main.querySelectorAll("[data-conclusion-run]").forEach((b) =>
+    b.addEventListener("click", () => openConclusionDialog(b.dataset.conclusionRun, b.dataset.conclusionJob))
+  );
+  main.querySelectorAll("[data-run-job]").forEach((b) =>
+    b.addEventListener("click", () => runJob(b.dataset.runJob, b.closest(".job")))
+  );
+  main.querySelectorAll("[data-open-run]").forEach((b) => b.addEventListener("click", () => openDrawer(b.dataset.openRun)));
+  main.querySelectorAll("[data-kill-run]").forEach((b) => b.addEventListener("click", () => killRun(b.dataset.killRun)));
+  main.querySelectorAll("[data-filter-run]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.runFilter = b.dataset.filterRun;
+      renderView();
+    })
+  );
+  main.querySelectorAll("[data-select-project]").forEach((b) =>
+    b.addEventListener("click", () => loadDsProjectDetail(b.dataset.selectProject))
+  );
+  main.querySelectorAll("[data-start-def]").forEach((b) =>
+    b.addEventListener("click", () => startDef(b.dataset.startDef, b.dataset.defName))
+  );
+  main.querySelectorAll("[data-ds-refresh]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (currentHash() === "#/observe") {
+        await refreshAll(true);
+        toast("已重新探测", "ok");
+      } else {
+        await loadDs();
+        toast("已重新连接调度器", "ok");
+      }
+    })
+  );
+  main.querySelectorAll("[data-svc-action]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const act = b.dataset.svcAction;
+      if (act === "explore") {
+        document.getElementById("explore").scrollIntoView({ behavior: "smooth", block: "start" });
+        if (state.iceberg.namespaces === null) loadIceberg();
+      } else if (act === "workbench") {
+        document.getElementById("workbench").scrollIntoView({ behavior: "smooth", block: "start" });
+        document.getElementById("wb-sql").focus();
+      }
+    })
+  );
+  main.querySelectorAll("[data-ns]").forEach((b) => b.addEventListener("click", () => loadTables(b.dataset.ns)));
+  main.querySelectorAll("[data-query-table]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const ns = state.iceberg.nsSel || "warehouse";
+      state.query.sql = `SELECT * FROM iceberg.${ns}.${b.dataset.queryTable} LIMIT 20`;
+      state.query.result = null;
+      state.query.error = null;
+      renderView();
+      document.getElementById("workbench").scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById("wb-sql").focus();
+    })
+  );
+  main.querySelectorAll("[data-sample-sql]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.query.sql = b.dataset.sampleSql;
+      state.query.result = null;
+      state.query.error = null;
+      renderView();
+      document.getElementById("wb-sql").focus();
+    })
+  );
+  main.querySelectorAll("[data-run-query]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const el = document.getElementById("wb-sql");
+      runQuery((el && el.value) || state.query.sql || "");
+    })
+  );
+  const editor = document.getElementById("wb-sql");
+  if (editor) {
+    editor.addEventListener("input", () => {
+      state.query.sql = editor.value;
+    });
+    editor.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        runQuery(editor.value);
+      }
+    });
+  }
+  main.querySelectorAll("[data-lab-step]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const [labId, idx] = b.dataset.labStep.split(":");
+      const key = `sdc.lab.${labId}.${idx}`;
+      localStorage.setItem(key, localStorage.getItem(key) === "1" ? "0" : "1");
+      renderView();
+    })
+  );
+  const projForm = main.querySelector("[data-create-proj]");
+  if (projForm) {
+    projForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = (projForm.querySelector("input[name=name]").value || "").trim();
+      const desc = (projForm.querySelector("input[name=desc]").value || "").trim();
+      if (!name) return;
+      createProject(name, desc).catch((err) => toast(err.message, "err"));
+    });
+  }
+  main.querySelectorAll("[data-data-filter]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.dataFilter = b.dataset.dataFilter;
+      renderView();
+    })
+  );
+  main.querySelectorAll("[data-asset]").forEach((b) => b.addEventListener("click", () => openAsset(b.dataset.asset, "preview")));
+  main.querySelectorAll("[data-asset-sql]").forEach((b) => b.addEventListener("click", () => openAsset(b.dataset.assetSql, "sql")));
+  const form = main.querySelector("[data-create-project]");
+  if (form) {
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = form.querySelector("input[name=projectName]");
+      const name = (input.value || "").trim();
+      if (!name) return;
+      createDsProject(name).catch((err) => toast(err.message, "err"));
+    });
+  }
+}
+
+// ── 初始化 ───────────────────────────────────────────────────────
+function onHashChange() {
+  renderRail(currentHash());
+  renderView();
+}
+
+function init() {
+  getJSON("/api/config")
+    .then((cfg) => {
+      state.config = cfg;
+    })
+    .catch(() => {});
+
+  window.addEventListener("hashchange", onHashChange);
+  document.getElementById("btn-refresh").addEventListener("click", () => refreshAll(true));
+  const projSelect = document.getElementById("proj-select");
+  if (projSelect) {
+    projSelect.addEventListener("change", () => {
+      state.currentProjectId = projSelect.value;
+      localStorage.setItem("sdc.project", projSelect.value);
+      state.projectDetail = null;
+      state.evalData = null;
+      state.evalLoading = false;
+      state.asset = { id: null, asset: null, project: null, preview: null, previewError: null, loading: false, q: { sql: "", loading: false, error: null, result: null } };
+      const p = (state.projects || []).find((x) => x.id === projSelect.value);
+      toast(`已切换到项目「${(p && p.name) || projSelect.value}」`, "ok");
+      if (location.hash.startsWith("#/data/")) {
+        location.hash = "#/data/" + state.currentProjectId;
+      }
+      refreshAll(false);
+    });
+  }
+  const skip = document.getElementById("skip-link");
+  if (skip) {
+    skip.addEventListener("click", (e) => {
+      e.preventDefault();
+      const main = document.getElementById("main");
+      if (main) main.focus();
+    });
+  }
+  bindKpEvents();
+  loadProjects();
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.drawer.runId) closeDrawer();
+  });
+
+  refreshAll(false);
+  loadDs();
+  setInterval(() => {
+    if (document.hidden) return;
+    refreshAll(false);
+    if (currentHash() === "#/observe" || currentHash() === "#/orchestration") loadDs();
+  }, 15000);
+}
+
+document.addEventListener("DOMContentLoaded", init);
+// 调试钩子（仅开发用）
+window.__sdc = state;

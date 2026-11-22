@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>COCO 检测闭环 · 分层实验教程 L1–L4</title>
+<style>
+  :root{
+    --paper:#f3ede0; --surface:#fbf7ee; --ink:#221b12; --ink-soft:#3a2f22; --muted:#6d5f4d;
+    --line:#d8cfbc; --line-strong:#bfb29a; --signal:#b23a1c; --ok:#2e6b43; --warn:#8a5b00; --err:#a92a1c;
+    --font-sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC","Source Han Sans SC","Microsoft YaHei",sans-serif;
+    --font-mono:"SF Mono","JetBrains Mono","Source Code Pro",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.8 var(--font-sans);-webkit-font-smoothing:antialiased}
+  .layout{display:grid;grid-template-columns:240px minmax(0,820px);gap:48px;max-width:1140px;margin:0 auto;padding:48px 24px 96px}
+  @media (max-width: 900px){.layout{grid-template-columns:1fr;padding:24px 16px 64px;gap:24px}}
+  nav.toc{position:sticky;top:40px;align-self:start;max-height:calc(100vh - 80px);overflow:auto}
+  @media (max-width: 900px){nav.toc{position:static;max-height:none;border-bottom:1px solid var(--line);padding-bottom:16px}}
+  nav.toc .toc-label{font:12px/1.4 var(--font-mono);letter-spacing:.06em;color:var(--muted);text-transform:uppercase;margin-bottom:12px}
+  nav.toc ol{list-style:none;margin:0;padding:0}
+  nav.toc li{margin:2px 0}
+  nav.toc a{display:block;padding:4px 10px;border-left:2px solid transparent;color:var(--ink-soft);text-decoration:none;font-size:14px;line-height:1.5}
+  nav.toc a:hover{background:var(--surface);color:var(--ink)}
+  nav.toc a.l1{color:var(--muted);font-size:12px;padding-left:22px}
+  main{min-width:0}
+  .kicker{font:12px/1.5 var(--font-mono);letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+  h1{font-size:34px;line-height:1.25;margin:10px 0 6px;font-weight:650}
+  .lead{font-size:17px;color:var(--ink-soft);margin:8px 0 0}
+  .meta-line{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:18px;color:var(--muted);font-size:13px}
+  h2{font-size:24px;margin:56px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line);scroll-margin-top:24px}
+  h2 .no{font:13px/1 var(--font-mono);color:var(--signal);margin-right:10px}
+  h3{font-size:17px;margin:28px 0 8px}
+  h4{font-size:15px;margin:20px 0 6px;color:var(--ink-soft)}
+  p{margin:10px 0}
+  a{color:var(--signal);text-decoration:none;border-bottom:1px solid rgba(178,58,28,.3)}
+  a:hover{border-bottom-color:var(--signal)}
+  code{font:13px/1.5 var(--font-mono);background:var(--surface);border:1px solid var(--line);border-radius:3px;padding:1px 5px}
+  pre{font:12.5px/1.6 var(--font-mono);background:var(--ink);color:#e8dfcf;border-radius:4px;padding:14px 16px;overflow:auto;margin:10px 0}
+  pre code{background:none;border:none;padding:0;color:inherit}
+  .callout{border-left:3px solid var(--signal);background:var(--surface);padding:12px 16px;margin:16px 0;font-size:15px}
+  .callout.ok{border-left-color:var(--ok)}
+  .callout.warn{border-left-color:var(--warn)}
+  .callout b{font-weight:650}
+  table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+  th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--surface);font-weight:600;white-space:nowrap}
+  td.num,th.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:3px;padding:0 8px;font-size:12px;color:var(--muted);background:var(--surface)}
+  .pill.ok{border-color:var(--ok);color:var(--ok)}
+  .pill.warn{border-color:var(--warn);color:var(--warn)}
+  .pill.err{border-color:var(--err);color:var(--err)}
+  .steps{list-style:none;margin:12px 0;padding:0;counter-reset:step}
+  .steps>li{counter-increment:step;position:relative;padding:8px 0 8px 40px;border-bottom:1px dashed var(--line)}
+  .steps>li:last-child{border-bottom:none}
+  .steps>li::before{content:counter(step);position:absolute;left:0;top:8px;width:26px;height:26px;border:1px solid var(--line-strong);border-radius:50%;text-align:center;font:12px/24px var(--font-mono);color:var(--muted)}
+  .map{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:16px 0}
+  .map .node{border:1px solid var(--line);border-radius:4px;background:var(--surface);padding:10px 12px}
+  .map .node .t{font:600 13px/1.4 var(--font-mono);color:var(--signal)}
+  .map .node .d{font-size:12.5px;color:var(--muted);margin-top:2px}
+  .reflog td{font-size:13px}
+  .tag{font:11px/1.2 var(--font-mono);color:var(--muted);letter-spacing:.04em}
+  footer{margin-top:72px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:12px;line-height:1.8}
+  @media print{
+    body{background:#fff;color:#000}
+    nav.toc{display:none}
+    .layout{display:block;max-width:none;padding:0}
+    h2{page-break-after:avoid}
+    pre{white-space:pre-wrap}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav class="toc" aria-label="目录">
+    <div class="toc-label">目录</div>
+    <ol>
+      <li><a href="#intro">0 · 开始之前</a></li>
+      <li><a href="#map">实验地图与依赖</a></li>
+      <li><a href="#l1">L1 · 配置筛选（探针）</a></li>
+      <li><a href="#l2">L2 · 配置确认</a></li>
+      <li><a href="#l3">L3 · 数据实验（定向 vs 随机）</a></li>
+      <li><a href="#l4">L4 · 扩规模（可选）</a></li>
+      <li><a href="#log">实验日志模板</a></li>
+      <li><a href="#rules">七条实验纪律</a></li>
+      <li><a href="#faq">常见坑与 FAQ</a></li>
+      <li><a href="#check">每层验收清单</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <div class="kicker">COCO 检测闭环 · 分层实验教程</div>
+    <h1>从配置到显著：L1–L4 四层实验手册</h1>
+    <p class="lead">这份教程指导你在平台上亲手完成四层实验：先确定训练配置（L1/L2），再验证“定向补数是否有效”（L3），最后在样本量不足时决定是否扩规模（L4）。每层都给出：做什么、怎么点、看什么、怎么判、记什么。</p>
+    <div class="meta-line">
+      <span>适用项目：COCO 检测闭环（p-4b7204）</span>
+      <span>前置：A1 修复已上线</span>
+      <span>预计总耗时：L1 15 分钟 · L2 10 分钟 · L3 40–60 分钟 · L4 2.5–3 小时（可选）</span>
+    </div>
+
+    <!-- 0 -->
+    <h2 id="intro"><span class="no">00</span>开始之前</h2>
+
+    <h3>0.1 A1 修复已上线（先确认这四件事）</h3>
+    <p>A1 修复针对的是“训练报告不知道实际跑了几轮、哪一轮最好”这个缺陷。现在训练卡片与报告里多了四个字段：</p>
+    <table>
+      <tr><th>字段</th><th>含义</th><th>怎么看</th></tr>
+      <tr><td><code>epochs_requested</code></td><td>你填的轮数上限</td><td>卡片「轮数上限」参数</td></tr>
+      <tr><td><code>epochs_ran</code></td><td>实际跑完的轮数（早停会小于上限）</td><td>结论卡「实际/请求轮数」</td></tr>
+      <tr><td><code>best_epoch</code></td><td>验证集最优轮（按 fitness = 0.1·mAP50 + 0.9·mAP50-95）</td><td>结论卡「最优轮」</td></tr>
+      <tr><td><code>early_stopped</code></td><td>是否因 patience 提前停止</td><td>结论卡「early stop」</td></tr>
+    </table>
+    <div class="callout ok"><b>先做一次自检：</b>打开「#/stage/train」→「YOLOv8n 检测微调（MPS）」卡片 → 参数：轮数上限 <code>2</code>、早停耐心 <code>5</code> → 运行。跑完后结论卡应显示「实际 2/2 轮（最优第 N 轮，未早停）」以及 mAP50。能看到这行，说明 A1 生效，可以开始 L1。</div>
+
+    <h3>0.2 三条铁律（违反任何一条，后面的结论都不算数）</h3>
+    <ol>
+      <li><b>配置选择只看验证集（val），测试集（test）只用于最终对比与门禁。</b>用 test 选参等于提前泄露答案。</li>
+      <li><b>数据实验组之间必须同配置：同 seed、同 lr0、同 freeze、同 patience、同 test（test_ids_hash 一致）。</b></li>
+      <li><b>换数据块（如 v8 → v10）后不能横比，只能块内比较。</b>测试集换了，“测量尺”就换了。</li>
+    </ol>
+
+    <h3>0.3 实验前先记录“块与配置”</h3>
+    <table>
+      <tr><th>项</th><th>你现在用的值</th><th>从哪里看</th></tr>
+      <tr><td>数据块（dataset 版本）</td><td>v8（1500 图，test 300）</td><td>#/data/p-4b7204 资产台账 → dataset.coco v8</td></tr>
+      <tr><td>test_ids_hash</td><td>TBD（从 build_report 抄）</td><td>数据集快照的 <code>build_report.json</code> → <code>test_ids_hash</code></td></tr>
+      <tr><td>seed</td><td>0</td><td>训练参数（卡片没有就说明用默认 0）</td></tr>
+      <tr><td>imgsz / batch</td><td>640 / 8</td><td>训练卡片参数</td></tr>
+    </table>
+
+    <!-- map -->
+    <h2 id="map"><span class="no">01</span>实验地图与依赖</h2>
+    <div class="map">
+      <div class="node"><div class="t">L1 配置筛选</div><div class="d">2 epoch 探针网格<br>lr0 × freeze（6 组）<br>只看 val fitness</div></div>
+      <div class="node"><div class="t">L2 配置确认</div><div class="d">15 epoch 正常轮数<br>验证选出的配置<br>产出“基线配置”</div></div>
+      <div class="node"><div class="t">L3 数据实验</div><div class="d">定向 +400 vs 随机 +400<br>配置冻结，test 固定<br>评测/切片/门禁</div></div>
+      <div class="node"><div class="t">L4 扩规模</div><div class="d">2500–3000 图（test 500–600）<br>仅当 L3 因样本量不足失败时执行</div></div>
+    </div>
+    <p><b>依赖关系：</b>L1 → L2 必须串行（先选配置再确认）；L3 依赖 L2 的冻结配置；L4 依赖 L3 的失败原因判断。L1 内部 6 组之间互不依赖，可以连着跑；L3 的三组（基线/定向/随机）互不依赖，但必须用同一配置，所以先冻结配置再跑。</p>
+    <table>
+      <tr><th>层</th><th>输入</th><th>产出</th><th>决策点</th></tr>
+      <tr><td>L1</td><td>v8 数据集（val 只用 val）</td><td>6 组 val fitness 对比表</td><td>选出 1 个 lr0 × freeze 组合</td></tr>
+      <tr><td>L2</td><td>v8 + L1 配置</td><td>基线训练报告 + 曲线</td><td>配置是否作为后续基线</td></tr>
+      <tr><td>L3</td><td>v8 基线 + 难例池 + 两版扩展数据集</td><td>三组评测/切片/门禁</td><td>门禁通过？→ 放量；失败 → L4 或回流</td></tr>
+      <tr><td>L4</td><td>2500–3000 图数据块</td><td>三组评测/切片/门禁（块内比较）</td><td>统计功效是否足够</td></tr>
+    </table>
+
+    <!-- L1 -->
+    <h2 id="l1"><span class="no">02</span>L1 · 配置筛选（探针，约 15 分钟）</h2>
+    <h3>目标</h3>
+    <p>在 v8 数据集上，用 2 个 epoch 快速探出「学习率 × 冻结层数」的好区域，<b>只按验证集 fitness 选</b>，不碰测试集。</p>
+    <h3>操作（平台 UI）</h3>
+    <ol class="steps">
+      <li>打开 <a href="#">#/stage/train</a>，找到「YOLOv8n 检测微调（MPS）」卡片。</li>
+      <li>参数按网格填：轮数上限 <code>2</code>、早停耐心 <code>5</code>、imgsz <code>640</code>、batch <code>8</code>、保持 COCO 80 类（默认开）。</li>
+      <li>按下面 6 组依次运行（每跑完一组记录一行）：</li>
+    </ol>
+    <table>
+      <tr><th>组</th><th>lr0</th><th>freeze</th><th>说明</th></tr>
+      <tr><td class="num">1</td><td class="num">0.01</td><td class="num">10</td><td>旧默认组合（对照）</td></tr>
+      <tr><td class="num">2</td><td class="num">0.01</td><td class="num">0</td><td>全量微调 + 大学习率</td></tr>
+      <tr><td class="num">3</td><td class="num">0.001</td><td class="num">10</td><td>冻结骨干 + 小学习率（小样本常用）</td></tr>
+      <tr><td class="num">4</td><td class="num">0.001</td><td class="num">0</td><td>全量微调 + 小学习率</td></tr>
+      <tr><td class="num">5</td><td class="num">0.0005</td><td class="num">10</td><td>更小学习率（防过冲）</td></tr>
+      <tr><td class="num">6</td><td class="num">0.0005</td><td class="num">0</td><td>更小学习率 + 全量</td></tr>
+    </table>
+    <div class="callout warn"><b>为什么是 2 个 epoch 就停？</b>先看“哪个配置方向对”，而不是“哪个配置最终最强”。2 epoch 的 fitness 排序在大多数情况下与长训练一致；选错方向再跑 15 epoch 是浪费。若两组差距 &lt; 0.002，视为平手，进入 L2 时用两者中更小的 lr0 对稳定性更友好。</div>
+
+    <h3>看什么、怎么判</h3>
+    <table>
+      <tr><th>观察项</th><th>位置</th><th>判定</th></tr>
+      <tr><td>val fitness（mAP50-95 为主）</td><td>结论卡「mAP50-95」，或 <code>train_report.json</code> 的 <code>best_fitness</code></td><td>取 6 组最高值；差距 &lt;0.002 视为平手</td></tr>
+      <tr><td>mAP50</td><td>结论卡</td><td>辅助判断，用于发现“不同口径”的异常</td></tr>
+      <tr><td>best_epoch</td><td>结论卡「最优轮」</td><td>2 个 epoch 内最优，mAP 是否还在涨，决定 L2 轮数上限</td></tr>
+    </table>
+    <p><b>L1 产出：</b>一行日志「选定配置：lr0=___，freeze=___，依据=val fitness ___」。</p>
+
+    <!-- L2 -->
+    <h2 id="l2"><span class="no">03</span>L2 · 配置确认（约 10 分钟）</h2>
+    <h3>目标</h3>
+    <p>用正常轮数（15 epoch 上限 + 早停 10）确认 L1 选出的配置是否真的成为更好的基线，并记录它的曲线形状（是否早停、最优在第几轮）。</p>
+    <h3>操作</h3>
+    <ol class="steps">
+      <li>打开训练卡片，参数：轮数上限 <code>15</code>、早停耐心 <code>10</code>、lr0 = L1 选定值、freeze = L1 选定值、imgsz 640、batch 8。</li>
+      <li>运行，等结论卡出现「实际 X/15 轮（最优第 N 轮，早停/未早停）」。</li>
+      <li>记录 val mAP50、mAP50-95、best_epoch、epochs_ran。</li>
+    </ol>
+    <h3>判定</h3>
+    <table>
+      <tr><th>现象</th><th>说明</th><th>下一步</th></tr>
+      <tr><td>最优轮在第 5–10 轮、且早停</td><td>曲线健康：模型有提升空间且不过拟合</td><td>配置确认，进入 L3</td></tr>
+      <tr><td>最优轮在第 1–2 轮、早早停</td><td>轮数不是瓶颈：学习率/冻结仍不匹配，或数据规模不足</td><td>回 L1 调 lr0/freeze 组合；仍无改善则直接进 L3 看数据能否补</td></tr>
+      <tr><td>15 轮内曲线一直涨、未早停</td><td>模型还欠拟合</td><td>L2 重跑一次「轮数上限 30、patience 10」，只调轮数不调别的</td></tr>
+    </table>
+    <div class="callout"><b>注意：</b>L2 之后必须把「lr0 / freeze / patience / seed / imgsz / batch」记入实验日志。L3 的三组训练只用这套冻结配置，不再改任何训练参数。</div>
+
+    <!-- L3 -->
+    <h2 id="l3"><span class="no">04</span>L3 · 数据实验：定向 vs 随机（约 40–60 分钟）</h2>
+    <h3>目标</h3>
+    <p>在<b>冻结配置、固定 test</b> 的前提下，回答一个问题：「按需求单定向补数（crowded 切片）比随机补数更有效吗？能否通过门禁？」</p>
+
+    <h3>前置检查</h3>
+    <ul>
+      <li>L2 配置已确定并记录；</li>
+      <li>v8 数据集的 test_ids_hash 已知（L3 所有扩展版必须与原版一致）；</li>
+      <li>回流需求单已存在（#/stage/loop → loop.requirement），目标切片 crowded、需补约 400 张。</li>
+    </ul>
+
+    <h3>步骤</h3>
+    <ol class="steps">
+      <li><b>挖难例（约 5 分钟）：</b>#/stage/quality →「难例挖掘（规则 + 不确定性）」→ 难例池大小 <code>400</code>、候选推理数 <code>800</code> → 运行。完成后得到 <code>hard_pool.jsonl</code>（400 张）与 <code>random_pool.jsonl</code>（400 张随机对照）。</li>
+      <li><b>定向扩展建集（约 2 分钟）：</b>#/stage/dataset →「定向扩展建集（难例）」→ 追加张数 <code>400</code>，输入 base 选 v8、pool 选本次挖掘 v2 → 运行。产出含 <code>test_ids_hash</code>，应等于 v8 的哈希。</li>
+      <li><b>随机对照建集（约 2 分钟）：</b>同站「随机对照扩展建集」→ 追加 <code>400</code>、pool 选 random_pool → 运行。</li>
+      <li><b>三组训练（各约 8–10 分钟，串行）：</b>训练卡片 → 轮数上限 15、patience 10、lr0/freeze 用 L2 配置：
+        <ul>
+          <li>基线：输入选 dataset（v8），不选 ext / extrand；</li>
+          <li>定向组：输入「定向扩展数据集」选 v1（数据版本看台账），weights 不选；</li>
+          <li>随机组：输入「随机对照数据集」选 v1。</li>
+        </ul>
+      </li>
+      <li><b>逐组评测（各约 3–5 分钟）：</b>#/stage/sim →「COCO 真实 mAP 评测」：输入 dataset 对应组、weights 选该组训练产出的 vN、bootstrap 轮次 <code>100</code> → 运行。</li>
+      <li><b>逐组切片（各约 4–5 分钟）：</b>同站「切片评测 + 坏例落表」，输入 dataset 对应组、切片 CI 轮次 <code>40</code> → 运行。</li>
+      <li><b>门禁（约 1 分钟）：</b>同站「发布门禁（真实模型）」→ 目标切片 <code>crowded</code> → 运行；对定向组结果做判定。</li>
+    </ol>
+
+    <div class="callout warn"><b>重要：</b>输入框里「weights」必须手动选到对应组的训练版本，默认 latest 会选错（三组训练共用 yolo_out 目录）。评测/切片同理：dataset 选错 = 结论全错。</div>
+
+    <h3>看什么、怎么判</h3>
+    <table>
+      <tr><th>指标</th><th>位置</th><th>通过标准</th></tr>
+      <tr><td>整体 ΔmAP50 的 95% CI</td><td>评测结论卡「Δ 95% CI」</td><td>CI 下界 ≥ -0.01（非劣性）</td></tr>
+      <tr><td>目标切片 crowded 的 Δ 与 CI</td><td>切片结论卡（最弱切片、crowded 行）</td><td>CI 下界 &gt; 0（显著提升）</td></tr>
+      <tr><td>其它切片 Δ</td><td>切片结论卡其余行</td><td>点估计 ≥ -0.03（不退化）</td></tr>
+      <tr><td>定向 vs 随机（同切片对比）</td><td>两次切片结论的 crowded 行</td><td>定向 Δ 应好于随机 Δ；差额越大越说明“定向”有效</td></tr>
+      <tr><td>门禁判定</td><td>门禁结论卡（规则明细）</td><td>三条规则全过 = 通过；任一失败 = 不放行</td></tr>
+    </table>
+    <p><b>L3 产出：</b>一张对照组表 + 一个门禁结论。若通过：写进轮次看板（#/stage/loop → 闭环轮次看板），进入放量；若失败：记录失败规则与数字，判断是否属于“样本量不足”（进入 L4）还是“定向无效”（回流需求单重新定策略）。</p>
+
+    <!-- L4 -->
+    <h2 id="l4"><span class="no">05</span>L4 · 扩规模（可选门，2.5–3 小时）</h2>
+    <h3>什么时候才做 L4</h3>
+    <p>只有同时满足下面两条才做，否则不要浪费 3 小时机器时间：</p>
+    <ol>
+      <li>L3 的 test 规模（300 张）导致 CI 很宽，<b>“定向 vs 随机”的差额方向正确但无法判显著</b>；</li>
+      <li>你需要在汇报中给出“显著提升”的结论（而不是“方向正确、样本不足”）。</li>
+    </ol>
+    <h3>操作</h3>
+    <ol class="steps">
+      <li><b>建集 v10（约 2–3 分钟）：</b>#/stage/dataset →「COCO 检测建集」→ 图像数上限 <code>2500</code>（test 0.2 → 500 张）、val 0.1、seed 42 → 运行。记下 <code>test_ids_hash</code>（新块专用）。</li>
+      <li><b>新块三组训练：</b>基线 / 定向 / 随机，全部用同一冻结配置（同 L3）。注意：绝不要跨块比较，v8 的数字只能当“旧块参考”。</li>
+      <li><b>新块三组评测 + 切片 + 门禁：</b>流程同 L3，目标切片仍 crowded。</li>
+      <li><b>记录：</b>新建“块 v10”实验日志，所有数字写在同一块内。</li>
+    </ol>
+    <div class="callout"><b>预算与预期：</b>2500 图、15 epoch、patience 10，单组训练约 18–25 分钟；三组 + 评测/切片约 2.5–3 小时。若三组结果仍不显著，就写“当前规模无法显著区分”，并把结论转向规模推演（docs/business.md 的换算口径），而不是继续加实验。</div>
+
+    <!-- log -->
+    <h2 id="log"><span class="no">06</span>实验日志模板</h2>
+    <p>每跑一组就填一行，下一层开始前检查上一层的日志是否完整。字段口径如下表：</p>
+    <table class="reflog">
+      <tr><th>字段</th><th>含义</th><th>示例</th></tr>
+      <tr><td>层/块</td><td>L1–L4 + 数据块</td><td>L3 / v8</td></tr>
+      <tr><td>组</td><td>基线 / 定向 / 随机 / 探针号</td><td>定向</td></tr>
+      <tr><td>配置</td><td>lr0 / freeze / epochs 上限 / patience / seed</td><td>0.001 / 0 / 15 / 10 / 0</td></tr>
+      <tr><td>数据</td><td>dataset 版本 + test_ids_hash + 追加数</td><td>ext v1 / b6e462… / +400</td></tr>
+      <tr><td>训练</td><td>epochs_ran / best_epoch / early_stopped</td><td>11 / 7 / 是</td></tr>
+      <tr><td>val</td><td>mAP50 / mAP50-95</td><td>0.552 / 0.410</td></tr>
+      <tr><td>test</td><td>mAP50 ft / pt / Δ / 95% CI</td><td>0.571 / 0.591 / -0.020 / [-0.019, +0.005]</td></tr>
+      <tr><td>切片</td><td>crowded Δ / CI；其它切片最小 Δ</td><td>-0.022 / [-0.030, +0.004] / kitchen -0.037</td></tr>
+      <tr><td>门禁</td><td>passed + 失败规则</td><td>FAIL（整体/目标/其它）</td></tr>
+      <tr><td>决策</td><td>下一步（进 L4 / 回流 / 放量）</td><td>进 L4（扩规模）</td></tr>
+    </table>
+    <h3>复制即用（Markdown 表格）</h3>
+<pre><code>| 层/块 | 组 | lr0 | freeze | epochs上限 | patience | 数据 | test_hash | epochs_ran | best_epoch | val mAP50 | val mAP50-95 | test mAP50 ft | test mAP50 pt | Δ (CI) | crowded Δ (CI) | 门禁 | 决策 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L1 | 探针1 | 0.01 | 10 | 2 | 5 | v8 | b6e4 | | | | | | | | | | 选配置 |
+</code></pre>
+
+    <!-- rules -->
+    <h2 id="rules"><span class="no">07</span>七条实验纪律</h2>
+    <ol>
+      <li><b>val 选参、test 判结论。</b>任何配置选择只看 val；test 只在 L3/L4 最终对比时出现，且只能看一次结论。</li>
+      <li><b>同组对比必须同配置。</b>lr0 / freeze / patience / seed / imgsz / batch 全部固定，否则差异无法归因。</li>
+      <li><b>同块对比必须同 test。</b>扩展建集时检查 <code>test_ids_hash</code> 与基准一致，不一致就停。</li>
+      <li><b>先小后大。</b>先用 2 epoch 探方向（L1），再 15 epoch 确认（L2），不要直接 50 epoch 盲跑。</li>
+      <li><b>门禁失败是结论，不是 bug。</b>记录失败规则与数字，先判断“样本不足”还是“假设不成立”，不要改阈值。</li>
+      <li><b>权重/数据集必须手动钉选。</b>三组训练共用 yolo_out，默认 latest 会选错版本，评测就全错。</li>
+      <li><b>换块不横比。</b>v8 与 v10 是两把尺子，曲线与表格分开写。</li>
+    </ol>
+
+    <!-- faq -->
+    <h2 id="faq"><span class="no">08</span>常见坑与 FAQ</h2>
+    <h3>Q1：早停太早（第 1–2 轮就停）怎么办？</h3>
+    <p>说明“这个配置下轮数不是瓶颈”。先回 L1 换 lr0/freeze 组合；若 L1 全部组合都第 1 轮最优，则大概率是数据规模/分布问题，直接进入 L3 看定向补数能否改善 crowded，或在 L4 扩规模。</p>
+    <h3>Q2：能不能用 test 选 lr0？</h3>
+    <p>绝对不能。test 一旦用于选参，后续所有“提升”都会偏乐观，且门禁失去意义。L1 只允许看 val。</p>
+    <h3>Q3：一次训练要多久？</h3>
+    <p>v8 块（1080 train、640px、MPS）约 45 秒/epoch；15 epoch + 早停约 8–12 分钟；2 epoch 探针约 1.5–2 分钟。v10 块（约 1800 train）约 60–75 秒/epoch。</p>
+    <h3>Q4：定向组和随机组数字差不多，说明什么？</h3>
+    <p>可能（a）挖掘策略与随机差异不大；（b）目标切片（crowded）样本量不够、CI 太宽；（c）模型本身在该切片已饱和。先看切片 CI，再决定扩规模（L4）还是改挖掘规则（回流需求单）。</p>
+    <h3>Q5：门禁失败但指标其实变好了，能不能改阈值？</h3>
+    <p>不行。阈值是发布纪律，不是调参旋钮。失败就回 L4/回流，把证据补足再说。</p>
+    <h3>Q6：为什么训练报告里 test mAP 和 val mAP 不一样？</h3>
+    <p>因为它们本来就是两个不同集合：val 用于选权重（120 张），test 用于最终评测（300 张）。分得开才可信。</p>
+
+    <!-- check -->
+    <h2 id="check"><span class="no">09</span>每层验收清单</h2>
+    <table>
+      <tr><th>层</th><th>验收项</th><th>通过条件</th></tr>
+      <tr><td>L1</td><td>6 组探针完成并记录</td><td>每组都有 epochs_ran / best_epoch / val mAP50-95；选出一组配置</td></tr>
+      <tr><td>L2</td><td>15 epoch 确认训练完成</td><td>结论卡显示“实际 X/15 轮、最优第 N 轮”；曲线有解释（健康/欠拟合/早停）</td></tr>
+      <tr><td>L3</td><td>两组扩展 + 三组评测/切片/门禁</td><td>test_ids_hash 一致；三组同配置；门禁规则明细完整（pass/fail 均可）</td></tr>
+      <tr><td>L4</td><td>新块三组完成（若执行）</td><td>新块 test_ids_hash 独立记录；块内对比；门禁通过或写明“样本不足”</td></tr>
+    </table>
+
+    <footer>
+      <p>本教程配套：<code>docs/business.md</code>（业务口径与验收标准）、<code>DESIGN.md</code>（本轮实现记录）。平台入口：<a href="#">http://127.0.0.1:8400</a>。</p>
+      <p>实验永远是“先看方向、再判显著、最后才放量”；门禁失败是正常结果，不是系统故障。</p>
+    </footer>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,2792 @@
+#!/usr/bin/env node
+/**
+ * self-data-close 控制台服务
+ * 零依赖：静态页面 + 探针 + 作业运行器 + DolphinScheduler 代理 + 数据盘点
+ * 用法：node server.js    （默认 http://127.0.0.1:8400）
+ */
+"use strict";
+
+const http = require("node:http");
+const fs = require("node:fs");
+const fsp = fs.promises;
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
+
+const PORT = Number(process.env.DASHBOARD_PORT || 8400);
+const HOST = process.env.DASHBOARD_HOST || "127.0.0.1";
+const ROOT = __dirname;
+const WORK = path.resolve(process.env.DATACLOSE_DIR || "../../dataclose");
+const DATA = path.join(ROOT, "data");
+const RUNTMP = path.join(DATA, "tmp");
+fs.mkdirSync(RUNTMP, { recursive: true });
+const RUNS_DIR = path.join(DATA, "runs");
+const ARTIFACTS = path.join(DATA, "artifacts");
+const INPUTS = path.join(DATA, "inputs");
+const PROJECTS_DIR = path.join(DATA, "projects");
+const PROJECTS_FILE = path.join(DATA, "projects.json");
+const VENV_PY = path.join(WORK, ".venv", "bin", "python");
+const STATE_FILE = path.join(DATA, "state.json");
+const DS_API = process.env.DS_API || "http://127.0.0.1:12345";
+const DS_UI = process.env.DS_UI || "http://localhost:25333/dolphinscheduler/ui/";
+const DS_USER = process.env.DS_USER || "admin";
+const DS_PASS = process.env.DS_PASS || "dolphinscheduler123";
+const TRINO_URL = process.env.TRINO_URL || "http://127.0.0.1:8090";
+const REST_URL = process.env.ICEBERG_REST_URL || "http://127.0.0.1:8181";
+const JUPYTER_URL = process.env.JUPYTER_URL || "http://127.0.0.1:8890";
+
+const JOBS = require("./jobs.js");
+const CONCLUSIONS = require("./conclusions.js");
+const LLM = require("./llm.js");
+const CHARTS = require("./web/charts.js");
+const STARTED_AT = new Date().toISOString();
+const CONCLUSION_DIR = path.join(DATA, "conclusions");
+fs.mkdirSync(CONCLUSION_DIR, { recursive: true });
+
+// ── 工具 ────────────────────────────────────────────────────────────
+// 启动回填：为历史运行补确定性结论（不触发 LLM，避免费用与并发）
+async function backfillConclusions() {
+  let added = 0;
+  for (const run of state.runs) {
+    if (run.status !== "success" && run.status !== "error") continue;
+    if (run.conclusion) continue;
+    if (!run.artifactsDir || !fs.existsSync(run.artifactsDir)) continue;
+    try {
+      ensureConclusion(run, { llm: false });
+      added += 1;
+    } catch {
+      /* 单个失败不阻塞 */
+    }
+  }
+  if (added) saveState();
+  return added;
+}
+
+function ensureDataDirs() {
+  for (const d of [DATA, RUNS_DIR, ARTIFACTS, INPUTS, PROJECTS_DIR]) fs.mkdirSync(d, { recursive: true });
+}
+
+function sendJson(res, code, body) {
+  const buf = Buffer.from(JSON.stringify(body));
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": buf.length,
+    "Cache-Control": "no-store",
+  });
+  res.end(buf);
+}
+
+function sendError(res, code, message, extra) {
+  sendJson(res, code, Object.assign({ ok: false, error: message }, extra || {}));
+}
+
+function readBody(req, limit = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error("请求体过大"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function escPath(p, ctx) {
+  return String(p)
+    .replace(/\$\{PROJ\}/g, ROOT)
+    .replace(/\$\{DATACLOSE\}/g, WORK)
+    .replace(/\$\{INPUTS\}/g, (ctx && ctx.inputs) || INPUTS)
+    .replace(/\$\{ARTIFACTS\}/g, (ctx && ctx.artifacts) || ARTIFACTS);
+}
+
+// 与 bash 一致地展开 ${VAR} / ${VAR:-默认}：支持嵌套默认值，空串按 `:-` 语义视为未设置。
+// 仅用于「日志里显示的命令 = 实际生效的命令」；执行仍交给 bash，env 完全相同。
+function expandShellVars(str, env) {
+  let out = "";
+  let i = 0;
+  while (i < str.length) {
+    if (str[i] === "$" && str[i + 1] === "{") {
+      const r = parseShellVarAt(str, i, env);
+      if (r) {
+        out += r.text;
+        i = r.end;
+        continue;
+      }
+    }
+    out += str[i];
+    i += 1;
+  }
+  return out;
+}
+function parseShellVarAt(s, start, env) {
+  const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(start));
+  if (!m) return null;
+  let i = start + m[0].length;
+  const val = env[m[1]];
+  const has = val !== undefined && val !== null && String(val) !== "";
+  if (s[i] === "}") {
+    // 未声明的变量原样保留（交给 bash / env.sh），已声明的空值展开为空
+    return { text: has ? String(val) : val === undefined ? m[0] + "}" : "", end: i + 1 };
+  }
+  if (s.startsWith(":-", i)) {
+    i += 2;
+    let depth = 0;
+    let j = i;
+    for (; j < s.length; j++) {
+      if (s[j] === "$" && s[j + 1] === "{") {
+        depth += 1;
+        j += 1;
+        continue;
+      }
+      if (s[j] === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+      }
+    }
+    if (j >= s.length) return null;
+    return { text: has ? String(val) : expandShellVars(s.slice(i, j), env), end: j + 1 };
+  }
+  return null;
+}
+
+function expandCmd(cmd, ctx) {
+  return escPath(cmd, ctx);
+}
+
+const JOB_LIST = JOBS.map((j) => ({ ...j, needs: j.needs || [], produces: j.produces || [], assets: j.assets || [] }));
+const JOB_MAP = new Map(JOB_LIST.map((j) => [j.id, j]));
+
+// ── 运行状态（持久化到 data/state.json）──────────────────────────────
+let state = { runs: [] };
+try {
+  if (fs.existsSync(STATE_FILE)) state = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+  if (!Array.isArray(state.runs)) state.runs = [];
+} catch {
+  state = { runs: [] };
+}
+// 启动时的僵尸运行：进程已随上次服务退出，标记为中断，避免卡片永远显示"正在运行"
+(() => {
+  let changed = 0;
+  for (const r of state.runs) {
+    if (r.status === "running") {
+      r.status = "error";
+      r.exitCode = null;
+      r.endedAt = new Date().toISOString();
+      r.note = "服务重启或进程丢失，标记为中断";
+      changed += 1;
+    }
+  }
+  if (changed) {
+    fs.writeFileSync(STATE_FILE, JSON.stringify({ runs: state.runs.slice(-300) }, null, 2));
+    console.log(`[self-data-close] 已把 ${changed} 个僵尸运行标记为中断`);
+  }
+})();
+let saveTimer = null;
+function saveState() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    const tmp = STATE_FILE + ".tmp";
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs.slice(-300) }, null, 2));
+      fs.renameSync(tmp, STATE_FILE);
+    } catch (e) {
+      console.error(`[self-data-close] 状态写入失败：${e.message}`);
+    }
+  }, 120);
+}
+
+function flushStateSync() {
+  try {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    const tmp = STATE_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs.slice(-300) }, null, 2));
+    fs.renameSync(tmp, STATE_FILE);
+  } catch {
+    /* 关闭时尽力而为 */
+  }
+}
+
+// ── 数据台账：项目 / 资产 / 版本 ───────────────────────────────────
+const STAGE_NAMES = {
+  collect: "采集与摄取",
+  storage: "存储与湖仓",
+  quality: "挖掘筛选",
+  clean: "清洗与标注",
+  dataset: "训练集构建",
+  train: "训练",
+  sim: "评测与仿真",
+  loop: "监控回流",
+};
+const STAGE_ORDER = ["collect", "storage", "quality", "clean", "dataset", "train", "sim", "loop"];
+
+let projectState = { projects: [] };
+
+function loadProjects() {
+  try {
+    if (fs.existsSync(PROJECTS_FILE)) {
+      const data = JSON.parse(fs.readFileSync(PROJECTS_FILE, "utf8"));
+      if (Array.isArray(data.projects) && data.projects.length) projectState.projects = data.projects;
+    }
+  } catch {
+    /* 忽略 */
+  }
+  if (!projectState.projects.length) {
+    projectState.projects = [
+      {
+        id: "default",
+        name: "默认项目",
+        description: "学习环境的历史数据与默认工作区",
+        createdAt: STARTED_AT,
+        legacy: true,
+      },
+    ];
+  }
+  // 自愈：扫 data/projects/*/assets.json，把登记表里缺失的项目补回来（防止注册表被写坏后项目"消失"）
+  try {
+    if (fs.existsSync(PROJECTS_DIR)) {
+      for (const d of fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        const id = d.name;
+        if (projectState.projects.some((p) => p.id === id)) continue;
+        const assetsFile = path.join(PROJECTS_DIR, id, "assets.json");
+        if (!fs.existsSync(assetsFile)) continue;
+        let name = id;
+        try {
+          const j = JSON.parse(fs.readFileSync(assetsFile, "utf8"));
+          const a = (j.assets || [])[0];
+          if (a && a.projectId === id) name = id;
+        } catch {
+          /* 忽略 */
+        }
+        projectState.projects.push({
+          id,
+          name,
+          description: "从数据目录自动恢复",
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+  } catch {
+    /* 忽略 */
+  }
+  saveProjects();
+}
+
+function saveProjects() {
+  // 原子写：先写临时文件再 rename，避免并发/中断产生半截 JSON
+  try {
+    const tmp = PROJECTS_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ projects: projectState.projects }, null, 2));
+    fs.renameSync(tmp, PROJECTS_FILE);
+  } catch {
+    /* 忽略写失败 */
+  }
+}
+
+function getProject(id) {
+  return projectState.projects.find((p) => p.id === id) || null;
+}
+
+function projectDir(id) {
+  return path.join(PROJECTS_DIR, id);
+}
+function projectArtifacts(id) {
+  const p = getProject(id);
+  if (p && p.legacy) return ARTIFACTS;
+  return path.join(projectDir(id), "artifacts");
+}
+function projectInputs(id) {
+  const p = getProject(id);
+  if (p && p.legacy) return INPUTS;
+  return path.join(projectDir(id), "inputs");
+}
+function projectAssetsRoot(id) {
+  return path.join(projectDir(id), "assets");
+}
+function projectAssetsFile(id) {
+  return path.join(projectDir(id), "assets.json");
+}
+
+function readAssets(projectId) {
+  try {
+    const d = JSON.parse(fs.readFileSync(projectAssetsFile(projectId), "utf8"));
+    return Array.isArray(d.assets) ? d.assets : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeAssets(projectId, assets) {
+  try {
+    fs.mkdirSync(projectDir(projectId), { recursive: true });
+    const file = projectAssetsFile(projectId);
+    const tmp = file + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ assets }, null, 2));
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    console.error(`[self-data-close] 资产台账写入失败（${projectId}）：${e.message}`);
+  }
+}
+
+function nextVersion(projectId, stage, node) {
+  const versions = readAssets(projectId)
+    .filter((a) => a.stage === stage && a.node === node)
+    .map((a) => a.version || 0);
+  return (versions.length ? versions.reduce((m, v) => Math.max(m, v), 0) : 0) + 1;
+}
+
+const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+
+function readTail(absPath, bytes) {
+  try {
+    const st = fs.statSync(absPath);
+    if (!st.size) return Buffer.alloc(0);
+    const n = Math.min(bytes, st.size);
+    const start = Math.max(0, st.size - n);
+    const fd = fs.openSync(absPath, "r");
+    try {
+      const buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, start);
+      return buf;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return Buffer.alloc(0);
+  }
+}
+
+function readHead(absPath, bytes) {
+  try {
+    const st = fs.statSync(absPath);
+    const n = Math.min(bytes, st.size);
+    const fd = fs.openSync(absPath, "r");
+    try {
+      const buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, 0);
+      return buf;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return Buffer.alloc(0);
+  }
+}
+
+function scanFilesDetailed(p) {
+  const out = [];
+  let skipped = 0;
+  let st;
+  try {
+    st = fs.statSync(p); // 跟随符号链接
+  } catch {
+    return { files: out, skipped };
+  }
+  if (st.isFile()) {
+    out.push(p);
+    return { files: out, skipped };
+  }
+  const visited = new Set();
+  const walk = (d, depth) => {
+    if (depth > 64) {
+      skipped += 1;
+      return;
+    }
+    let real;
+    try {
+      real = fs.realpathSync(d);
+    } catch {
+      skipped += 1;
+      return;
+    }
+    if (visited.has(real)) return; // 防符号链接环
+    visited.add(real);
+    let entries;
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      skipped += 1;
+      return;
+    }
+    for (const e of entries) {
+      const x = path.join(d, e.name);
+      let stx;
+      try {
+        stx = fs.statSync(x); // 跟随链接：快照必须拿到真实文件
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (stx.isDirectory()) walk(x, depth + 1);
+      else if (stx.isFile()) out.push(x);
+      else skipped += 1;
+    }
+  };
+  walk(p, 0);
+  return { files: out, skipped };
+}
+
+function scanFiles(p) {
+  return scanFilesDetailed(p).files;
+}
+
+function assetKind(files, name) {
+  const exts = files.map((f) => path.extname(f).toLowerCase());
+  const has = (re) => exts.some((e) => re.test(e));
+  if (has(/^\.(jpe?g|png|webp|gif|bmp)$/)) return "images";
+  if (has(/^\.mp4$/)) return "video";
+  if (has(/^\.parquet$/)) return "dataset";
+  if (has(/^\.jsonl$/)) return "jsonl";
+  if (has(/^\.json$/)) return "json";
+  if (has(/^\.csv$/)) return "csv";
+  if (has(/^\.(md|txt|log|ya?ml)$/)) return "text";
+  return "other";
+}
+
+function assetSql(kind, absPath, files) {
+  const quote = (v) => String(v).replace(/'/g, "''");
+  if (kind === "dataset") {
+    const pq = files.find((f) => f.endsWith(".parquet"));
+    if (pq) return { engine: "duckdb", sql: `SELECT * FROM read_parquet('${quote(pq)}') LIMIT 100` };
+  }
+  if (kind === "jsonl" || kind === "json") {
+    return { engine: "duckdb", sql: `SELECT * FROM read_json_auto('${quote(absPath)}') LIMIT 100` };
+  }
+  if (kind === "csv") {
+    return { engine: "duckdb", sql: `SELECT * FROM read_csv_auto('${quote(absPath)}') LIMIT 100` };
+  }
+  if (kind === "text") {
+    return { engine: "duckdb", sql: `SELECT * FROM read_text('${quote(absPath)}') LIMIT 100` };
+  }
+  if (kind === "images") {
+    let baseDir = path.dirname(absPath);
+    try {
+      if (fs.statSync(absPath).isDirectory()) baseDir = absPath;
+    } catch {
+      /* 忽略 */
+    }
+    const mf = path.join(baseDir, "manifest.parquet");
+    if (fs.existsSync(mf)) {
+      return { engine: "duckdb", sql: `SELECT * FROM read_parquet('${quote(mf)}') LIMIT 100` };
+    }
+    return {
+      engine: "spark",
+      sql: `SELECT path, length(content) AS bytes FROM read_files('${quote(baseDir)}', format => 'binaryFile') LIMIT 100`,
+      note: "Spark 片段：复制到 Jupyter 或本地 Spark 执行",
+    };
+  }
+  return { engine: "none", sql: "", note: "该类型暂不支持在线 SQL" };
+}
+
+// 运行成功后把产物快照成带版本的资产
+async function snapshotAssets(live, run, job) {
+  if (!job) return;
+  const project = getProject(run.projectId) || getProject("default");
+  if (!project) return;
+  const ctx = { artifacts: run.artifactsDir, inputs: run.inputsDir };
+  const nodeRoot = path.join(projectAssetsRoot(project.id), job.stage, job.id);
+  const staged = []; // 先拷贝到暂存目录，提交时再同步取版本号并合并写入台账
+
+  const copyProduce = async (resolved, tag) => {
+    const scanned = scanFilesDetailed(resolved);
+    const files = scanned.files;
+    if (!files.length) {
+      appendLog(live, `\n[web] 产物 ${escPath(tag, ctx)} 没有可入账的文件（跳过）\n`);
+      return null;
+    }
+    const isDir = fs.statSync(resolved).isDirectory();
+    const tmp = path.join(RUNTMP, `stage-${run.runId}-${staged.length}-${Date.now()}`);
+    try {
+      if (isDir) {
+        await fsp.cp(resolved, tmp, { recursive: true, dereference: true });
+      } else {
+        await fsp.copyFile(resolved, tmp);
+      }
+    } catch (e) {
+      appendLog(live, `\n[web] 产物 ${tag} 快照失败：${e.message}（该资产未入账）\n`);
+      return null;
+    }
+    const rels = isDir ? files.map((f) => path.relative(resolved, f)) : [""];
+    return { name: path.basename(resolved), tmp, isDir, rels, skipped: scanned.skipped };
+  };
+
+  for (const prod of job.produces) {
+    const resolved = path.resolve(escPath(prod, ctx));
+    if (!fs.existsSync(resolved)) continue;
+    const st = await copyProduce(resolved, prod);
+    if (st) staged.push(st);
+  }
+  if (!staged.length) return;
+
+  // ── 提交（同步段）：取版本号、重命名暂存目录、合并写台账，避免并发提交互相覆盖 ──
+  let version = nextVersion(project.id, job.stage, job.id);
+  // 跳过磁盘上已存在但没有台账记录的历史版本目录（旧提交残留），避免 rename ENOTEMPTY
+  while (staged.some((st) => fs.existsSync(path.join(nodeRoot, `v${version}`, st.name)))) {
+    version += 1;
+  }
+  let assets = readAssets(project.id);
+  let added = 0;
+  for (const st of staged) {
+    const finalDest = path.join(nodeRoot, `v${version}`, st.name);
+    try {
+      fs.mkdirSync(path.dirname(finalDest), { recursive: true });
+      fs.renameSync(st.tmp, finalDest);
+    } catch (e) {
+      appendLog(live, `\n[web] 资产 ${st.name} 提交失败：${e.message}\n`);
+      continue;
+    }
+    const destFiles = st.isDir ? st.rels.map((rel) => path.join(finalDest, rel)) : [finalDest];
+    const kind = assetKind(destFiles, st.name);
+    const q = assetSql(kind, finalDest, destFiles);
+    const idBase = `${project.id}-${job.stage}-${job.id}-v${version}-${st.name}`.replace(/[^\w.-]+/g, "-");
+    let bytes = 0;
+    for (const f of destFiles) {
+      try {
+        bytes += fs.statSync(f).size;
+      } catch {
+        /* 忽略 */
+      }
+    }
+    const skipNote = st.skipped ? ` · 跳过 ${st.skipped} 个不可读/环链接文件` : "";
+    const effIn = effectiveInputs(run.inputs);
+    const inputNote = effIn.length ? ` · 输入：${effIn.map((i) => `${i.key}=${inputTag(i)}`).join(" · ")}` : "";
+    assets.push({
+      id: idBase,
+      projectId: project.id,
+      stage: job.stage,
+      node: job.id,
+      nodeTitle: job.title,
+      name: st.name,
+      kind: kind === "table" ? "table" : kind,
+      version,
+      createdAt: new Date().toISOString(),
+      runId: run.runId,
+      path: path.relative(ROOT, finalDest),
+      files: destFiles.length,
+      bytes,
+      engine: q.engine,
+      sql: q.sql,
+      note: (st.isDir ? `目录资产 · ${destFiles.length} 个文件` : "") + skipNote + inputNote,
+    });
+    added += 1;
+  }
+
+  for (const spec of job.assets || []) {
+    assets.push({
+      id: `${project.id}-${job.stage}-${job.id}-v${version}-${spec.name}`.replace(/[^\w.-]+/g, "-"),
+      projectId: project.id,
+      stage: job.stage,
+      node: job.id,
+      nodeTitle: job.title,
+      name: spec.name,
+      kind: "table",
+      version,
+      createdAt: new Date().toISOString(),
+      runId: run.runId,
+      path: path.relative(ROOT, nodeRoot),
+      files: 0,
+      bytes: 0,
+      engine: "trino",
+      sql: spec.sql,
+      note: spec.note || "Trino 直查",
+    });
+    added += 1;
+  }
+
+  if (added) {
+    writeAssets(project.id, assets);
+    appendLog(live, `\n[web] 已入账 ${added} 项数据资产（v${version}）\n`);
+    // 版本保留：每个 node 只留最近 3 个版本目录
+    try {
+      const vers = fs
+        .readdirSync(nodeRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^v\d+$/.test(d.name))
+        .map((d) => d.name)
+        .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+      for (const oldV of vers.slice(0, Math.max(0, vers.length - 3))) {
+        fs.rmSync(path.join(nodeRoot, oldV), { recursive: true, force: true });
+      }
+    } catch {
+      /* 保留策略失败不影响主流程 */
+    }
+  }
+}
+
+// 历史遗留数据导入默认项目（只做一次）
+function backfillLegacy() {
+  const projectId = "default";
+  if (fs.existsSync(projectAssetsFile(projectId))) return;
+  const map = {
+    frames: ["collect", "collect.extract-frames", "视频抽帧"],
+    dataset: ["dataset", "dataset.build", "构建训练集"],
+    "prelabels.jsonl": ["clean", "clean.yolo", "YOLO 预标注"],
+    "monitor-report.json": ["loop", "loop.report", "回流监控报告"],
+    "monitor-history": ["loop", "loop.report", "回流监控报告"],
+    "inventory.json": ["collect", "collect.inventory", "数据源盘点"],
+    "demo.mp4": ["collect", "collect.synth-video", "合成测试视频"],
+    "corpus.jsonl": ["quality", "quality.inputs", "演示语料"],
+    "questions.jsonl": ["quality", "quality.inputs", "问题集"],
+  };
+  const assets = [];
+  const addFrom = (dir, source) => {
+    if (!fs.existsSync(dir)) return;
+    for (const name of fs.readdirSync(dir)) {
+      const spec = map[name];
+      if (!spec) continue;
+      const src = path.join(dir, name);
+      const [stage, node, nodeTitle] = spec;
+      const dest = path.join(projectAssetsRoot(projectId), stage, node, "v1", name);
+      try {
+        if (fs.statSync(src).isDirectory()) {
+          fs.cpSync(src, dest, { recursive: true });
+        } else {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.copyFileSync(src, dest);
+        }
+      } catch {
+        continue;
+      }
+      const files = scanFiles(dest);
+      if (!files.length) continue;
+      const kind = assetKind(files, name);
+      const q = assetSql(kind, dest, files);
+      let bytes = 0;
+      for (const f of files) {
+        try {
+          bytes += fs.statSync(f).size;
+        } catch {
+          /* 忽略 */
+        }
+      }
+      assets.push({
+        id: `${projectId}-${stage}-${node}-v1-${name}`.replace(/[^\w.-]+/g, "-"),
+        projectId,
+        stage,
+        node,
+        nodeTitle,
+        name,
+        kind,
+        version: 1,
+        createdAt: new Date().toISOString(),
+        runId: null,
+        path: path.relative(ROOT, dest),
+        files: files.length,
+        bytes,
+        engine: q.engine,
+        sql: q.sql,
+        note: `历史导入 · 来自 ${source}`,
+      });
+    }
+  };
+  addFrom(ARTIFACTS, "data/artifacts");
+  addFrom(INPUTS, "data/inputs");
+  if (assets.length) writeAssets(projectId, assets);
+}
+
+function projectSummary(p) {
+  const assets = readAssets(p.id);
+  const stages = new Set(assets.map((a) => a.stage));
+  const runs = state.runs.filter((r) => (r.projectId || "default") === p.id);
+  const versions = assets.length ? Math.max(...assets.map((a) => a.version || 0)) : 0;
+  return { ...p, assets: assets.length, stageCount: stages.size, versions, runs: runs.length };
+}
+
+function projectDetail(p) {
+  const assets = readAssets(p.id).slice();
+  assets.sort((a, b) => {
+    const sa = STAGE_ORDER.indexOf(a.stage);
+    const sb = STAGE_ORDER.indexOf(b.stage);
+    if (sa !== sb) return sa - sb;
+    if (a.node !== b.node) return a.node.localeCompare(b.node);
+    return (b.version || 0) - (a.version || 0);
+  });
+  const runs = state.runs
+    .filter((r) => (r.projectId || "default") === p.id)
+    .slice()
+    .reverse();
+  const stages = STAGE_ORDER.map((stage) => {
+    const stageJobs = JOB_LIST.filter((j) => j.stage === stage);
+    const stageAssets = assets.filter((a) => a.stage === stage);
+    const latest = stageAssets.length ? Math.max(...stageAssets.map((a) => a.version || 0)) : 0;
+    const last = runs.find((r) => r.stage === stage) || null;
+    return {
+      stage,
+      name: STAGE_NAMES[stage],
+      jobs: stageJobs.length,
+      nodes: new Set(stageAssets.map((a) => a.node)).size,
+      assets: stageAssets.length,
+      latestVersion: latest,
+      lastRun: last,
+      ok: stageAssets.length > 0 || (last && last.status === "success"),
+    };
+  });
+  return { project: p, stages, assets, runs: runs.slice(0, 30) };
+}
+
+function findAsset(assetId) {
+  for (const p of projectState.projects) {
+    const a = readAssets(p.id).find((x) => x.id === assetId);
+    if (a) return { asset: a, project: p };
+  }
+  return null;
+}
+
+function runDuckQuery(fileOrSql) {
+  return new Promise((resolve) => {
+    const args = [path.join(ROOT, "scripts", "db_query.py")];
+    if (fileOrSql.file) args.push("--file", fileOrSql.file, "--limit", String(fileOrSql.limit || 50));
+    else args.push("--sql", String(fileOrSql.sql || ""));
+    let out = "";
+    let err = "";
+    let child;
+    try {
+      child = spawn(VENV_PY, args, { timeout: 60000 });
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
+      return;
+    }
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("close", () => {
+      const line = out.trim().split("\n").pop() || "";
+      try {
+        resolve(JSON.parse(line));
+      } catch {
+        resolve({ ok: false, error: err || "查询脚本没有返回结果" });
+      }
+    });
+    child.on("error", (e) => resolve({ ok: false, error: e.message }));
+  });
+}
+
+function effectiveAssetQuery(asset) {
+  if (asset.engine === "trino" || asset.engine === "duckdb") return { engine: asset.engine, sql: asset.sql };
+  if (asset.kind === "images" || asset.kind === "dataset") {
+    let dirs = [];
+    try {
+      const abs = path.join(ROOT, asset.path);
+      dirs = [fs.statSync(abs).isDirectory() ? abs : path.dirname(abs), path.dirname(abs)];
+    } catch {
+      /* 忽略 */
+    }
+    for (const d of dirs) {
+      const mf = path.join(d, "manifest.parquet");
+      if (fs.existsSync(mf)) {
+        const q = String(mf).replace(/'/g, "''");
+        return { engine: "duckdb", sql: `SELECT * FROM read_parquet('${q}') LIMIT 100`, note: "自动定位 manifest.parquet：目录资产也能在线 SQL" };
+      }
+    }
+  }
+  return { engine: asset.engine || "none", sql: asset.sql || "" };
+}
+
+async function assetPreview(asset) {
+  const eq = effectiveAssetQuery(asset);
+  const base = { kind: asset.kind, engine: eq.engine, sql: eq.sql, path: asset.path, note: eq.note || asset.note || "" };
+  if (asset.kind === "table") {
+    try {
+      const r = await trinoStatement(asset.sql);
+      return { ok: true, ...base, columns: r.columns, rows: r.rows, elapsedMs: r.elapsedMs };
+    } catch (e) {
+      return { ok: false, ...base, error: e.message };
+    }
+  }
+  const abs = path.join(ROOT, asset.path);
+  if (!fs.existsSync(abs)) return { ok: false, ...base, error: "文件不存在（可能已被清理）" };
+  const files = scanFiles(abs);
+  const isDir = fs.statSync(abs).isDirectory();
+  const fileList = (limit) =>
+    files.slice(0, limit).map((f) => {
+      const rel = isDir ? path.relative(abs, f) : "";
+      return {
+        name: isDir ? rel : path.basename(f),
+        bytes: fs.statSync(f).size,
+        url: `/api/assets/${asset.id}/file${rel ? "?rel=" + encodeURIComponent(rel) : ""}`,
+      };
+    });
+
+  try {
+    if (asset.kind === "images") {
+      return { ok: true, ...base, files: fileList(60), total: files.length };
+    }
+    if (asset.kind === "video") {
+      return { ok: true, ...base, url: `/api/assets/${asset.id}/file`, size: fs.statSync(abs).size };
+    }
+    if (asset.kind === "text") {
+      const text = readHead(abs, 16000).toString("utf8");
+      return { ok: true, ...base, text };
+    }
+    if (asset.kind === "dataset") {
+      const pq = files.find((f) => f.endsWith(".parquet"));
+      const card = files.find((f) => /\.(md|txt)$/.test(f));
+      const duck = pq ? await runDuckQuery({ file: pq, limit: 50 }) : { ok: true, columns: [], rows: [] };
+      return {
+        ok: true,
+        ...base,
+        files: fileList(30),
+        card: card ? readHead(card, 4000).toString("utf8") : "",
+        columns: duck.columns || [],
+        rows: duck.rows || [],
+        error: duck.ok ? "" : duck.error,
+      };
+    }
+    if (["jsonl", "json", "csv", "parquet"].includes(asset.kind)) {
+      const target = isDir ? files.find((f) => /\.(parquet|jsonl|json|csv)$/i.test(f)) : abs;
+      if (!target) return { ok: true, ...base, files: fileList(40), error: "该目录内没有可预览的表格文件" };
+      const duck = await runDuckQuery({ file: target, limit: 50 });
+      return { ok: duck.ok, ...base, columns: duck.columns || [], rows: duck.rows || [], error: duck.error || "" };
+    }
+    return { ok: true, ...base, files: fileList(40) };
+  } catch (e) {
+    return { ok: false, ...base, error: e.message };
+  }
+}
+
+// ── 运行中的作业与日志环形缓冲 ─────────────────────────────────────
+const liveRuns = new Map(); // runId -> {child, buffers, subs, fileStream, status, exitCode}
+
+function makeRun(job, projectId, artifactsDir, inputsDir, params, inputs) {
+  const runId = crypto.randomUUID().slice(0, 8) + "-" + Date.now().toString(36);
+  const run = {
+    runId,
+    jobId: job.id,
+    jobTitle: job.title,
+    stage: job.stage,
+    projectId,
+    artifactsDir,
+    inputsDir,
+    params: params || {},
+    inputs: inputs || [],
+    status: "running",
+    startedAt: new Date().toISOString(),
+    endedAt: null,
+    exitCode: null,
+    logFile: path.join(RUNS_DIR, `${runId}.log`),
+  };
+  state.runs.push(run);
+  saveState();
+  return run;
+}
+
+// ── 运行结论（确定性事实层 + 可选 LLM 解读）────────────────────────
+function conclusionFileOf(runId) {
+  return path.join(CONCLUSION_DIR, `${runId}.json`);
+}
+
+function storeConclusion(run, conclusion) {
+  try {
+    fs.mkdirSync(CONCLUSION_DIR, { recursive: true });
+    fs.writeFileSync(conclusionFileOf(run.runId), JSON.stringify(conclusion, null, 1));
+  } catch (e) {
+    console.error(`[conclusions] 写入失败：${e.message}`);
+  }
+}
+
+function loadStoredConclusion(runId) {
+  try {
+    return JSON.parse(fs.readFileSync(conclusionFileOf(runId), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function conclusionBrief(run) {
+  const c = run && run.conclusion;
+  if (!c) return null;
+  return {
+    verdict: c.verdict,
+    headline: c.headline,
+    generatedAt: c.generatedAt,
+    llm: c.llm ? { status: c.llm.status, engine: c.llm.engine || "" } : { status: "pending" },
+  };
+}
+
+async function buildAndStoreConclusion(run) {
+  const job = JOB_MAP.get(run.jobId);
+  const conclusion = CONCLUSIONS.buildConclusion(run, job);
+  run.conclusion = conclusion;
+  storeConclusion(run, conclusion);
+  saveState();
+  if (conclusion.verdict !== "insufficient" && LLM.isConfigured()) {
+    // LLM 解读异步补齐；失败只降级，不影响事实结论
+    LLM.generateNarration(conclusion)
+      .then((res) => {
+        conclusion.llm = res;
+        run.conclusion = conclusion;
+        storeConclusion(run, conclusion);
+        saveState();
+      })
+      .catch((e) => {
+        conclusion.llm = { status: "failed", reason: e.message };
+        storeConclusion(run, conclusion);
+      });
+  } else {
+    conclusion.llm = { status: "disabled", reason: "未配置 LLM（DEEPSEEK_API_KEY）" };
+    storeConclusion(run, conclusion);
+  }
+  return conclusion;
+}
+
+function ensureConclusion(run, opts = {}) {
+  const allowLlm = opts.llm !== false;
+  if (run.conclusion) return run.conclusion;
+  const stored = loadStoredConclusion(run.runId);
+  if (stored) {
+    run.conclusion = stored;
+    if (allowLlm && !stored.llm && stored.verdict !== "insufficient" && LLM.isConfigured()) {
+      LLM.generateNarration(stored)
+        .then((res) => {
+          stored.llm = res;
+          storeConclusion(run, stored);
+          saveState();
+        })
+        .catch((e) => {
+          stored.llm = { status: "failed", reason: e.message };
+          storeConclusion(run, stored);
+        });
+    }
+    return stored;
+  }
+  const job = JOB_MAP.get(run.jobId);
+  const c = CONCLUSIONS.buildConclusion(run, job);
+  run.conclusion = c;
+  storeConclusion(run, c);
+  if (allowLlm && c.verdict !== "insufficient" && LLM.isConfigured()) {
+    LLM.generateNarration(c)
+      .then((res) => {
+        c.llm = res;
+        storeConclusion(run, c);
+        saveState();
+      })
+      .catch((e) => {
+        c.llm = { status: "failed", reason: e.message };
+        storeConclusion(run, c);
+      });
+  } else {
+    c.llm = { status: "disabled", reason: "未配置 LLM（DEEPSEEK_API_KEY）" };
+  }
+  return c;
+}
+
+const REPORT_CSS = `
+:root{--paper:#f3ede0;--surface:#fbf7ee;--ink:#221b12;--ink-soft:#3a2f22;--muted:#6d5f4d;--line:#d8cfbc;--line-strong:#bfb29a;--signal:#b23a1c;--ok:#2e6b43;--warn:#8a5b00;--err:#a92a1c;--chart-1:#4a6b8a;--chart-2:#8a6a3b;--chart-3:#5c7a52;--chart-4:#8f4f3e;--chart-5:#6b5b8a;--font-sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;--font-mono:"SF Mono","JetBrains Mono","Source Code Pro",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.8 var(--font-sans)}
+.wrap{max-width:860px;margin:0 auto;padding:40px 24px 64px}
+.kicker{font:12px/1.4 var(--font-mono);letter-spacing:.04em;color:var(--muted);text-transform:uppercase}
+h1{font-size:28px;line-height:1.3;margin:8px 0 4px}
+h2{font-size:20px;margin:36px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+h3{font-size:15px;margin:22px 0 8px}
+.meta{display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0 0;color:var(--muted);font-size:13px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border:1px solid var(--line);border-radius:4px;font-size:13px;background:var(--surface)}
+.badge.pass{border-color:var(--ok);color:var(--ok)}
+.badge.warn{border-color:var(--warn);color:var(--warn)}
+.badge.fail{border-color:var(--err);color:var(--err)}
+.badge.insufficient{border-color:var(--muted);color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:18px 0 0}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:10px 12px}
+.kpi .v{font:600 20px/1.2 var(--font-mono);font-variant-numeric:tabular-nums}
+.kpi .l{font-size:12px;color:var(--muted);margin-top:2px}
+.chart{margin:14px 0;background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:10px 12px}
+.interpret{background:var(--surface);border-left:3px solid var(--signal);padding:12px 16px;margin:16px 0;white-space:pre-wrap}
+.caveats,.actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;padding:0;list-style:none}
+.caveats li{border:1px dashed var(--line-strong);border-radius:4px;padding:4px 10px;font-size:13px;color:var(--ink-soft)}
+.actions a{display:inline-block;border:1px solid var(--line-strong);border-radius:4px;padding:4px 10px;font-size:13px;color:var(--ink);text-decoration:none;background:var(--surface)}
+.evidence{font:12px/1.7 var(--font-mono);color:var(--muted);word-break:break-all}
+.ai{background:repeating-linear-gradient(0deg,#f6f0e3,#f6f0e3 1px,#fbf7ee 1px,#fbf7ee 15px);border:1px dashed var(--line-strong);border-radius:4px;padding:12px 16px;margin:12px 0}
+.ai .tag{font:11px/1 var(--font-mono);color:var(--warn);text-transform:uppercase;letter-spacing:.06em}
+.en{color:var(--ink-soft);font-size:14px;border-top:1px solid var(--line);padding-top:14px;margin-top:18px}
+hr{border:none;border-top:1px solid var(--line);margin:30px 0}
+footer{margin-top:40px;color:var(--muted);font-size:12px}
+`;
+
+function renderChartBlock(spec, conclusion) {
+  const svg = CHARTS.renderSVG(spec, "zh");
+  return `<figure class="chart">${svg}</figure>`;
+}
+
+function renderConclusionHtml(run, conclusion) {
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const verdictText = { pass: "通过 PASS", warn: "关注 WARN", fail: "未通过 FAIL", insufficient: "数据不足 INSUFFICIENT" }[conclusion.verdict] || conclusion.verdict;
+  const inputs = effectiveInputs(conclusion.inputs).map((i) => `${esc(i.key)}=${esc(inputTag(i))}`).join(" · ");
+  const fmtT = (t) => (t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "—");
+  const kpis = (conclusion.metrics || []).map((m) => `<div class="kpi"><div class="v">${esc(m.display != null ? m.display : m.value)}</div><div class="l">${esc(m.label && (m.label.zh || m.label))}</div></div>`).join("");
+  const charts = (conclusion.charts || []).map((c) => renderChartBlock(c, conclusion)).join("");
+  const caveats = (conclusion.caveats || []).map((c) => `<li>${esc(c.zh)}</li>`).join("");
+  const actions = (conclusion.nextActions || []).map((a) => `<a href="http://127.0.0.1:8400/#/run/${esc(conclusion.runId)}">${esc(a.label && (a.label.zh || a.label))}</a>`).join("");
+  const llm = conclusion.llm || { status: "disabled" };
+  const aiBlock = llm.status === "ready" && llm.narration
+    ? `<div class="ai"><div class="tag">AI 解读 · DeepSeek · ${esc(llm.narration ? "" : "")}仅供参考</div><p>${esc(llm.narration.zh.interpretation)}</p><p class="en">${esc(llm.narration.en.interpretation)}</p></div>`
+    : `<div class="ai"><div class="tag">AI 解读</div><p>${esc(llm.reason || "未生成 AI 解读（LLM 未配置或生成失败），以上为确定性事实结论。")}</p></div>`;
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(conclusion.jobTitle)} · 运行结论 · ${esc(conclusion.runId)}</title>
+<style>${REPORT_CSS}</style></head>
+<body><div class="wrap">
+  <div class="kicker">self-data-close · 运行结论报告 · ${esc(conclusion.runId)}</div>
+  <h1>${esc(conclusion.jobTitle)}</h1>
+  <div class="meta">
+    <span class="badge ${esc(conclusion.verdict)}">${esc(verdictText)}</span>
+    <span>${esc(conclusion.stageTitle || conclusion.stage)}</span>
+    <span>运行于 ${esc(fmtT(conclusion.startedAt))}</span>
+    <span>结论生成于 ${esc(fmtT(conclusion.generatedAt))}</span>
+    ${inputs ? `<span>输入：${inputs}</span>` : ""}
+  </div>
+  ${conclusion.gate ? `<p class="en" style="border:none;margin:6px 0 0;padding:0">判定规则：${esc(conclusion.gate.zh || "")}</p>` : ""}
+  <div style="display:none">
+  </div>
+  <h2>结论 / Conclusion</h2>
+  <p style="font-size:18px;line-height:1.6;margin:8px 0 4px">${esc(conclusion.headline && conclusion.headline.zh)}</p>
+  <p class="en">${esc(conclusion.headline && conclusion.headline.en)}</p>
+  ${kpis ? `<div class="kpis">${kpis}</div>` : ""}
+  ${charts}
+  <h2>数据解读</h2>
+  <div class="interpret">${esc(conclusion.interpretation && conclusion.interpretation.zh)}</div>
+  <div class="interpret" style="border-left-color:var(--line-strong)">${esc(conclusion.interpretation && conclusion.interpretation.en)}</div>
+  ${aiBlock}
+  ${caveats ? `<h3>边界与注意事项</h3><ul class="caveats">${caveats}</ul>` : ""}
+  ${actions ? `<h3>下一步</h3><div class="actions">${actions}</div>` : ""}
+  <h2>证据</h2>
+  <div class="evidence">
+    runId: ${esc(conclusion.runId)}<br>
+    ${effectiveInputs(conclusion.inputs).map((i) => esc(i.key) + "=" + esc(inputTag(i)) + "（" + esc(i.path || "") + "）").join("<br>")}
+    ${conclusion.resolvedCmd ? "<br>命令：" + esc(conclusion.resolvedCmd) : ""}
+  </div>
+  <footer>由 self-data-close 自动生成 · 事实结论来自产物文件，可复现；AI 解读仅供参考。</footer>
+</div></body></html>`;
+}
+
+function startJob(job, extraEnv, params, inputs) {
+  const project = getProject((extraEnv && extraEnv.projectId) || "default") || getProject("default");
+  const run = makeRun(job, project.id, projectArtifacts(project.id), projectInputs(project.id), params, inputs);
+  fs.mkdirSync(run.artifactsDir, { recursive: true });
+  fs.mkdirSync(run.inputsDir, { recursive: true });
+  const cwd = job.cwd === "dataclose" ? WORK : ROOT;
+  const cmd = expandCmd(job.cmd, { artifacts: run.artifactsDir, inputs: run.inputsDir });
+  const script = `source "${path.join(WORK, "env.sh")}" >/dev/null 2>&1 || true; cd "${cwd}"; ${cmd}`;
+
+  const logStream = fs.createWriteStream(run.logFile, { flags: "a" });
+  const live = {
+    run,
+    logStream,
+    chunks: [],
+    total: 0,
+    dropped: 0,
+    subs: new Set(),
+    killTimer: null,
+  };
+
+  const env = {
+    ...process.env,
+    ...(job.env || {}),
+    ...(extraEnv || {}),
+    PYTHONUNBUFFERED: "1",
+    PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`,
+    DATACLOSE_DIR: WORK,
+  };
+
+  let child;
+  try {
+    child = spawn("bash", ["-c", script], {
+      cwd,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (e) {
+    finishRun(live, "error", -1, `spawn 失败：${e.message}`);
+    return run;
+  }
+
+  live.child = child;
+  const KEEP = 400 * 1024;
+
+  const onData = (buf) => {
+    const text = buf.toString("utf8");
+    live.total += text.length;
+    live.chunks.push({ start: live.total - text.length, text });
+    while (live.chunks.length > 0 && live.total - live.chunks[0].start > KEEP) {
+      live.dropped = live.chunks[0].start + live.chunks[0].text.length;
+      live.chunks.shift();
+    }
+    logStream.write(text);
+    for (const sub of live.subs) {
+      try {
+        sub(text);
+      } catch {
+        /* 订阅者断开 */
+      }
+    }
+  };
+  child.stdout.on("data", onData);
+  child.stderr.on("data", onData);
+
+  const timeoutMs = (job.timeout || 1800) * 1000;
+  live.killTimer = setTimeout(() => {
+    appendLog(live, `\n[web] 超过 ${job.timeout}s 时限，发送停止信号（8 秒后强制结束）\n`);
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      /* 已退出 */
+    }
+    live.killTimer2 = setTimeout(() => {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* 已退出 */
+      }
+    }, 8000);
+  }, timeoutMs);
+
+  child.on("close", (code, signal) => {
+    clearTimeout(live.killTimer);
+    if (live.killTimer2) clearTimeout(live.killTimer2);
+    const status = code === 0 ? "success" : "error";
+    finishRun(live, status, code, signal ? `signal ${signal}` : "").catch((e) =>
+      appendLog(live, `\n[web] 收尾失败：${e.message}\n`)
+    );
+  });
+  child.on("error", (e) => {
+    clearTimeout(live.killTimer);
+    if (live.killTimer2) clearTimeout(live.killTimer2);
+    finishRun(live, "error", -1, e.message).catch((err) =>
+      appendLog(live, `\n[web] 收尾失败：${err.message}\n`)
+    );
+  });
+
+  liveRuns.set(run.runId, live);
+  const resolvedCmd = expandShellVars(cmd, env);
+  run.resolvedCmd = resolvedCmd; // 证据：实际生效的命令（参数与输入已代入）
+  saveState();
+  const paramLine = Object.keys(params || {}).length
+    ? `[web] 参数：${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(" · ")}\n`
+    : "";
+  const inputLine = (inputs || []).length
+    ? `[web] 输入：${inputs
+        .map((i) => `${i.key}=${inputTag(i)}`)
+        .join(" · ")}\n`
+    : "";
+  appendLog(live, `[web] ${job.title}（${job.id}）启动于 ${cwd}\n${paramLine}${inputLine}[web] 命令：${resolvedCmd}\n\n`);
+  return run;
+}
+
+function appendLog(live, text) {
+  live.total += text.length;
+  live.chunks.push({ start: live.total - text.length, text });
+  live.logStream.write(text);
+  for (const sub of live.subs) {
+    try {
+      sub(text);
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+async function finishRun(live, status, code, note) {
+  if (live.finished) return;
+  live.finished = true;
+  const tail = note ? `\n[web] ${note}\n` : "";
+  appendLog(live, `${tail}[web] 退出码 ${code} · 状态 ${status === "success" ? "成功" : "失败"} · 结束于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}\n`);
+  live.run.status = status === "success" ? "success" : "error";
+  live.run.exitCode = code;
+  live.run.endedAt = new Date().toISOString();
+  if (live.run.status === "success" && live.run.projectId) {
+    try {
+      await snapshotAssets(live, live.run, JOB_MAP.get(live.run.jobId));
+    } catch (e) {
+      appendLog(live, `\n[web] 数据入账失败：${e.message}\n`);
+    }
+  }
+  try {
+    await buildAndStoreConclusion(live.run);
+  } catch (e) {
+    appendLog(live, `\n[web] 结论生成失败：${e.message}\n`);
+  }
+  saveState();
+  for (const sub of live.subs) {
+    try {
+      sub(null, { end: true, status: live.run.status });
+    } catch {
+      /* 忽略 */
+    }
+  }
+  live.subs.clear();
+  live.logStream.end();
+  setTimeout(() => liveRuns.delete(live.run.runId), 1000);
+}
+
+// ── DolphinScheduler 会话与代理 ──────────────────────────────────────
+let dsSession = { cookie: null, loggedAt: 0 };
+
+async function dsLogin() {
+  const body = new URLSearchParams({ userName: DS_USER, userPassword: DS_PASS }).toString();
+  const resp = await fetch(DS_API + "/dolphinscheduler/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body,
+    signal: AbortSignal.timeout(8000),
+  });
+  const text = await resp.text();
+  let sid = null;
+  try {
+    const data = JSON.parse(text);
+    sid = data && data.data && data.data.sessionId;
+  } catch {
+    /* 解析失败走 cookie */
+  }
+  if (!sid) {
+    const setCookie = resp.headers.get("set-cookie") || "";
+    const m = setCookie.match(/sessionId=([^;]+)/);
+    if (m) sid = m[1];
+  }
+  if (!sid) throw new Error("DolphinScheduler 登录失败，未取得会话");
+  dsSession = { cookie: `sessionId=${sid}`, loggedAt: Date.now() };
+  return dsSession;
+}
+
+function looksUnauthorized(status, body) {
+  if (status === 401) return true;
+  if (typeof body === "string" && /"code":\s*1004[34]/.test(body)) return true;
+  return false;
+}
+
+async function dsFetch(pathname, opts = {}) {
+  if (!dsSession.cookie) await dsLogin();
+  const doFetch = () =>
+    fetch(DS_API + "/dolphinscheduler" + pathname, {
+      method: opts.method || "GET",
+      headers: Object.assign({ Accept: "application/json", Cookie: dsSession.cookie }, opts.headers || {}),
+      body: opts.body,
+      signal: AbortSignal.timeout(opts.timeout || 15000),
+      redirect: "manual",
+    });
+  let resp = await doFetch();
+  let text = await resp.text();
+  if (looksUnauthorized(resp.status, text)) {
+    await dsLogin();
+    resp = await doFetch();
+    text = await resp.text();
+  }
+  return { resp, text };
+}
+
+async function dsProxy(req, res, subpath) {
+  const url = new URL(req.url, "http://localhost");
+  const qs = url.search || "";
+  const target = "/" + subpath + qs;
+  try {
+    let body;
+    if (["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) body = await readBody(req);
+    const headers = {};
+    if (req.headers["content-type"]) headers["Content-Type"] = req.headers["content-type"];
+    const { resp, text } = await dsFetch(target, { method: req.method, body, headers });
+    const buf = Buffer.from(text);
+    res.writeHead(resp.status, {
+      "Content-Type": resp.headers.get("content-type") || "application/json; charset=utf-8",
+      "Content-Length": buf.length,
+      "Cache-Control": "no-store",
+    });
+    res.end(buf);
+  } catch (e) {
+    sendError(res, 502, `DolphinScheduler 请求失败：${e.message}`);
+  }
+}
+
+// ── 探针 ────────────────────────────────────────────────────────────
+async function probeFetch(url, ms = 3000) {
+  const t0 = Date.now();
+  const resp = await fetch(url, { signal: AbortSignal.timeout(ms), redirect: "follow" });
+  return { status: resp.status, ms: Date.now() - t0 };
+}
+
+async function collectHealth() {
+  const services = [];
+  const add = async (id, name, fn) => {
+    try {
+      const r = await fn();
+      services.push({ id, name, ok: r.ok, ms: r.ms, note: r.note || "" });
+    } catch (e) {
+      services.push({ id, name, ok: false, ms: null, note: e.message.includes("timed out") ? "超时" : "未启动或不可达" });
+    }
+  };
+
+  await Promise.all([
+    add("ds-api", "调度 API", async () => {
+      const { resp, text } = await dsFetch("/projects?pageSize=1&pageNo=1", { timeout: 5000 });
+      let ok = resp.status === 200;
+      try {
+        ok = ok && JSON.parse(text).code === 0;
+      } catch {
+        ok = false;
+      }
+      return { ok, ms: null };
+    }),
+    add("ds-ui", "调度控制台", async () => {
+      const r = await probeFetch(DS_UI);
+      return { ok: r.status < 500, ms: r.ms };
+    }),
+    add("minio", "MinIO 对象存储", async () => {
+      const r = await probeFetch("http://127.0.0.1:9001/");
+      return { ok: r.status < 500, ms: r.ms };
+    }),
+    add("iceberg-rest", "Iceberg REST", async () => {
+      const r = await probeFetch("http://127.0.0.1:8181/v1/config");
+      return { ok: r.status < 500, ms: r.ms };
+    }),
+    add("spark", "Spark UI", async () => {
+      const r = await probeFetch("http://127.0.0.1:8080/");
+      return { ok: r.status < 500, ms: r.ms };
+    }),
+    add("jupyter", "Jupyter", async () => {
+      const r = await probeFetch(JUPYTER_URL + "/lab");
+      return { ok: r.status < 500, ms: r.ms };
+    }),
+    add("trino", "Trino SQL", async () => {
+      const r = await probeFetch(TRINO_URL + "/v1/status");
+      return { ok: r.status < 500, ms: r.ms };
+    }),
+  ]);
+
+  services.sort((a, b) => a.id.localeCompare(b.id));
+  const up = services.filter((s) => s.ok).length;
+  return {
+    checkedAt: new Date().toISOString(),
+    services,
+    summary: { up, total: services.length },
+  };
+}
+
+let healthCache = { at: 0, value: null };
+async function health(force) {
+  if (!force && healthCache.value && Date.now() - healthCache.at < 8000) return healthCache.value;
+  const value = await collectHealth();
+  healthCache = { at: Date.now(), value };
+  return value;
+}
+
+// ── 数据盘点 ────────────────────────────────────────────────────────
+function walkFiles(root, filter) {
+  let files = 0;
+  let bytes = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) stack.push(p);
+      else if (e.isFile()) {
+        if (!filter || filter(p)) {
+          files += 1;
+          try {
+            bytes += fs.statSync(p).size;
+          } catch {
+            /* 忽略 */
+          }
+        }
+      }
+    }
+  }
+  return { files, bytes };
+}
+
+function sizeOf(p) {
+  try {
+    const st = fs.statSync(p);
+    return st.isDirectory() ? walkFiles(p) : { files: 1, bytes: st.size };
+  } catch {
+    return { files: 0, bytes: 0 };
+  }
+}
+
+let invCache = { at: 0, value: null };
+function inventory() {
+  if (invCache.value && Date.now() - invCache.at < 20000) return invCache.value;
+  const dsRoot = path.join(WORK, "datasets", "data");
+  const datasets = [];
+  const cameras = {};
+  try {
+    for (const name of fs.readdirSync(dsRoot).sort()) {
+      const p = path.join(dsRoot, name);
+      if (!fs.statSync(p).isDirectory()) continue;
+      const isCam = name.toLowerCase().startsWith("cam_");
+      const s = walkFiles(p, isCam ? (f) => /\.(jpe?g|png)$/i.test(f) : undefined);
+      datasets.push({ name, files: s.files, bytes: s.bytes });
+      if (isCam) cameras[name] = s.files;
+    }
+  } catch {
+    /* 数据集目录不存在 */
+  }
+  const label2 = path.join(dsRoot, "training", "label_2");
+  const labelCount = (() => {
+    try {
+      return fs.readdirSync(label2).filter((f) => f.endsWith(".txt")).length;
+    } catch {
+      return 0;
+    }
+  })();
+  const nuscJson = (() => {
+    try {
+      return walkFiles(path.join(dsRoot, "v1.0-mini"), (f) => f.endsWith(".json")).files;
+    } catch {
+      return 0;
+    }
+  })();
+
+  const artifacts = [];
+  try {
+    for (const name of fs.readdirSync(ARTIFACTS).sort()) {
+      const p = path.join(ARTIFACTS, name);
+      const s = sizeOf(p);
+      artifacts.push({ name, files: s.files, bytes: s.bytes, mtime: fs.statSync(p).mtime.toISOString() });
+    }
+  } catch {
+    /* 无产物 */
+  }
+  const inputs = [];
+  try {
+    for (const name of fs.readdirSync(INPUTS).sort()) {
+      const p = path.join(INPUTS, name);
+      const s = sizeOf(p);
+      inputs.push({ name, files: s.files, bytes: s.bytes });
+    }
+  } catch {
+    /* 无输入 */
+  }
+
+  const value = {
+    datasets,
+    cameras,
+    labelCount,
+    nuscJson,
+    artifacts,
+    inputs,
+    datasetDirExists: fs.existsSync(path.join(dataclose(), "datasets", "data")),
+  };
+  invCache = { at: Date.now(), value };
+  return value;
+}
+
+function dataclose() {
+  return WORK;
+}
+
+// ── 湖仓服务入口、元数据与 SQL 查询 ────────────────────────────────
+const SERVICE_CATALOG = [
+  {
+    id: "minio",
+    probe: "minio",
+    name: "MinIO 对象存储",
+    role: "管理",
+    desc: "桶与对象的存储层，S3 兼容。Spark 写入、Trino 读取的 warehouse 桶都在这里，也能直接上传下载原始数据。",
+    entries: [
+      { kind: "open", label: "打开管理台", href: "http://localhost:9001" },
+      { kind: "open", label: "S3 端点", href: "http://localhost:9000" },
+    ],
+    note: "账号 admin / password，控制台 9001，S3 接口 9000",
+  },
+  {
+    id: "iceberg-rest",
+    probe: "iceberg-rest",
+    name: "Iceberg REST 目录",
+    role: "元数据",
+    desc: "表目录服务：命名空间、表、快照与版本都通过 REST 接口管理，Spark 与 Trino 共用同一份元数据。",
+    entries: [
+      { kind: "action", action: "explore", label: "浏览命名空间" },
+      { kind: "open", label: "REST 配置", href: "http://localhost:8181/v1/config" },
+    ],
+    note: "端口 8181；本页「元数据浏览」直接读它",
+  },
+  {
+    id: "spark",
+    probe: "spark",
+    name: "Spark 计算",
+    role: "计算",
+    desc: "批处理与交互开发：Spark UI 看 Jobs/Stages/Executors，Jupyter 里用 PySpark 读写 Iceberg 表，Thrift 服务给 SQL 客户端。",
+    entries: [
+      { kind: "open", label: "Spark UI", href: "http://localhost:8080" },
+      { kind: "open", label: "打开 Jupyter", href: "http://localhost:8890/lab" },
+    ],
+    note: "Spark UI 8080 · Jupyter 8890（已免登录）· Thrift 10000（beeline -u jdbc:hive2://localhost:10000）",
+  },
+  {
+    id: "trino",
+    probe: "trino",
+    name: "Trino SQL 查询",
+    role: "查询",
+    desc: "联邦查询引擎，通过 Iceberg REST 目录查表。控制台内置 SQL 工作台，跑完就能看结果与耗时。",
+    entries: [
+      { kind: "action", action: "workbench", label: "SQL 工作台" },
+      { kind: "open", label: "Trino UI", href: "http://localhost:8090/ui/" },
+    ],
+    note: "端口 8090；工作台在下方，直接写 SQL",
+  },
+];
+
+function servicesWithStatus() {
+  const byId = new Map(((healthCache.value && healthCache.value.services) || []).map((x) => [x.id, x]));
+  return SERVICE_CATALOG.map((s) => {
+    const p = byId.get(s.probe);
+    return { ...s, status: p ? (p.ok ? "up" : "down") : "unknown", ms: p ? p.ms : null };
+  });
+}
+
+async function icebergGet(pathname) {
+  const resp = await fetch(REST_URL + pathname, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(8000),
+  });
+  const text = await resp.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* 非 JSON */
+  }
+  if (!resp.ok) {
+    const msg = (data && ((data.error && data.error.message) || data.message)) || `Iceberg REST ${resp.status}`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+async function trinoStatement(sql) {
+  const user = "admin";
+  const t0 = Date.now();
+  const first = await fetch(TRINO_URL + "/v1/statement", {
+    method: "POST",
+    headers: { "X-Trino-User": user, "X-Trino-Source": "self-data-close", "Content-Type": "text/plain" },
+    body: sql,
+    signal: AbortSignal.timeout(60000),
+  });
+  const firstText = await first.text();
+  let data = JSON.parse(firstText);
+  if (!first.ok) throw new Error((data.error && data.error.message) || data.message || `Trino ${first.status}`);
+  let columns = [];
+  const rows = [];
+  if (data.columns) columns = data.columns;
+  if (data.data) for (const r of data.data) rows.push(r);
+  if (data.error) throw new Error(data.error.message);
+  let guard = 0;
+  const ROW_CAP = 10000;
+  while (data.nextUri && guard++ < 120 && rows.length < ROW_CAP) {
+    const resp = await fetch(data.nextUri, {
+      headers: { "X-Trino-User": user },
+      signal: AbortSignal.timeout(60000),
+    });
+    const text = await resp.text();
+    data = JSON.parse(text);
+    if (data.columns && !columns.length) columns = data.columns;
+    if (data.data) for (const r of data.data) rows.push(r);
+    if (data.error) throw new Error(data.error.message);
+  }
+  return { columns, rows: rows.slice(0, ROW_CAP), elapsedMs: Date.now() - t0, truncated: rows.length >= ROW_CAP };
+}
+
+// ── 路由 ────────────────────────────────────────────────────────────
+const WEB = path.join(ROOT, "web");
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".jsonl": "application/x-ndjson; charset=utf-8",
+  ".parquet": "application/octet-stream",
+  ".mp4": "video/mp4",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+};
+
+function resolveInside(rootDir, rel) {
+  // 路径段判定（path.relative）而非字符串前缀；realpath 跟随符号链接，防止出界
+  const root = fs.realpathSync(rootDir);
+  const candidate = path.resolve(root, String(rel || "").replace(/^[/\\]+/, ""));
+  let abs;
+  try {
+    abs = fs.realpathSync(candidate);
+  } catch {
+    abs = candidate; // 不存在时保留原路径，交给后面 404
+  }
+  const relToRoot = path.relative(root, abs);
+  if (relToRoot.startsWith("..") || path.isAbsolute(relToRoot)) return null;
+  return abs;
+}
+
+function serveAssetFile(req, res, asset, relParam) {
+  let abs;
+  try {
+    abs = resolveInside(path.join(ROOT, asset.path), relParam);
+  } catch {
+    return sendError(res, 403, "路径越界");
+  }
+  if (!abs) return sendError(res, 403, "路径越界");
+  fs.stat(abs, (err, st) => {
+    if (err || !st.isFile()) return sendError(res, 404, "文件不存在");
+    const type = TYPES[path.extname(abs).toLowerCase()] || "application/octet-stream";
+    const sendRange = (range) => {
+      let start = 0;
+      let end = st.size - 1;
+      let m = null;
+      if (range) {
+        m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+        if (m) {
+          if (m[1] === "" && m[2]) {
+            start = Math.max(0, st.size - Number(m[2]));
+            end = st.size - 1;
+          } else {
+            start = Number(m[1] || 0);
+            end = m[2] ? Number(m[2]) : st.size - 1;
+          }
+        }
+      }
+      const isPartial = Boolean(m);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) {
+        start = 0;
+        end = st.size - 1;
+      }
+      end = Math.min(end, st.size - 1);
+      if (isPartial && (start >= st.size || start > end)) {
+        res.writeHead(416, { "Content-Range": `bytes */${st.size}`, "Accept-Ranges": "bytes" });
+        return res.end();
+      }
+      const headers = {
+        "Content-Type": type,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "Content-Length": end - start + 1,
+      };
+      if (isPartial) headers["Content-Range"] = `bytes ${start}-${end}/${st.size}`;
+      res.writeHead(isPartial ? 206 : 200, headers);
+      const rs = fs.createReadStream(abs, { start, end });
+      rs.on("error", () => {
+        try {
+          res.destroy();
+        } catch {
+          /* 忽略 */
+        }
+      });
+      rs.pipe(res);
+    };
+    try {
+      sendRange(req.headers.range);
+    } catch (e) {
+      if (!res.headersSent) sendError(res, 500, e.message);
+      else res.destroy();
+    }
+  });
+}
+
+// ── 作业代码目录（卡片背后的可查看/可编辑代码）─────────────────────
+const CODE_BACKUP = path.join(DATA, "code-backups");
+const CODE_EXT = /\.(py|sh|ya?ml|sql|md|txt|json|toml|cfg|conf|gradle|java|scala|js|css|html)$/i;
+// 第一档（业务算法代码，可在线编辑）与第二档（胶水代码，只读）
+const T1_JOBS = new Set([
+  "data.fineweb", "collect.extract-frames", "collect.normalize", "collect.pointcloud",
+  "quality.phash", "quality.nuscenes-phash", "quality.minhash", "quality.semantic",
+  "spark.binary", "spark.minhash", "clean.yolo", "clean.yolo-smoke",
+  "dataset.build", "dataset.coco", "dataset.sampling", "dataset.hfpack", "spark.tokenize",
+  "train.yolo-ft", "train.eval-qwen", "train.eval-dry",
+  "eval.coco-map", "eval.metrics", "eval.compare", "eval.contamination", "eval.regression",
+  "sim.drive", "sim.arm", "sim.bc_arm", "stream.spark", "stream.flink",
+  "quality.dbt",
+]);
+const T2_JOBS = new Set([
+  "clean.kappa", "dataset.inspect", "clean.cvat", "eval.harness",
+  "sim.check", "loop.report", "stream.produce", "stream.consume",
+]);
+const EXTRA_CODE = [
+  { path: "dbt/models/sources.yml", label: "dbt 数据质量断言", lang: "yaml", jobs: ["quality.dbt"] },
+  { path: "streaming/docker-compose.yml", label: "Kafka 流式栈编排", lang: "yaml", jobs: ["stream.up", "stream.down"] },
+  { path: "streaming/flink/docker-compose.yml", label: "Flink 集群编排", lang: "yaml", jobs: ["stream.flink"] },
+  { path: "streaming/flink/jobs/jobs.sql", label: "Flink SQL 作业程序", lang: "sql", jobs: ["stream.flink"] },
+];
+
+function codeAbs(rel) {
+  const base = rel.startsWith("projects/") ? WORK : ROOT;
+  return path.resolve(base, rel);
+}
+function codeHash(rel) {
+  return crypto.createHash("sha1").update(rel).digest("hex").slice(0, 8);
+}
+function backupNameOf(rel) {
+  return `${new Date().toISOString().replace(/[:.]/g, "-")}-${codeHash(rel)}-${path.basename(rel)}`;
+}
+function listBackups(rel) {
+  if (!fs.existsSync(CODE_BACKUP)) return [];
+  const suffix = `-${codeHash(rel)}-${path.basename(rel)}`;
+  return fs
+    .readdirSync(CODE_BACKUP)
+    .filter((f) => f.endsWith(suffix))
+    .sort()
+    .reverse();
+}
+
+function codeLang(rel) {
+  const ext = path.extname(rel).toLowerCase();
+  return (
+    { ".py": "python", ".sh": "shell", ".yml": "yaml", ".yaml": "yaml", ".sql": "sql",
+      ".md": "markdown", ".json": "json", ".js": "javascript", ".java": "java",
+      ".scala": "scala", ".gradle": "gradle", ".toml": "toml", ".css": "css", ".html": "html" }[ext] || "text"
+  );
+}
+function codeEditable(rel, jobIds) {
+  if (rel.startsWith("projects/")) return false;           // 教学脚本只读
+  if (!/^(scripts|dbt|streaming)\//.test(rel)) return false; // 只开放这三类目录
+  if (!CODE_EXT.test(rel)) return false;                    // 仅文本类文件
+  if (/docker-compose/i.test(path.basename(rel))) return false; // 编排文件只读
+  if (rel === "server.js" || rel === "jobs.js") return false;
+  return jobIds.some((id) => T1_JOBS.has(id));
+}
+const codeMetaCache = new Map();
+function buildCodeCatalog() {
+  const map = new Map();
+  const add = (rel, jobId, jobTitle, stage) => {
+    if (!rel) return;
+    const e = map.get(rel) || { path: rel, label: path.basename(rel), lang: codeLang(rel), jobs: [], stage: stage || "", lines: 0, mtime: "" };
+    if (jobId && !e.jobs.some((j) => j.id === jobId)) e.jobs.push({ id: jobId, title: jobTitle, stage: stage || "" });
+    map.set(rel, e);
+  };
+  for (const j of JOBS) {
+    const m = String(j.cmd).match(/(?:"|')?([^"'\s]*(?:scripts?|projects|datasets)\/[^"'\s]+\.(?:py|sh))(?:"|')?/);
+    if (!m) continue;
+    let rel = m[1].replace("${PROJ}/", "").replace("${DATACLOSE}/", "");
+    if (rel.startsWith("datasets/")) continue; // 下载脚本属于固定管道
+    add(rel, j.id, j.title, j.stage);
+  }
+  for (const e of EXTRA_CODE) for (const jid of e.jobs) add(e.path, jid, "", "storage");
+  const out = [];
+  for (const e of map.values()) {
+    const abs = codeAbs(e.path);
+    try {
+      const st = fs.statSync(abs);
+      if (!st.isFile()) continue;
+      const cached = codeMetaCache.get(e.path);
+      if (!cached || cached.mtimeMs !== st.mtimeMs || cached.size !== st.size) {
+        const lines = fs.readFileSync(abs, "utf8").split("\n").length;
+        codeMetaCache.set(e.path, { mtimeMs: st.mtimeMs, size: st.size, lines });
+      }
+      e.lines = codeMetaCache.get(e.path).lines;
+      e.mtime = st.mtime.toISOString();
+    } catch {
+      continue;
+    }
+    e.editable = codeEditable(e.path, e.jobs.map((j) => j.id));
+    e.readonly = !e.editable;
+    e.tier = e.editable ? 1 : (e.path.startsWith("projects/") || e.jobs.some((j) => T2_JOBS.has(j.id)) ? 2 : 3);
+    out.push(e);
+  }
+  out.sort((a, b) => (a.stage || "z").localeCompare(b.stage || "z") || a.path.localeCompare(b.path));
+  return out;
+}
+function checkCode(rel, content) {
+  // 保存前的基本语法检查：Python 用 venv py_compile；shell 用 bash -n；YAML 用 venv yaml
+  const abs = codeAbs(rel);
+  const low = rel.toLowerCase();
+  const tmp = path.join(RUNTMP, `.check-${crypto.randomUUID().slice(0, 8)}${path.extname(low)}`);
+  const run = (cmd, args) => {
+    const r = spawnSync(cmd, args, { timeout: 20000 });
+    if (r.error) return `检查器不可用：${r.error.code || r.error.message}`;
+    if (r.status !== 0) return String(r.stderr || r.stdout || "").split("\n").slice(-8).join("\n");
+    return "";
+  };
+  try {
+    fs.writeFileSync(tmp, content);
+    if (low.endsWith(".py")) {
+      if (!fs.existsSync(VENV_PY)) return { ok: false, error: `Python 解释器不存在：${VENV_PY}` };
+      // 输出 .pyc 到 tmp 旁并删除，避免 data/tmp/__pycache__ 残留
+      const cfile = tmp + ".pyc";
+      const err = run(VENV_PY, ["-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)", tmp, cfile]);
+      try {
+        fs.unlinkSync(cfile);
+      } catch {
+        /* 忽略 */
+      }
+      if (err) return { ok: false, error: err };
+    } else if (low.endsWith(".sh")) {
+      const err = run("bash", ["-n", tmp]);
+      if (err) return { ok: false, error: err };
+    } else if (/\.(ya?ml)$/.test(low)) {
+      const err = run(VENV_PY, ["-c", "import yaml,sys; yaml.safe_load(open(sys.argv[1]))", tmp]);
+      if (err) return { ok: false, error: err };
+    } else if (low.endsWith(".json")) {
+      try {
+        JSON.parse(content);
+      } catch (e) {
+        return { ok: false, error: "JSON 解析失败：" + e.message };
+      }
+    } else if (low.endsWith(".js")) {
+      const err = run(process.execPath, ["--check", tmp]);
+      if (err) return { ok: false, error: err };
+    } else if (low.endsWith(".toml")) {
+      const err = run(VENV_PY, ["-c", "import tomllib,sys; tomllib.load(open(sys.argv[1],'rb'))", tmp]);
+      if (err) return { ok: false, error: err };
+    } else if (low.endsWith(".sql")) {
+      // SQL 没有通用静态校验：做最小结构检查（引号/括号配平 + 至少一条语句），真实校验交给作业运行
+      const quotes = (content.match(/'/g) || []).length % 2;
+      const parens = (content.match(/\(/g) || []).length - (content.match(/\)/g) || []).length;
+      if (quotes) return { ok: false, error: "SQL 单引号不配平（疑似未闭合字符串）" };
+      if (parens !== 0) return { ok: false, error: `SQL 括号不配平（差 ${parens}）` };
+      if (!/\b(SELECT|INSERT|CREATE)\b/i.test(content)) return { ok: false, error: "SQL 里没有 SELECT/INSERT/CREATE 语句" };
+    }
+    return { ok: true };
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+function serveStatic(res, filePath) {
+  fs.readFile(filePath, (err, buf) => {
+    if (err) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("404");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": TYPES[path.extname(filePath).toLowerCase()] || "application/octet-stream",
+      "Content-Length": buf.length,
+      "Cache-Control": "no-store",
+    });
+    res.end(buf);
+  });
+}
+
+function jobSummary(job, projectId) {
+  const pid = projectId || "default";
+  const runs = state.runs.filter((r) => r.jobId === job.id && (r.projectId || "default") === pid);
+  const last = runs[runs.length - 1] || null;
+  const running = runs.some((r) => r.status === "running");
+  const inputs = (job.inputs || []).map((inp) => {
+    const versions = readAssets(pid)
+      .filter((a) => a.node === inp.node)
+      .map((a) => a.version || 1)
+      .filter((v, i, arr) => arr.indexOf(v) === i)
+      .sort((a, b) => b - a);
+    return {
+      key: inp.key,
+      label: inp.label || inp.key,
+      node: inp.node,
+      optional: Boolean(inp.optional),
+      defaultLatest: Boolean(inp.defaultLatest),
+      supersedes: inp.supersedes || null,
+      versions: versions.slice(0, 8),
+      latest: versions.length ? versions[0] : null,
+    };
+  });
+  return { ...job, lastRun: last ? Object.assign({}, last, { conclusion: conclusionBrief(last) }) : null, running, inputOptions: inputs };
+}
+
+// 输入在日志/报告/资产 note 里的统一写法：版本 + 实际来源
+function inputTag(i) {
+  if (!i) return "—";
+  if (i.source === "unused") return "未使用";
+  const v = i.version ? "v" + i.version : "—";
+  if (i.source === "live-artifacts") return `${v}（实时产物回退）`;
+  if (i.source === "missing") return `${v}（缺失）`;
+  if (i.source === "via") return `${v}（经 ${i.via} 生效）`;
+  return v;
+}
+function effectiveInputs(list) {
+  return (list || []).filter((i) => i.source !== "unused");
+}
+
+// 解析作业输入：dataset=latest|v3 → 快照目录；无快照时回退实时产物目录
+// 可选输入（optional）默认「不使用」，必须显式选择版本才生效，避免静默覆盖主输入；
+// 声明了 supersedes 的输入（如 lakehouse 导出取代 dataset）生效时，会把被取代输入改写为其上游真实版本，
+// 并在显式版本冲突时直接拒绝（400），保证「报告写的输入 = 实际用的数据」。
+function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
+  const out = { env: {}, list: [] };
+  for (const inp of job.inputs || []) {
+    const assets = readAssets(projectId).filter((a) => a.node === inp.node);
+    const versions = [...new Set(assets.map((a) => a.version || 1))].sort((a, b) => b - a);
+    const rawReq = reqInputs && reqInputs[inp.key];
+    const requested = String(rawReq || (inp.optional && !inp.defaultLatest ? "none" : "latest")).trim();
+    if (inp.optional && (requested === "none" || requested === "")) {
+      out.env[`IN_${inp.key.toUpperCase()}`] = "";
+      out.list.push({ key: inp.key, label: inp.label || inp.key, node: inp.node, version: null, assetId: null, requested: "none", source: "unused", path: "" });
+      continue;
+    }
+    // inp.asset 指定优先资产名（同一节点一次运行可能产出多个资产：数据集目录 + 报告 + 表）
+    const pickAsset = (v) => {
+      const pool = assets.filter((a) => (a.version || 1) === v);
+      if (!pool.length) return null;
+      if (inp.asset) {
+        const named = pool.find((a) => a.name === inp.asset);
+        if (named) return named;
+      }
+      return pool[0];
+    };
+    let chosen = null;
+    if (requested === "latest") {
+      chosen = pickAsset(versions[0] || 0);
+    } else {
+      const v = Number(String(requested).replace(/^v/i, ""));
+      if (!Number.isInteger(v) || !versions.includes(v)) {
+        throw new Error(`输入 ${inp.key} 的版本 ${requested} 不存在（可用：latest、v${versions.join("、v") || "—"}）`);
+      }
+      chosen = pickAsset(v);
+    }
+    let resolved = null;
+    let source = "snapshot";
+    if (chosen) {
+      const abs = path.join(ROOT, chosen.path);
+      if (fs.existsSync(abs)) {
+        resolved = abs;
+      } else if (requested !== "latest") {
+        throw new Error(`输入 ${inp.key} 的 v${chosen.version} 快照目录不存在（可能已被清理），请用 latest 或先重建上游`);
+      }
+    }
+    if (!resolved && requested === "latest") {
+      // 最新版本的目录被清理时，退到仍存在的最近版本
+      for (const v of versions) {
+        const cand = assets.find((a) => (a.version || 1) === v);
+        if (cand && fs.existsSync(path.join(ROOT, cand.path))) {
+          resolved = path.join(ROOT, cand.path);
+          chosen = cand;
+          break;
+        }
+      }
+    }
+    if (!resolved && inp.fallback) {
+      const fb = path.join(artifactsDir, String(inp.fallback).replace(/^\/+/, ""));
+      if (fs.existsSync(fb)) {
+        resolved = fb;
+        source = "live-artifacts";
+      }
+    }
+    if (!resolved && !inp.optional) {
+      throw new Error(`输入 ${inp.key}（节点 ${inp.node}）没有可用快照，也没有实时产物 ${inp.fallback || ""}`);
+    }
+    const envKey = `IN_${inp.key.toUpperCase()}`;
+    let finalPath = resolved || "";
+    // weights 类输入：把目录解析成具体权重文件（供 --weights 直接用）
+    if (inp.file && finalPath) {
+      const fp = path.join(finalPath, ...String(inp.file).split("/").filter(Boolean));
+      finalPath = fs.existsSync(fp) ? fp : "";
+      if (!finalPath) source = "missing";
+    }
+    out.env[envKey] = finalPath;
+    out.list.push({
+      key: inp.key,
+      label: inp.label || inp.key,
+      node: inp.node,
+      version: chosen ? chosen.version : null,
+      assetId: chosen ? chosen.id : null,
+      requested,
+      source,
+      path: finalPath ? path.relative(ROOT, finalPath) : "",
+      runId: chosen ? chosen.runId : null,
+      supersedes: inp.supersedes || null,
+    });
+  }
+  // 血缘一致性：取代型输入生效时，被取代输入以它的上游版本为准
+  for (const sup of out.list) {
+    if (!sup.supersedes || sup.source === "unused" || !sup.path) continue;
+    const target = out.list.find((x) => x.key === sup.supersedes);
+    if (!target) continue;
+    const upRun = state.runs.find((r) => r.runId === sup.runId);
+    const upIn = upRun && (upRun.inputs || []).find((x) => x.key === sup.supersedes);
+    const upVer = upIn ? upIn.version : null;
+    if (target.requested !== "latest" && upVer && target.version !== upVer) {
+      throw new Error(
+        `输入冲突：${sup.key}=v${sup.version} 来自 ${sup.supersedes}=v${upVer}，与显式选择的 ${sup.supersedes}=v${target.version} 不一致。请改选 ${sup.supersedes}=v${upVer}（或 latest），或不使用 ${sup.key}`
+      );
+    }
+    target.version = upVer;
+    target.source = "via";
+    target.via = `${sup.key}=v${sup.version}`;
+    target.path = sup.path;
+    target.assetId = upIn ? upIn.assetId : target.assetId;
+  }
+  return out;
+}
+
+async function route(req, res) {
+  const url = new URL(req.url, "http://localhost");
+  const p = url.pathname;
+
+  // 基础安全头 + 本机 Host/Origin 校验（本地平台，无鉴权但拒绝跨站请求）
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "same-origin");
+  const hostOk = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.host || ""));
+  const origin = req.headers.origin;
+  const originOk = !origin || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(origin));
+  if (!hostOk || !originOk) {
+    return sendError(res, 403, "forbidden: only localhost is allowed");
+  }
+  if (req.method === "POST" && p.startsWith("/api/") && !p.startsWith("/api/ds/")) {
+    const ct = String(req.headers["content-type"] || "").toLowerCase();
+    if (!ct.includes("application/json")) return sendError(res, 415, "Content-Type must be application/json");
+  }
+
+  // 作业运行
+  const runMatch = p.match(/^\/api\/jobs\/([\w.\-]+)\/run$/);
+  if (req.method === "POST" && runMatch) {
+    const job = JOB_MAP.get(runMatch[1]);
+    if (!job) return sendError(res, 404, "作业不存在");
+    if (state.runs.some((r) => r.jobId === job.id && r.status === "running")) {
+      return sendError(res, 409, "该作业正在运行，请先停止或等待结束");
+    }
+    let extra = {};
+    try {
+      const raw = await readBody(req);
+      if (raw.length) extra = JSON.parse(raw.toString("utf8"));
+    } catch {
+      /* 忽略 */
+    }
+    // 复核并发（readBody await 期间可能有别的请求通过了上面的检查）
+    if (state.runs.some((r) => r.jobId === job.id && r.status === "running")) {
+      return sendError(res, 409, "该作业正在运行，请先停止或等待结束");
+    }
+    const extraEnv = { projectId: extra.projectId || "default" };
+    // 运行参数：只接受 job.params 里声明过的键；数字校验 min/max，文本清洗后注入环境变量。
+    const declared = (job.params || []).reduce((m, d) => ((m[d.key] = d), m), {});
+    const extraParams = {};
+    for (const [k, v] of Object.entries(extra)) {
+      if (k === "projectId") continue;
+      const d = declared[k];
+      if (!d) continue;
+      if (v === undefined || v === null || String(v).trim() === "") continue;
+      if (d.type === "text") {
+        extraEnv[k.toUpperCase()] = String(v).replace(/[^A-Za-z0-9._\/\-:@+]/g, "").slice(0, 120);
+        extraParams[k] = extraEnv[k.toUpperCase()];
+        continue;
+      }
+      if (d.type === "bool") {
+        extraEnv[k.toUpperCase()] = v === true || v === 1 || v === "1" || v === "true" ? "1" : "0";
+        extraParams[k] = extraEnv[k.toUpperCase()] === "1";
+        continue;
+      }
+      const n = Number(v);
+      if (!Number.isFinite(n)) continue;
+      if (n < (d.min ?? -1e12) || n > (d.max ?? 1e12)) continue;
+      extraEnv[k.toUpperCase()] = String(n);
+      extraParams[k] = n;
+    }
+    let resolvedInputs = { env: {}, list: [] };
+    try {
+      resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId));
+    } catch (e) {
+      return sendError(res, 400, e.message);
+    }
+    const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list);
+    return sendJson(res, 200, { ok: true, run });
+  }
+
+  // 运行列表
+  if (req.method === "GET" && p === "/api/runs") {
+    const n = Number(url.searchParams.get("limit") || 80);
+    const limit = Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), 1), 300) : 80;
+    const project = url.searchParams.get("project");
+    const filtered = project
+      ? state.runs.filter((r) => (r.projectId || "default") === project)
+      : state.runs;
+    const runs = filtered.slice(-limit).reverse().map((r) =>
+      Object.assign({}, r, { conclusion: conclusionBrief(r) })
+    );
+    return sendJson(res, 200, { ok: true, runs });
+  }
+
+  // 运行详情
+  const detailMatch = p.match(/^\/api\/runs\/([\w\-]+)$/);
+  if (req.method === "GET" && detailMatch) {
+    const run = state.runs.find((r) => r.runId === detailMatch[1]);
+    if (!run) return sendError(res, 404, "运行不存在");
+    const live = liveRuns.get(run.runId);
+    let tail = "";
+    let logTailFrom = 0;
+    if (live) {
+      const joined = live.chunks.map((c) => c.text).join("");
+      tail = joined.slice(-16000);
+      logTailFrom = live.dropped + (joined.length - tail.length);
+    } else {
+      const buf = readTail(run.logFile, 16000);
+      tail = buf.toString("utf8");
+      logTailFrom = 0; // 已结束的运行不会走 SSE 重放
+    }
+    try {
+      ensureConclusion(run);
+    } catch {
+      /* 结论生成失败不阻塞详情 */
+    }
+    const job = JOB_MAP.get(run.jobId);
+    const ctx = { artifacts: run.artifactsDir || ARTIFACTS, inputs: run.inputsDir || INPUTS };
+    const artifacts = (job ? job.produces : []).map((f) => {
+      const expanded = escPath(f, ctx);
+      const size = sizeOf(expanded);
+      return { path: expanded, exists: size.files > 0, files: size.files, bytes: size.bytes };
+    });
+    return sendJson(res, 200, { ok: true, run, logTail: tail, logTailFrom, artifacts });
+  }
+
+  // 重新生成 LLM 解读（配置密钥后无需重跑作业）
+  const llmMatch = p.match(/^\/api\/runs\/([\w\-]+)\/conclusion\/llm$/);
+  if (req.method === "POST" && llmMatch) {
+    const run = state.runs.find((r) => r.runId === llmMatch[1]);
+    if (!run) return sendError(res, 404, "运行不存在");
+    const c = run.conclusion || loadStoredConclusion(run.runId);
+    if (!c) return sendError(res, 400, "该运行还没有事实结论");
+    if (!LLM.isConfigured()) return sendError(res, 400, "LLM 未配置：请设置 DEEPSEEK_API_KEY（或 data/llm.env）");
+    try {
+      const resNarr = await LLM.generateNarration(c);
+      c.llm = resNarr;
+      run.conclusion = c;
+      storeConclusion(run, c);
+      saveState();
+      return sendJson(res, 200, { ok: true, llm: { status: c.llm.status, engine: c.llm.engine || "", reason: c.llm.reason || "" } });
+    } catch (e) {
+      return sendError(res, 500, `LLM 解读生成失败：${e.message}`);
+    }
+  }
+
+  // 运行结论（确定性事实层；LLM 解读异步补齐）
+  const conclMatch = p.match(/^\/api\/runs\/([\w\-]+)\/conclusion$/);
+  if (req.method === "GET" && conclMatch) {
+    const run = state.runs.find((r) => r.runId === conclMatch[1]);
+    if (!run) return sendError(res, 404, "运行不存在");
+    try {
+      const c = ensureConclusion(run);
+      saveState();
+      return sendJson(res, 200, { ok: true, conclusion: c, llmConfigured: LLM.isConfigured() });
+    } catch (e) {
+      return sendError(res, 500, `结论生成失败：${e.message}`);
+    }
+  }
+
+  // 独立 HTML 报告（导出，可离线打开）
+  const reportMatch = p.match(/^\/api\/runs\/([\w\-]+)\/report\.html$/);
+  if (req.method === "GET" && reportMatch) {
+    const run = state.runs.find((r) => r.runId === reportMatch[1]);
+    if (!run) return sendError(res, 404, "运行不存在");
+    try {
+      const c = ensureConclusion(run);
+      const html = renderConclusionHtml(run, c);
+      const buf = Buffer.from(html, "utf8");
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Length": buf.length,
+        "Content-Disposition": `attachment; filename="${run.runId}-report.html"`,
+        "Cache-Control": "no-store",
+      });
+      return res.end(buf);
+    } catch (e) {
+      return sendError(res, 500, `报告生成失败：${e.message}`);
+    }
+  }
+
+  // 结论时间线（观测中心/站点页）
+  if (req.method === "GET" && p === "/api/conclusions") {
+    const project = url.searchParams.get("project");
+    const n = Number(url.searchParams.get("limit") || 40);
+    const limit = Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), 1), 200) : 40;
+    const list = state.runs
+      .filter((r) => (project ? (r.projectId || "default") === project : true))
+      .filter((r) => r.conclusion)
+      .slice(-limit)
+      .reverse()
+      .map((r) => ({
+        runId: r.runId,
+        jobId: r.jobId,
+        jobTitle: r.jobTitle,
+        stage: r.stage,
+        projectId: r.projectId || "default",
+        endedAt: r.endedAt,
+        status: r.status,
+        ...conclusionBrief(r),
+      }));
+    return sendJson(res, 200, { ok: true, conclusions: list, llmConfigured: LLM.isConfigured() });
+  }
+
+  // 日志全文下载
+  const logTextMatch = p.match(/^\/api\/runs\/([\w\-]+)\/log$/);
+  if (req.method === "GET" && logTextMatch) {
+    const run = state.runs.find((r) => r.runId === logTextMatch[1]);
+    if (!run) return sendError(res, 404, "运行不存在");
+    try {
+      const st = fs.statSync(run.logFile);
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${run.runId}.log"`,
+        "Content-Length": st.size,
+      });
+      const rs = fs.createReadStream(run.logFile);
+      rs.on("error", () => {
+        try {
+          res.destroy();
+        } catch {
+          /* 忽略 */
+        }
+      });
+      return rs.pipe(res);
+    } catch {
+      return sendError(res, 404, "日志文件不存在");
+    }
+  }
+
+  // 日志流（SSE）
+  const streamMatch = p.match(/^\/api\/runs\/([\w\-]+)\/stream$/);
+  if (req.method === "GET" && streamMatch) {
+    const run = state.runs.find((r) => r.runId === streamMatch[1]);
+    if (!run) return sendError(res, 404, "运行不存在");
+    const from = Number(url.searchParams.get("from") || 0);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(": connected\n\n");
+
+    const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+
+    const live = liveRuns.get(run.runId);
+    let sent = from;
+    if (!live) {
+      // 运行已结束：详情接口已返回 logTail，这里只回结束信号，避免按字符/字节偏移重放造成重复
+      send({ end: true, status: run.status });
+      return res.end();
+    }
+
+    const push = (chunkText) => {
+      if (!chunkText) return;
+      sent += chunkText.length;
+      send({ o: sent - chunkText.length, t: chunkText });
+    };
+
+    // 历史部分
+    if (live.dropped > 0 && from < live.dropped) {
+      send({ o: 0, t: `（更早的日志已省略）\n` });
+    }
+    for (const c of live.chunks) {
+      const end = c.start + c.text.length;
+      if (end <= Math.max(from, live.dropped)) continue;
+      const slice = c.text.slice(Math.max(0, Math.max(from, live.dropped) - c.start));
+      if (slice) send({ o: c.start, t: slice });
+    }
+
+    const sub = (text, meta) => {
+      if (meta && meta.end) {
+        send({ end: true, status: meta.status });
+        res.end();
+        return;
+      }
+      push(text);
+    };
+    if (live.finished) {
+      send({ end: true, status: live.run.status });
+      return res.end();
+    }
+    live.subs.add(sub);
+    const hb = setInterval(() => res.write(": ping\n\n"), 15000);
+    req.on("close", () => {
+      clearInterval(hb);
+      live.subs.delete(sub);
+    });
+    return;
+  }
+
+  // 停止运行
+  const killMatch = p.match(/^\/api\/runs\/([\w\-]+)\/kill$/);
+  if (req.method === "POST" && killMatch) {
+    const live = liveRuns.get(killMatch[1]);
+    if (live) {
+      try {
+        process.kill(-live.child.pid, "SIGTERM");
+      } catch {
+        /* 已退出 */
+      }
+      const t = setTimeout(() => {
+        try {
+          process.kill(-live.child.pid, "SIGKILL");
+        } catch {
+          /* 已退出 */
+        }
+      }, 8000);
+      if (live.killTimer2) clearTimeout(live.killTimer2);
+      live.killTimer2 = t;
+      return sendJson(res, 200, { ok: true });
+    }
+    // 没有活的子进程：如果状态还停在 running（如服务重启后的僵尸），直接标记中断
+    const run = state.runs.find((r) => r.runId === killMatch[1]);
+    if (!run) return sendError(res, 404, "该运行不存在");
+    if (run.status !== "running") return sendJson(res, 200, { ok: true });
+    run.status = "error";
+    run.exitCode = null;
+    run.endedAt = new Date().toISOString();
+    run.note = "手动停止（进程未跟踪）";
+    saveState();
+    return sendJson(res, 200, { ok: true, marked: true });
+  }
+
+  // 作业目录
+  if (req.method === "GET" && p === "/api/jobs") {
+    const pid = url.searchParams.get("project") || "default";
+    return sendJson(res, 200, { ok: true, jobs: JOB_LIST.map((j) => jobSummary(j, pid)) });
+  }
+
+  // 探针
+  if (req.method === "GET" && p === "/api/health") {
+    try {
+      const h = await health(url.searchParams.get("fresh") === "1");
+      return sendJson(res, 200, { ok: true, ...h });
+    } catch (e) {
+      return sendError(res, 500, e.message);
+    }
+  }
+
+  // 盘点
+  if (req.method === "GET" && p === "/api/inventory") {
+    return sendJson(res, 200, { ok: true, inventory: inventory() });
+  }
+
+  // 产物明细
+  if (req.method === "GET" && p === "/api/artifacts") {
+    const out = [];
+    const walk = (dir, rel) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const e of entries) {
+        const abs = path.join(dir, e.name);
+        const relPath = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(abs, relPath);
+        else if (e.isFile()) {
+          const st = fs.statSync(abs);
+          out.push({ path: relPath, bytes: st.size, mtime: st.mtime.toISOString() });
+        }
+      }
+    };
+    walk(ARTIFACTS, "");
+    out.sort((a, b) => b.mtime.localeCompare(a.mtime));
+    return sendJson(res, 200, { ok: true, files: out.slice(0, 600) });
+  }
+
+  // 配置
+  if (req.method === "GET" && p === "/api/config") {
+    return sendJson(res, 200, {
+      ok: true,
+      port: PORT,
+      startedAt: STARTED_AT,
+      dataclose: WORK,
+      project: ROOT,
+      ds: { api: DS_API, ui: DS_UI, user: DS_USER },
+      lakehouse: { trino: TRINO_URL, rest: REST_URL, jupyter: JUPYTER_URL },
+    });
+  }
+
+  // 湖仓服务入口
+  if (req.method === "GET" && p === "/api/services") {
+    try {
+      await health(false);
+    } catch {
+      /* 探针失败也返回目录 */
+    }
+    return sendJson(res, 200, { ok: true, services: servicesWithStatus() });
+  }
+
+  // Iceberg 元数据代理
+  if (req.method === "GET" && p === "/api/iceberg/namespaces") {
+    try {
+      const data = await icebergGet("/v1/namespaces");
+      return sendJson(res, 200, { ok: true, namespaces: data });
+    } catch (e) {
+      return sendError(res, 502, e.message);
+    }
+  }
+  if (req.method === "GET" && p === "/api/iceberg/tables") {
+    const ns = url.searchParams.get("ns") || "";
+    if (!ns) return sendError(res, 400, "缺少 ns 参数");
+    try {
+      const data = await icebergGet(`/v1/namespaces/${encodeURIComponent(ns)}/tables`);
+      return sendJson(res, 200, { ok: true, tables: data });
+    } catch (e) {
+      return sendError(res, 502, e.message);
+    }
+  }
+
+  // SQL 查询（Trino 协议）
+  if (req.method === "POST" && p === "/api/query") {
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      /* 空请求体 */
+    }
+    const sql = String(body.sql || "").trim();
+    if (!sql) return sendError(res, 400, "SQL 不能为空");
+    try {
+      const result = await trinoStatement(sql);
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: e.message });
+    }
+  }
+
+  // 项目
+  if (req.method === "GET" && p === "/api/projects") {
+    return sendJson(res, 200, { ok: true, projects: projectState.projects.map(projectSummary) });
+  }
+  if (req.method === "POST" && p === "/api/projects") {
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      /* 空请求体 */
+    }
+    const name = String(body.name || "").trim();
+    if (!name) return sendError(res, 400, "项目名称不能为空");
+    const id = "p-" + crypto.randomUUID().slice(0, 6);
+    const proj = {
+      id,
+      name,
+      description: String(body.description || "").trim(),
+      createdAt: new Date().toISOString(),
+    };
+    fs.mkdirSync(projectDir(id), { recursive: true });
+    projectState.projects.push(proj);
+    saveProjects();
+    return sendJson(res, 200, { ok: true, project: proj });
+  }
+  const projMatch = p.match(/^\/api\/projects\/([\w-]+)$/);
+  if (req.method === "GET" && projMatch) {
+    const proj = getProject(projMatch[1]);
+    if (!proj) return sendError(res, 404, "项目不存在");
+    return sendJson(res, 200, { ok: true, ...projectDetail(proj) });
+  }
+
+  // 数据资产
+  const assetMatch = p.match(/^\/api\/assets\/([\w.-]+)$/);
+  if (req.method === "GET" && assetMatch) {
+    const found = findAsset(assetMatch[1]);
+    if (!found) return sendError(res, 404, "资产不存在");
+    return sendJson(res, 200, { ok: true, asset: found.asset, project: found.project });
+  }
+  const assetPreviewMatch = p.match(/^\/api\/assets\/([\w.-]+)\/preview$/);
+  if (req.method === "GET" && assetPreviewMatch) {
+    const found = findAsset(assetPreviewMatch[1]);
+    if (!found) return sendError(res, 404, "资产不存在");
+    const data = await assetPreview(found.asset);
+    return sendJson(res, 200, { ok: data.ok !== false, data });
+  }
+  const assetQueryMatch = p.match(/^\/api\/assets\/([\w.-]+)\/query$/);
+  if (req.method === "POST" && assetQueryMatch) {
+    const found = findAsset(assetQueryMatch[1]);
+    if (!found) return sendError(res, 404, "资产不存在");
+    const asset = found.asset;
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      /* 空请求体 */
+    }
+    const eq = effectiveAssetQuery(asset);
+    let sql = String(body.sql || eq.sql || "").trim();
+    if (!sql) return sendError(res, 400, "SQL 不能为空");
+    const t0 = Date.now();
+    if (eq.engine === "trino") {
+      try {
+        const r = await trinoStatement(sql);
+        return sendJson(res, 200, { ok: true, engine: "trino", sql, columns: r.columns, rows: r.rows, elapsedMs: r.elapsedMs });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, engine: "trino", sql, error: e.message });
+      }
+    }
+    if (eq.engine === "duckdb") {
+      const r = await runDuckQuery({ sql });
+      return sendJson(res, 200, { ok: r.ok, engine: "duckdb", sql, columns: r.columns || [], rows: r.rows || [], error: r.error || "", elapsedMs: Date.now() - t0 });
+    }
+    return sendJson(res, 200, { ok: false, engine: eq.engine, sql, error: (eq.note || asset.note) || "该资产不支持在线 SQL" });
+  }
+  // 图片悬浮预览：数据预览表格里的图片路径可直接看真图（限制在 workspace 与 dataclose 内）
+  const PREVIEW_IMG_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
+  if (req.method === "GET" && p === "/api/preview-image") {
+    const raw = (url.searchParams.get("path") || "").trim();
+    if (!raw) return sendError(res, 400, "缺少 path 参数");
+    let abs;
+    try {
+      abs = fs.realpathSync(raw);
+    } catch {
+      return sendError(res, 404, "文件不存在");
+    }
+    const roots = [fs.realpathSync(ROOT), fs.realpathSync(WORK)];
+    if (!roots.some((r) => abs === r || abs.startsWith(r + path.sep))) {
+      return sendError(res, 403, "路径不在允许的目录内");
+    }
+    if (!PREVIEW_IMG_EXT.test(abs)) return sendError(res, 400, "只支持图片文件");
+    const lower = abs.toLowerCase();
+    const type = lower.endsWith(".png")
+      ? "image/png"
+      : lower.endsWith(".webp")
+        ? "image/webp"
+        : lower.endsWith(".gif")
+          ? "image/gif"
+          : lower.endsWith(".bmp")
+            ? "image/bmp"
+            : "image/jpeg";
+    res.writeHead(200, { "Content-Type": type, "Cache-Control": "private, max-age=300" });
+    fs.createReadStream(abs).pipe(res);
+    return true;
+  }
+
+  const assetFileMatch = p.match(/^\/api\/assets\/([\w.-]+)\/file$/);
+  if (req.method === "GET" && assetFileMatch) {
+    const found = findAsset(assetFileMatch[1]);
+    if (!found) return sendError(res, 404, "资产不存在");
+    return serveAssetFile(req, res, found.asset, url.searchParams.get("rel"));
+  }
+
+  // DS 会话状态
+  if (req.method === "GET" && p === "/api/ds/session") {
+    try {
+      if (!dsSession.cookie) await dsLogin();
+      const { resp, text } = await dsFetch("/projects?pageSize=1&pageNo=1", { timeout: 6000 });
+      let user = null;
+      try {
+        const j = JSON.parse(text);
+        if (j.data && j.data.totalList && j.data.totalList.length) user = j.data.totalList[0].userName;
+      } catch {
+        /* 忽略 */
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        api: DS_API,
+        ui: DS_UI,
+        user: DS_USER,
+        reachable: resp.status === 200,
+        loggedIn: Boolean(dsSession.cookie),
+      });
+    } catch (e) {
+      return sendJson(res, 200, { ok: true, api: DS_API, ui: DS_UI, user: DS_USER, reachable: false, loggedIn: false, error: e.message });
+    }
+  }
+
+  if (req.method === "POST" && p === "/api/ds/login") {
+    try {
+      await dsLogin();
+      return sendJson(res, 200, { ok: true, user: DS_USER });
+    } catch (e) {
+      return sendError(res, 502, e.message);
+    }
+  }
+
+  // DS 代理（/api/ds/xxx -> /dolphinscheduler/xxx）
+  if (p.startsWith("/api/ds/")) {
+    return dsProxy(req, res, p.slice("/api/ds/".length));
+  }
+
+  // 静态资源与 SPA 回退
+  // ── 代码目录与读写 API ──────────────────────────────────────────
+  if (req.method === "GET" && p === "/api/code/list") {
+    return sendJson(res, 200, { ok: true, entries: buildCodeCatalog() });
+  }
+  if (req.method === "GET" && p === "/api/code") {
+    const rel = url.searchParams.get("path") || "";
+    const cat = buildCodeCatalog().find((e) => e.path === rel);
+    if (!cat) return sendError(res, 404, "代码条目不存在");
+    try {
+      const st = fs.statSync(codeAbs(rel));
+      if (st.size > 2 * 1024 * 1024) return sendError(res, 413, "文件过大（>2MB），请用编辑器/命令行查看");
+      const content = fs.readFileSync(codeAbs(rel), "utf8");
+      return sendJson(res, 200, { ok: true, entry: cat, content, backups: listBackups(rel).slice(0, 10) });
+    } catch (e) {
+      return sendError(res, 500, "读取失败：" + e.message);
+    }
+  }
+  if (req.method === "POST" && p === "/api/code/save") {
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      return sendError(res, 400, "请求体不是 JSON");
+    }
+    const rel = String(body.path || "");
+    const content = String(body.content ?? "");
+    const cat = buildCodeCatalog().find((e) => e.path === rel);
+    if (!cat) return sendError(res, 404, "代码条目不存在");
+    if (!cat.editable) return sendError(res, 403, "该代码为只读（教学脚本/胶水代码/固定管道）");
+    if (content.length > 1024 * 1024) return sendError(res, 413, "文件过大（>1MB）");
+    const check = checkCode(rel, content);
+    if (!check.ok) return sendJson(res, 200, { ok: false, error: "语法检查失败，未保存", detail: check.error });
+    try {
+      fs.mkdirSync(CODE_BACKUP, { recursive: true });
+      const abs = codeAbs(rel);
+      const backup = path.join(CODE_BACKUP, backupNameOf(rel));
+      let mode = 0o644;
+      if (fs.existsSync(abs)) {
+        const st = fs.statSync(abs);
+        mode = st.mode & 0o777;
+        fs.copyFileSync(abs, backup);
+      }
+      const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${crypto.randomUUID()}.tmp`);
+      try {
+        fs.writeFileSync(tmp, content);
+        fs.chmodSync(tmp, mode);
+        fs.renameSync(tmp, abs);
+      } catch (e) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          /* 忽略 */
+        }
+        throw e;
+      }
+      // 每个文件只保留最近 20 个备份
+      try {
+        const all = listBackups(rel);
+        for (const old of all.slice(20)) fs.unlinkSync(path.join(CODE_BACKUP, old));
+      } catch {
+        /* 忽略 */
+      }
+      const lines = content.split("\n").length;
+      return sendJson(res, 200, { ok: true, backup: path.relative(ROOT, backup), lines });
+    } catch (e) {
+      return sendError(res, 500, "保存失败：" + e.message);
+    }
+  }
+  if (req.method === "GET" && p === "/api/code/backups") {
+    const rel = url.searchParams.get("path") || "";
+    const cat = buildCodeCatalog().find((e) => e.path === rel);
+    if (!cat) return sendError(res, 404, "代码条目不存在");
+    return sendJson(res, 200, { ok: true, backups: listBackups(rel).slice(0, 20) });
+  }
+  if (req.method === "POST" && p === "/api/code/restore") {
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      return sendError(res, 400, "请求体不是 JSON");
+    }
+    const rel = String(body.path || "");
+    const backup = String(body.backup || "");
+    const cat = buildCodeCatalog().find((e) => e.path === rel);
+    if (!cat) return sendError(res, 404, "代码条目不存在");
+    if (!cat.editable) return sendError(res, 403, "该代码为只读");
+    const suffix = `-${codeHash(rel)}-${path.basename(rel)}`;
+    if (!backup.endsWith(suffix)) return sendError(res, 400, "备份不属于该文件");
+    const src = path.join(CODE_BACKUP, backup);
+    if (!fs.existsSync(src)) return sendError(res, 404, "备份不存在");
+    const abs = codeAbs(rel);
+    const content = fs.readFileSync(src, "utf8");
+    const check = checkCode(rel, content);
+    if (!check.ok) return sendJson(res, 200, { ok: false, error: "备份内容语法检查失败，未恢复", detail: check.error });
+    try {
+      if (fs.existsSync(abs)) {
+        const cur = path.join(CODE_BACKUP, backupNameOf(rel));
+        fs.copyFileSync(abs, cur);
+      }
+      const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${crypto.randomUUID()}.tmp`);
+      fs.writeFileSync(tmp, content);
+      fs.renameSync(tmp, abs);
+      return sendJson(res, 200, { ok: true, lines: content.split("\n").length });
+    } catch (e) {
+      return sendError(res, 500, "恢复失败：" + e.message);
+    }
+  }
+
+  if (p === "/") {
+    return serveStatic(res, path.join(WEB, "index.html"));
+  }
+  if (p.startsWith("/api/")) {
+    return sendError(res, 404, "接口不存在");
+  }
+  if (!p.includes(".")) {
+    return serveStatic(res, path.join(WEB, "index.html"));
+  }
+  const safe = path.normalize(p).replace(/^(\.\.[/\\])+/, "");
+  return serveStatic(res, path.join(WEB, safe));
+}
+
+// ── 启动 ────────────────────────────────────────────────────────────
+ensureDataDirs();
+try {
+  if (fs.existsSync(RUNTMP)) {
+    for (const d of fs.readdirSync(RUNTMP)) {
+      if (!/^(stage-|check-|__pycache__)/.test(d)) continue;
+      const p2 = path.join(RUNTMP, d);
+      try {
+        if (Date.now() - fs.statSync(p2).mtimeMs > 3600_000) fs.rmSync(p2, { recursive: true, force: true });
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
+} catch {
+  /* 忽略 */
+}
+loadProjects();
+try {
+  backfillLegacy();
+} catch {
+  /* 历史导入失败不影响启动 */
+}
+setTimeout(() => {
+  backfillConclusions()
+    .then((n) => {
+      if (n) console.log(`[self-data-close] 启动回填结论 ${n} 条（不含 LLM 解读）`);
+    })
+    .catch(() => {});
+}, 2500);
+
+const server = http.createServer((req, res) => {
+  Promise.resolve()
+    .then(() => route(req, res))
+    .catch((e) => {
+      if (!res.headersSent) sendError(res, 500, e.message || String(e));
+      else res.end();
+    });
+});
+
+function shutdown(sig) {
+  console.log(`[self-data-close] 收到 ${sig}，正在退出（先停作业、再落盘状态）…`);
+  for (const live of liveRuns.values()) {
+    try {
+      process.kill(-live.child.pid, "SIGTERM");
+    } catch {
+      /* 已退出 */
+    }
+  }
+  flushStateSync();
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+server.listen(PORT, HOST, () => {
+  console.log(`[self-data-close] ${new Date().toLocaleString("zh-CN", { hour12: false })}`);
+  console.log(`[self-data-close] 控制台：http://${HOST}:${PORT}`);
+  console.log(`[self-data-close] 环境包：${WORK}`);
+  console.log(`[self-data-close] 调度器：${DS_API} | 控制台 ${DS_UI}`);
+});

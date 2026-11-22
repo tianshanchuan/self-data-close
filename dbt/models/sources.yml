@@ -1,0 +1,108 @@
+version: 2
+
+sources:
+  # 演示表：存储站「初始化演示表」通过 Trino 写入
+  - name: iceberg
+    database: iceberg
+    schema: warehouse
+    tables:
+      - name: demo
+        description: "存储站「初始化演示表」写入的 Iceberg 表"
+        columns:
+          - name: id
+            tests:
+              - not_null
+              - unique
+          - name: name
+            tests:
+              - not_null
+
+  # 湖仓 raw 层（Bronze）：数据集入湖的 manifest 逐样本明细
+  - name: iceberg_raw
+    database: iceberg
+    schema: raw
+    tables:
+      - name: dataset_manifest
+        description: "「数据集入湖」Spark 写入的 Bronze 层：manifest 每张图一行，按 split 分区"
+        columns:
+          - name: image_id
+            tests:
+              - not_null
+              - unique
+          - name: file_name
+            tests:
+              - not_null
+          - name: split
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["train", "val", "test"]
+          - name: width
+            tests:
+              - not_null
+          - name: height
+            tests:
+              - not_null
+
+      - name: dataset_images
+        description: "Bronze 层：图片对象指针表（s3_uri 指向 MinIO 实际对象，下游读取依据）"
+        columns:
+          - name: image_id
+            tests:
+              - not_null
+          - name: file_name
+            tests:
+              - not_null
+          - name: s3_uri
+            tests:
+              - not_null
+
+  # 湖仓 staging 层（Silver）：按 split 聚合的明细与评测指标长表
+  - name: iceberg_staging
+    database: iceberg
+    schema: staging
+    tables:
+      - name: dataset_split_stats
+        description: "Silver 层：按 split 聚合的样本数/标注框统计"
+        columns:
+          - name: split
+            tests:
+              - not_null
+              - unique
+          - name: images
+            tests:
+              - not_null
+          - name: boxes
+            tests:
+              - not_null
+      - name: eval_metrics
+        description: "Silver 层：评测指标长表（mAP / 污染 / 回归）"
+        columns:
+          - name: source
+            tests:
+              - not_null
+          - name: metric
+            tests:
+              - not_null
+          - name: value
+            tests:
+              - not_null
+
+  # 湖仓 marts 层（Gold）：面向看板/评测的质量汇聚表
+  - name: iceberg_marts
+    database: iceberg
+    schema: marts
+    tables:
+      - name: dataset_quality
+        description: "Gold 层：分片占比质量指标，供看板/评测看门禁"
+        columns:
+          - name: split
+            tests:
+              - not_null
+              - unique
+          - name: image_share_pct
+            tests:
+              - not_null
+          - name: box_share_pct
+            tests:
+              - not_null

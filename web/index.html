@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据铸造厂 · self-data-close</title>
+<meta name="description" content="闭环数据全链路控制台：采集、存储、筛选、清洗标注、训练集、训练、仿真、回流。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23221B12'/%3E%3Cpath d='M6 10h6v4h8v-4h6M6 18h6v4h8v-4h6' stroke='%23F3EDE0' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/vendor/cm5/codemirror.css">
+</head>
+<body>
+<a class="skip" id="skip-link" href="#main">跳到内容</a>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M5 9h6v5h10V9h6M5 23h6v-5h10v5h6"/>
+      </svg>
+    </span>
+    <span class="brand-text">
+      <span class="brand-name">数据铸造厂</span>
+      <span class="brand-sub">self-data-close</span>
+    </span>
+  </div>
+  <div class="probes" id="probes" aria-live="polite" aria-label="服务探针"></div>
+  <div class="topbar-actions">
+    <label class="proj-picker">
+      <span class="proj-picker-label">项目</span>
+      <select id="proj-select" aria-label="当前项目"></select>
+    </label>
+    <button class="btn btn-quiet" id="btn-refresh" type="button" title="重新探测并刷新数据">刷新</button>
+    <a class="btn btn-quiet" href="#/about">帮助</a>
+  </div>
+</header>
+
+<div class="frame">
+  <nav class="rail" aria-label="闭环管线导航">
+    <p class="rail-label">闭环管线</p>
+    <ol class="rail-stations" id="rail-stations"></ol>
+    <div class="rail-divider" role="separator"></div>
+    <ul class="rail-links" id="rail-links"></ul>
+    <p class="rail-foot" id="rail-foot"></p>
+  </nav>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+
+<div id="drawer-root"></div>
+<div id="dialog-root"></div>
+<div id="toast-root" class="toasts" aria-live="polite"></div>
+
+<script src="/knowledge.js"></script>
+<script src="/labs.js"></script>
+<script src="/vendor/cm5/codemirror.js"></script>
+<script src="/vendor/cm5/mode/python/python.js"></script>
+<script src="/vendor/cm5/mode/sql/sql.js"></script>
+<script src="/vendor/cm5/mode/yaml/yaml.js"></script>
+<script src="/vendor/cm5/mode/markdown/markdown.js"></script>
+<script src="/vendor/cm5/mode/shell/shell.js"></script>
+<script src="/vendor/cm5/mode/javascript/javascript.js"></script>
+<script src="/charts.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

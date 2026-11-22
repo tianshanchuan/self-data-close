@@ -1,0 +1,13 @@
+selfdata:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      method: none
+      user: admin
+      host: 127.0.0.1
+      port: 8090
+      database: iceberg
+      schema: warehouse
+      threads: 1
+      http_scheme: http
