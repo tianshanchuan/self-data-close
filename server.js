@@ -40,6 +40,26 @@ const CONCLUSIONS = require("./conclusions.js");
 const LLM = require("./llm.js");
 const CHARTS = require("./web/charts.js");
 const STARTED_AT = new Date().toISOString();
+
+// ── 代码版本（运行绑定代码版本）────────────────────────────────────
+// 每次运行记录 commit / 未提交改动（并落 patch）/ 脚本指纹 / jobs.js 指纹 / 服务启动时的 commit，
+// 让任意一次结论都能复原到当时的代码。
+function gitOut(args) {
+  try {
+    const r = spawnSync("git", ["-C", ROOT, ...args], { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024 });
+    return r.status === 0 ? String(r.stdout || "").replace(/\s+$/, "") : null;
+  } catch {
+    return null;
+  }
+}
+function sha1File(p) {
+  try {
+    return crypto.createHash("sha1").update(fs.readFileSync(p)).digest("hex").slice(0, 12);
+  } catch {
+    return null;
+  }
+}
+const SERVER_CODE = { commit: gitOut(["rev-parse", "--short=12", "HEAD"]), at: STARTED_AT };
 const CONCLUSION_DIR = path.join(DATA, "conclusions");
 fs.mkdirSync(CONCLUSION_DIR, { recursive: true });
 
@@ -162,6 +182,56 @@ function expandCmd(cmd, ctx) {
 
 const JOB_LIST = JOBS.map((j) => ({ ...j, needs: j.needs || [], produces: j.produces || [], assets: j.assets || [] }));
 const JOB_MAP = new Map(JOB_LIST.map((j) => [j.id, j]));
+
+// ── 作业目录规约（启动时校验，不合规直接拒绝启动）──────────────────────
+// 1) 命令里引用的每个 ${IN_X} 都必须在 inputs 声明；声明了的输入也必须在命令里用到；
+// 2) 同一角色（role）最多一个必选输入；同角色的可选输入在运行时互斥，生效者取代必选输入；
+// 3) 不同作业的 produces 不能相同或互为前缀（每个作业只写自己的输出目录，避免快照互相夹带）。
+function normProduce(p) {
+  return String(p).replace(/\/+$/, "");
+}
+function validateJobCatalog(list) {
+  const errors = [];
+  for (const j of list) {
+    const refs = new Set((String(j.cmd || "").match(/\$\{IN_[A-Z0-9_]+/g) || []).map((x) => x.slice(2)));
+    const declared = new Map((j.inputs || []).map((i) => [`IN_${String(i.key).toUpperCase()}`, i]));
+    for (const r of refs) {
+      if (!declared.has(r)) errors.push(`${j.id}：命令引用了 \${${r}}，但 inputs 没有声明 ${r.slice(3).toLowerCase()}`);
+    }
+    for (const k of declared.keys()) {
+      if (!refs.has(k)) errors.push(`${j.id}：声明了输入 ${k.slice(3).toLowerCase()}，但命令没有使用 \${${k}}`);
+    }
+    const byRole = {};
+    for (const i of j.inputs || []) {
+      if (!i.role) continue;
+      (byRole[i.role] = byRole[i.role] || []).push(i);
+    }
+    for (const [role, arr] of Object.entries(byRole)) {
+      const req = arr.filter((i) => !i.optional);
+      if (req.length > 1) errors.push(`${j.id}：角色 ${role} 有 ${req.length} 个必选输入（${req.map((i) => i.key).join("、")}），同角色最多一个必选`);
+    }
+  }
+  const owners = [];
+  for (const j of list) for (const p of j.produces || []) owners.push({ job: j.id, p: normProduce(p) });
+  for (let a = 0; a < owners.length; a++) {
+    for (let b = a + 1; b < owners.length; b++) {
+      const x = owners[a];
+      const y = owners[b];
+      if (x.job === y.job) continue;
+      if (x.p === y.p || x.p.startsWith(y.p + "/") || y.p.startsWith(x.p + "/")) {
+        errors.push(`输出重叠：${x.job} 的 ${x.p} 与 ${y.job} 的 ${y.p}（每个作业只能写自己的输出目录）`);
+      }
+    }
+  }
+  return errors;
+}
+{
+  const catalogErrors = validateJobCatalog(JOB_LIST);
+  if (catalogErrors.length) {
+    console.error(`[self-data-close] jobs.js 不符合作业规约（${catalogErrors.length} 处），拒绝启动：\n  - ` + catalogErrors.join("\n  - "));
+    process.exit(1);
+  }
+}
 
 // ── 运行状态（持久化到 data/state.json）──────────────────────────────
 let state = { runs: [] };
@@ -577,7 +647,7 @@ async function snapshotAssets(live, run, job) {
       bytes,
       engine: q.engine,
       sql: q.sql,
-      note: (st.isDir ? `目录资产 · ${destFiles.length} 个文件` : "") + skipNote + inputNote,
+      note: (st.isDir ? `目录资产 · ${destFiles.length} 个文件` : "") + skipNote + inputNote + (run.code && run.code.available ? ` · 代码=${String(run.code.commit).slice(0, 7)}${run.code.dirty ? "*" : ""}` : ""),
     });
     added += 1;
   }
@@ -1018,7 +1088,7 @@ function renderChartBlock(spec, conclusion) {
 
 function renderConclusionHtml(run, conclusion) {
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const verdictText = { pass: "通过 PASS", warn: "关注 WARN", fail: "未通过 FAIL", insufficient: "数据不足 INSUFFICIENT" }[conclusion.verdict] || conclusion.verdict;
+  const verdictText = { pass: "通过 PASS", warn: "关注 WARN", fail: "不达标 FAIL", insufficient: "数据不足 INSUFFICIENT" }[conclusion.verdict] || conclusion.verdict;
   const inputs = effectiveInputs(conclusion.inputs).map((i) => `${esc(i.key)}=${esc(inputTag(i))}`).join(" · ");
   const fmtT = (t) => (t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "—");
   const kpis = (conclusion.metrics || []).map((m) => `<div class="kpi"><div class="v">${esc(m.display != null ? m.display : m.value)}</div><div class="l">${esc(m.label && (m.label.zh || m.label))}</div></div>`).join("");
@@ -1060,7 +1130,8 @@ function renderConclusionHtml(run, conclusion) {
   <h2>证据</h2>
   <div class="evidence">
     runId: ${esc(conclusion.runId)}<br>
-    ${effectiveInputs(conclusion.inputs).map((i) => esc(i.key) + "=" + esc(inputTag(i)) + "（" + esc(i.path || "") + "）").join("<br>")}
+    ${effectiveInputs(conclusion.inputs).map((i) => esc(i.key) + "=" + esc(inputTag(i)) + (i.upstream && i.upstream.length ? "（上游：" + esc(i.upstream.map((u) => u.key + "=" + inputTag(u)).join(" · ")) + "）" : "") + "（" + esc(i.path || "") + "）").join("<br>")}
+    <br>代码：${esc(codeTag(conclusion.code))}${conclusion.code && conclusion.code.patch ? "（" + esc(conclusion.code.patch) + "）" : ""}
     ${conclusion.resolvedCmd ? "<br>命令：" + esc(conclusion.resolvedCmd) : ""}
   </div>
   <footer>由 self-data-close 自动生成 · 事实结论来自产物文件，可复现；AI 解读仅供参考。</footer>
@@ -1095,6 +1166,20 @@ function startJob(job, extraEnv, params, inputs) {
     PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`,
     DATACLOSE_DIR: WORK,
   };
+  // 运行绑定代码版本 + 血缘文件（脚本经 SDC_LINEAGE 读取多级上游，避免读实时目录）
+  run.code = codeVersion(job, run, cwd, cmd);
+  env.SDC_RUN_ID = run.runId;
+  try {
+    const lineageFile = path.join(RUNS_DIR, `${run.runId}.lineage.json`);
+    fs.writeFileSync(
+      lineageFile,
+      JSON.stringify({ runId: run.runId, jobId: job.id, projectId: run.projectId, root: ROOT, inputs: lineageInputs(inputs, 6) }, null, 2)
+    );
+    env.SDC_LINEAGE = lineageFile;
+    run.lineageFile = path.relative(ROOT, lineageFile);
+  } catch {
+    /* 血缘文件写失败不阻断运行；依赖它的脚本会自行报错 */
+  }
 
   let child;
   try {
@@ -1152,8 +1237,12 @@ function startJob(job, extraEnv, params, inputs) {
   child.on("close", (code, signal) => {
     clearTimeout(live.killTimer);
     if (live.killTimer2) clearTimeout(live.killTimer2);
-    const status = code === 0 ? "success" : "error";
-    finishRun(live, status, code, signal ? `signal ${signal}` : "").catch((e) =>
+    // 门禁作业：约定的退出码表示「判定不通过」——运行本身成功，结果照常入账，判定交给结论层
+    const gateFail = job.gateExitCode != null && code === job.gateExitCode;
+    if (gateFail) live.run.gateFailed = true;
+    const status = code === 0 || gateFail ? "success" : "error";
+    const note = signal ? `signal ${signal}` : gateFail ? `门禁判定：不通过（退出码 ${code}，运行本身成功，结果已入账）` : "";
+    finishRun(live, status, code, note).catch((e) =>
       appendLog(live, `\n[web] 收尾失败：${e.message}\n`)
     );
   });
@@ -1177,7 +1266,7 @@ function startJob(job, extraEnv, params, inputs) {
         .map((i) => `${i.key}=${inputTag(i)}`)
         .join(" · ")}\n`
     : "";
-  appendLog(live, `[web] ${job.title}（${job.id}）启动于 ${cwd}\n${paramLine}${inputLine}[web] 命令：${resolvedCmd}\n\n`);
+  appendLog(live, `[web] ${job.title}（${job.id}）启动于 ${cwd}\n[web] 代码：${codeTag(run.code)}\n${paramLine}${inputLine}[web] 命令：${resolvedCmd}\n\n`);
   return run;
 }
 
@@ -1896,12 +1985,110 @@ function jobSummary(job, projectId) {
       node: inp.node,
       optional: Boolean(inp.optional),
       defaultLatest: Boolean(inp.defaultLatest),
-      supersedes: inp.supersedes || null,
+      role: inp.role || null,
+      supersedes:
+        inp.supersedes ||
+        (inp.optional && inp.role ? ((job.inputs || []).find((x) => !x.optional && x.role === inp.role) || {}).key || null : null),
       versions: versions.slice(0, 8),
       latest: versions.length ? versions[0] : null,
     };
   });
-  return { ...job, lastRun: last ? Object.assign({}, last, { conclusion: conclusionBrief(last) }) : null, running, inputOptions: inputs };
+  const brief = last
+    ? {
+        runId: last.runId,
+        jobId: last.jobId,
+        status: last.status,
+        startedAt: last.startedAt,
+        endedAt: last.endedAt,
+        exitCode: last.exitCode,
+        note: last.note || "",
+        gateFailed: Boolean(last.gateFailed),
+        params: last.params || {},
+        inputs: effectiveInputs(last.inputs).map((i) => ({ key: i.key, version: i.version, source: i.source, via: i.via || null })),
+        code: last.code && last.code.available ? { commit: last.code.commit, dirty: last.code.dirty, serverStale: last.code.serverStale } : null,
+        conclusion: conclusionBrief(last),
+      }
+    : null;
+  return { ...job, lastRun: brief, running, inputOptions: inputs };
+}
+
+// 上游血缘：输入资产的产出运行 → 其生效输入（递归；每条分支独立防环）
+function upstreamOf(runId, depth, seen) {
+  const visited = seen || new Set();
+  if (!runId || !depth || depth <= 0 || visited.has(runId)) return [];
+  const r = state.runs.find((x) => x.runId === runId);
+  if (!r) return [];
+  const next = new Set(visited);
+  next.add(runId);
+  return effectiveInputs(r.inputs).map((i) => ({
+    key: i.key,
+    node: i.node,
+    role: i.role || null,
+    version: i.version,
+    source: i.source,
+    via: i.via || null,
+    assetId: i.assetId || null,
+    path: i.path || "",
+    runId: i.runId || null,
+    producedBy: r.jobId,
+    upstream: upstreamOf(i.runId, depth - 1, next),
+  }));
+}
+function lineageInputs(list, depth) {
+  return effectiveInputs(list).map((i) => {
+    const { upstream, ...rest } = i;
+    return { ...rest, upstream: upstreamOf(i.runId, depth) };
+  });
+}
+
+function codeVersion(job, run, cwd, cmd) {
+  const commit = gitOut(["rev-parse", "--short=12", "HEAD"]);
+  if (!commit) return { available: false, reason: "git 不可用或项目不是 git 仓库" };
+  const lines = (gitOut(["status", "--porcelain", "--untracked-files=normal"]) || "").split("\n").filter(Boolean);
+  const dirtyFiles = lines.filter((l) => !l.startsWith("??")).map((l) => l.slice(3));
+  const untracked = lines.filter((l) => l.startsWith("??")).map((l) => l.slice(3));
+  let patch = null;
+  if (dirtyFiles.length) {
+    const d = gitOut(["diff", "HEAD"]);
+    if (d) {
+      patch = path.join(RUNS_DIR, `${run.runId}.patch`);
+      try {
+        fs.writeFileSync(patch, d.slice(0, 4 * 1024 * 1024) + "\n");
+      } catch {
+        patch = null;
+      }
+    }
+  }
+  // 从展开后的命令里找脚本（${PROJ} 已是绝对路径，可能含空格；dataclose 作业是相对 cwd 的路径）
+  const q = String(cmd).match(/"([^"]*(?:scripts|projects)\/[^"]+\.(?:py|sh))"/);
+  const u = q ? null : String(cmd).match(/(\S*(?:scripts|projects)\/\S+\.(?:py|sh))/);
+  const rawScript = q ? q[1] : u ? u[1] : null;
+  const scriptAbs = rawScript ? path.resolve(cwd, rawScript) : null;
+  const inRepo = scriptAbs ? !path.relative(ROOT, scriptAbs).startsWith("..") : null;
+  return {
+    available: true,
+    commit,
+    dirty: dirtyFiles.length > 0,
+    dirtyFiles: dirtyFiles.slice(0, 50),
+    untracked: untracked.slice(0, 50).map((f) => ({ path: f, sha: sha1File(path.join(ROOT, f)) })),
+    patch: patch ? path.relative(ROOT, patch) : null,
+    script: scriptAbs ? (inRepo ? path.relative(ROOT, scriptAbs) : scriptAbs) : null,
+    scriptSha: scriptAbs ? sha1File(scriptAbs) : null,
+    scriptInRepo: inRepo,
+    jobsSha: sha1File(path.join(ROOT, "jobs.js")),
+    serverCommit: SERVER_CODE.commit,
+    serverStartedAt: SERVER_CODE.at,
+    serverStale: Boolean(SERVER_CODE.commit && SERVER_CODE.commit !== commit),
+  };
+}
+function codeTag(code) {
+  if (!code) return "未记录（早于版本绑定）";
+  if (!code.available) return `未记录（${code.reason || "git 不可用"}）`;
+  const short = String(code.commit).slice(0, 7);
+  const dirty = code.dirty ? ` + 未提交 ${code.dirtyFiles.length} 个文件${code.patch ? "（patch 已存）" : ""}` : "（干净）";
+  const stale = code.serverStale ? " · ⚠ 服务启动后有新提交，作业定义/结论规则仍是启动时版本，请重启服务" : "";
+  const ext = code.scriptInRepo === false ? ` · 脚本在仓库外（sha ${code.scriptSha || "—"}）` : "";
+  return short + dirty + ext + stale;
 }
 
 // 输入在日志/报告/资产 note 里的统一写法：版本 + 实际来源
@@ -1931,7 +2118,7 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     const requested = String(rawReq || (inp.optional && !inp.defaultLatest ? "none" : "latest")).trim();
     if (inp.optional && (requested === "none" || requested === "")) {
       out.env[`IN_${inp.key.toUpperCase()}`] = "";
-      out.list.push({ key: inp.key, label: inp.label || inp.key, node: inp.node, version: null, assetId: null, requested: "none", source: "unused", path: "" });
+      out.list.push({ key: inp.key, label: inp.label || inp.key, node: inp.node, role: inp.role || null, optional: true, version: null, assetId: null, requested: "none", source: "unused", path: "" });
       continue;
     }
     // inp.asset 指定优先资产名（同一节点一次运行可能产出多个资产：数据集目录 + 报告 + 表）
@@ -1985,6 +2172,12 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     if (!resolved && !inp.optional) {
       throw new Error(`输入 ${inp.key}（节点 ${inp.node}）没有可用快照，也没有实时产物 ${inp.fallback || ""}`);
     }
+    if (!resolved && inp.optional) {
+      // 可选输入（含 defaultLatest）没有任何可用版本：按「未使用」记录，不注入路径
+      out.env[`IN_${inp.key.toUpperCase()}`] = "";
+      out.list.push({ key: inp.key, label: inp.label || inp.key, node: inp.node, role: inp.role || null, optional: true, version: null, assetId: null, requested, source: "unused", path: "" });
+      continue;
+    }
     const envKey = `IN_${inp.key.toUpperCase()}`;
     let finalPath = resolved || "";
     // weights 类输入：把目录解析成具体权重文件（供 --weights 直接用）
@@ -1998,26 +2191,49 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
       key: inp.key,
       label: inp.label || inp.key,
       node: inp.node,
+      role: inp.role || null,
+      optional: Boolean(inp.optional),
       version: chosen ? chosen.version : null,
       assetId: chosen ? chosen.id : null,
+      asset: chosen ? chosen.name : null,
       requested,
       source,
       path: finalPath ? path.relative(ROOT, finalPath) : "",
       runId: chosen ? chosen.runId : null,
       supersedes: inp.supersedes || null,
+      upstream: upstreamOf(chosen ? chosen.runId : null, 2),
     });
   }
-  // 血缘一致性：取代型输入生效时，被取代输入以它的上游版本为准
+  // 同角色互斥：同一角色（如 dataset）一次运行只能有一个可选输入生效
+  const byRole = {};
+  for (const i of out.list) {
+    if (!i.role) continue;
+    (byRole[i.role] = byRole[i.role] || []).push(i);
+  }
+  for (const [role, arr] of Object.entries(byRole)) {
+    const active = arr.filter((i) => i.optional && i.source !== "unused" && i.path);
+    if (active.length > 1) {
+      throw new Error(`输入冲突：${active.map((i) => `${i.key}=v${i.version}`).join("、")} 同属「${role}」角色，一次运行只能选一个`);
+    }
+  }
+  // 取代：生效的可选输入取代同角色的必选输入（或显式 supersedes 指定的输入），
+  // 并把被取代输入改写为它的上游真实版本，保证「报告写的输入 = 实际用的数据」
   for (const sup of out.list) {
-    if (!sup.supersedes || sup.source === "unused" || !sup.path) continue;
-    const target = out.list.find((x) => x.key === sup.supersedes);
+    if (sup.source === "unused" || !sup.path) continue;
+    let target = null;
+    if (sup.supersedes) target = out.list.find((x) => x.key === sup.supersedes);
+    else if (sup.optional && sup.role) target = out.list.find((x) => x !== sup && x.role === sup.role && !x.optional);
     if (!target) continue;
     const upRun = state.runs.find((r) => r.runId === sup.runId);
-    const upIn = upRun && (upRun.inputs || []).find((x) => x.key === sup.supersedes);
+    const upInputs = (upRun && upRun.inputs) || [];
+    const upIn =
+      upInputs.find((x) => x.role && x.role === (sup.role || target.role) && x.source !== "unused") ||
+      upInputs.find((x) => x.key === target.key && x.source !== "unused") ||
+      ((sup.role || target.role) === "dataset" ? upInputs.find((x) => ["dataset", "base"].includes(x.key) && x.source !== "unused") : null);
     const upVer = upIn ? upIn.version : null;
     if (target.requested !== "latest" && upVer && target.version !== upVer) {
       throw new Error(
-        `输入冲突：${sup.key}=v${sup.version} 来自 ${sup.supersedes}=v${upVer}，与显式选择的 ${sup.supersedes}=v${target.version} 不一致。请改选 ${sup.supersedes}=v${upVer}（或 latest），或不使用 ${sup.key}`
+        `输入冲突：${sup.key}=v${sup.version} 来自 ${target.key}=v${upVer}，与显式选择的 ${target.key}=v${target.version} 不一致。请改选 ${target.key}=v${upVer}（或 latest），或不使用 ${sup.key}`
       );
     }
     target.version = upVer;
@@ -2025,6 +2241,8 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     target.via = `${sup.key}=v${sup.version}`;
     target.path = sup.path;
     target.assetId = upIn ? upIn.assetId : target.assetId;
+    target.runId = upIn ? upIn.runId || null : null;
+    target.upstream = [];
   }
   return out;
 }

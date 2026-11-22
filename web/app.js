@@ -208,6 +208,19 @@ function inputTagJS(i) {
 function effInputs(list) {
   return (list || []).filter((i) => i && i.source !== "unused");
 }
+// 运行绑定的代码版本：commit + 是否有未提交改动 + 服务是否过期
+function codeTagJS(code) {
+  if (!code) return "未记录（早于版本绑定）";
+  if (code.available === false) return `未记录（${code.reason || "git 不可用"}）`;
+  const short = String(code.commit || "").slice(0, 7);
+  const dirty = code.dirty ? ` + 未提交 ${(code.dirtyFiles || []).length || ""} 个文件${code.patch ? "（patch 已存）" : ""}` : "（干净）";
+  const ext = code.scriptInRepo === false ? ` · 脚本在仓库外 sha ${code.scriptSha || "—"}` : "";
+  return short + dirty + ext + (code.serverStale ? " · ⚠ 服务未重启（规则可能是旧版）" : "");
+}
+function upstreamTagJS(i) {
+  const up = (i && i.upstream) || [];
+  return up.length ? `（上游：${up.map((u) => `${u.key}=${inputTagJS(u)}`).join(" · ")}）` : "";
+}
 function stageTitleOf(id) {
   const s = STAGES.find((x) => x.id === id);
   return s ? `${s.code} ${s.name}` : id || "";
@@ -627,7 +640,9 @@ function jobCardHTML(job) {
   const needsTitles = (job.needs || []).map((id) => (state.jobs.find((j) => j.id === id) || {}).title || id);
   const lastLine = last
     ? last.status === "success"
-      ? `上次运行 ${hhmmss(last.startedAt)} 成功 · ${fmtDur(elapsed(last))}`
+      ? last.gateFailed
+        ? `上次运行 ${hhmmss(last.startedAt)} 完成 · 门禁判定不通过 · ${fmtDur(elapsed(last))}`
+        : `上次运行 ${hhmmss(last.startedAt)} 成功 · ${fmtDur(elapsed(last))}`
       : last.status === "error"
         ? `上次运行 ${hhmmss(last.startedAt)} 失败${last.exitCode != null ? ` · 退出码 ${last.exitCode}` : " · 已中断"}${last.note ? `（${esc(last.note)}）` : ""}`
         : `正在运行 · ${fmtDur(elapsed(last))}`
@@ -2208,24 +2223,30 @@ async function loadEvalData() {
       .filter((a) => a.node === node && (name ? a.name === name : true))
       .sort((x, y) => (y.version || 0) - (x.version || 0))[0] || null;
   const out = { projectId: pid, metrics: null, compare: null, contamination: null, regression: null, cocoMap: null, sim: null };
-  const readRel = async (a, rel) => (a ? fetchJsonOrNull(`/api/assets/${a.id}/file?rel=${encodeURIComponent(rel)}`) : null);
-  const driveA = latest("sim.drive", "sim");
-  const armA = latest("sim.arm", "sim");
-  const bcA = latest("sim.bc_arm", "sim");
-  if (driveA || armA || bcA) {
-    try {
-      out.sim = { drive: await readRel(driveA, "sim_drive.json"), arm: await readRel(armA, "sim_arm.json"), bc: await readRel(bcA, "sim_bc_arm.json") };
-    } catch {
-      out.sim = null;
-    }
+  const readRel = async (a, rel) =>
+    a ? fetchJsonOrNull(rel ? `/api/assets/${a.id}/file?rel=${encodeURIComponent(rel)}` : `/api/assets/${a.id}/file`) : null;
+  // 按节点取最新版本：新口径是「每个作业只写自己的输出」（文件资产或独立子目录），旧版本是整目录资产
+  const readLatest = async (node, cands) => {
+    const names = new Map(cands);
+    const a = assets.filter((x) => x.node === node && names.has(x.name)).sort((x, y) => (y.version || 0) - (x.version || 0))[0] || null;
+    return a ? { v: await readRel(a, names.get(a.name)), a } : { v: null, a: null };
+  };
+  try {
+    const drive = await readLatest("sim.drive", [["sim_drive.json", ""], ["sim", "sim_drive.json"]]);
+    const arm = await readLatest("sim.arm", [["sim_arm.json", ""], ["sim", "sim_arm.json"]]);
+    const bc = await readLatest("sim.bc_arm", [["sim_bc_arm.json", ""], ["sim", "sim_bc_arm.json"]]);
+    out.sim = drive.v || arm.v || bc.v ? { drive: drive.v, arm: arm.v, bc: bc.v } : null;
+  } catch {
+    out.sim = null;
   }
   try {
-    out.metrics = await readRel(latest("eval.metrics", "eval"), "metrics.json");
-    out.compare = await readRel(latest("eval.compare", "eval"), "compare.json");
-    out.contamination = await readRel(latest("eval.contamination", "eval"), "contamination.json");
-    out.regression = await readRel(latest("eval.regression", "eval"), "regression.json");
-    out.cocoMap = await readRel(latest("eval.coco-map", "eval"), "coco_metrics.json");
-    out.assetId = (out.cocoMap && latest("eval.coco-map", "eval") && latest("eval.coco-map", "eval").id) || null;
+    out.metrics = (await readLatest("eval.metrics", [["metrics.json", ""], ["eval", "metrics.json"]])).v;
+    out.compare = (await readLatest("eval.compare", [["compare.json", ""], ["eval", "compare.json"]])).v;
+    out.contamination = (await readLatest("eval.contamination", [["contamination.json", ""], ["eval", "contamination.json"]])).v;
+    out.regression = (await readLatest("eval.regression", [["gate", "regression.json"], ["eval", "regression.json"]])).v;
+    const coco = await readLatest("eval.coco-map", [["coco", "coco_metrics.json"], ["eval", "coco_metrics.json"]]);
+    out.cocoMap = coco.v;
+    out.assetId = (coco.v && coco.a && coco.a.id) || null;
   } catch (e) {
     out.error = e.message;
   }
@@ -2471,8 +2492,9 @@ async function loadRunLog(runId) {
       : "";
     const effIn = effInputs(run.inputs);
     const runInputs = effIn.length ? `<span>输入 ${esc(effIn.map((i) => `${i.key}=${inputTagJS(i)}`).join(" · "))}</span>` : "";
+    const runCode = `<span title="${esc((run.code && run.code.patch) || "")}">代码 ${esc(codeTagJS(run.code))}</span>`;
     document.getElementById("drawer-meta").innerHTML =
-      `<span>${esc(run.runId)}</span><span>${esc(stageTitleOf(run.stage))}</span><span>${hhmmss(run.startedAt)} 开始</span>${params}${runInputs}<span class="${run.status === "running" ? "chip chip-run" : run.status === "success" ? "chip" : "chip chip-err"}" data-run-status>${statusText(run.status)}</span>`;
+      `<span>${esc(run.runId)}</span><span>${esc(stageTitleOf(run.stage))}</span><span>${hhmmss(run.startedAt)} 开始</span>${params}${runInputs}${runCode}<span class="${run.status === "running" ? "chip chip-run" : run.status === "success" ? (run.gateFailed ? "chip chip-warn" : "chip") : "chip chip-err"}" data-run-status>${run.gateFailed ? "完成 · 门禁不通过" : statusText(run.status)}</span>`;
     logEl.innerHTML = "";
     if (d.logTail) appendLog(d.logTail);
     renderDrawerFoot(run);
@@ -2860,7 +2882,7 @@ function viewRunReport(runId) {
     ${caveats ? `<h3 class="section-title">边界与注意事项</h3><ul class="caveat-list">${caveats}</ul>` : ""}
     ${actions ? `<h3 class="section-title">下一步</h3><div class="report-actions">${actions}</div>` : ""}
     <h2 class="section-title">证据</h2>
-    <div class="report-evidence">runId: ${esc(c.runId)}<br>${effInputs(c.inputs).map((i) => `${esc(i.key)}=${esc(inputTagJS(i))}${i.path ? `（${esc(i.path)}）` : ""}`).join("<br>")}${c.resolvedCmd || run.resolvedCmd ? `<br>实际命令：${esc(c.resolvedCmd || run.resolvedCmd)}` : ""}</div>
+    <div class="report-evidence">runId: ${esc(c.runId)}<br>${effInputs(c.inputs).map((i) => `${esc(i.key)}=${esc(inputTagJS(i))}${esc(upstreamTagJS(i))}${i.path ? `（${esc(i.path)}）` : ""}`).join("<br>")}<br>代码：${esc(codeTagJS(c.code || run.code))}${(c.code || run.code || {}).patch ? `（${esc((c.code || run.code).patch)}）` : ""}${c.resolvedCmd || run.resolvedCmd ? `<br>实际命令：${esc(c.resolvedCmd || run.resolvedCmd)}` : ""}</div>
     <div class="report-actions">
       <a class="btn" href="/api/runs/${esc(c.runId)}/report.html" target="_blank" rel="noopener">导出独立 HTML 报告</a>
       <button class="btn btn-quiet" type="button" data-open-run="${esc(c.runId)}">查看运行日志</button>

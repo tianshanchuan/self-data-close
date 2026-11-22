@@ -61,7 +61,8 @@ def main():
     ap.add_argument("--conf", type=float, default=0.001)
     ap.add_argument("--iou", type=float, default=0.6)
     ap.add_argument("--imgsz", type=int, default=0, help="推理分辨率；0 = 跟随微调训练分辨率（无则 640）")
-    ap.add_argument("--boot", type=int, default=300, help="bootstrap 重抽样次数（0=不做 CI）")
+    ap.add_argument("--boot", type=int, default=1000, help="bootstrap 重抽样次数（0=不做 CI）；快速精确实现，1000 轮约数秒")
+    ap.add_argument("--batch", type=int, default=16, help="推理批大小")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
@@ -97,17 +98,19 @@ def main():
         except OSError:
             pass
         meta_key = f"{dkey}|{label}|{wpath}|{mt}|{imgsz}|{args.conf}|{args.iou}"
+        cache_keys[label] = meta_key
         cache = preds_cache_path(cache_dir, label)
         cached = load_preds_cache(cache, meta_key)
         if cached is not None:
             print(f"复用预测缓存：{os.path.basename(cache)}（{len(cached)} 个框，跳过推理）")
             return cached, 0
         model = YOLO(wpath)
-        preds, skipped = predict_model(model, coco_gt, img_dir, name2id, imgsz, args.conf, args.iou, device, label)
+        preds, skipped = predict_model(model, coco_gt, img_dir, name2id, imgsz, args.conf, args.iou, device, label, batch=args.batch)
         save_preds_cache(cache, meta_key, preds)
         print(f"推理完成：{label} {len(preds)} 个框（跳过未映射类 {skipped} 条），缓存 {os.path.basename(cache)}")
         return preds, skipped
 
+    cache_keys = {}
     results = []
     preds_ft = None
     if weights:
@@ -142,12 +145,18 @@ def main():
         delta = {"mAP50": round(fine["mAP50"] - base["mAP50"], 4), "mAP50-95": round(fine["mAP50-95"] - base["mAP50-95"], 4)}
         print(f"微调 vs 预训练：ΔmAP@0.5 = {delta['mAP50']:+.4f}，ΔmAP@0.5:0.95 = {delta['mAP50-95']:+.4f}")
         if args.boot and preds_ft:
-            print(f"bootstrap CI（{args.boot} 轮，seed={args.seed}，按图像配对重抽样）…")
-            delta_ci = bootstrap_ci(coco_gt, preds_ft, preds_pt, n_boot=args.boot, seed=args.seed)
+            print(f"bootstrap CI（{args.boot} 轮，seed={args.seed}，按图像配对重抽样，快速精确实现）…")
+            tb = time.time()
+            delta_ci = bootstrap_ci(coco_gt, preds_ft, preds_pt, n_boot=args.boot, seed=args.seed,
+                                    check_cocoeval={"ft": fine["mAP50"], "pt": base["mAP50"]})
             if delta_ci:
+                d = delta_ci["delta"]
                 ci = delta_ci["mAP50"]["delta"]
-                print(f"ΔmAP50 95% CI = [{ci[0]:+.4f}, {ci[1]:+.4f}]（{delta_ci.get('n_boot')} 轮）")
-                delta_ci["note"] = "按图像配对 bootstrap；CI 跨 0 表示无显著差异"
+                print(f"ΔmAP50 95% CI = [{ci[0]:+.4f}, {ci[1]:+.4f}]（{d['method']}，{delta_ci.get('n_boot')} 轮，{time.time() - tb:.1f}s）"
+                      f"；点估计 {d['point']:+.4f} {'∈' if ci[0] <= d['point'] <= ci[1] else '∉'} CI；bootstrap 偏差 {d['bias']:+.4f}")
+                sc = delta_ci.get("selfCheck") or {}
+                print(f"自检：快速实现点估计 vs COCOeval 最大差 {sc.get('maxAbsDiff')}（{'一致' if sc.get('ok') else '不一致，CI 不可信'}）")
+                delta_ci["note"] = "按图像配对 bootstrap（一次匹配、按抽中次数加权重算 PR）；CI 跨 0 表示无显著差异"
 
     per_class = []
     for cid, name in id2name.items():
@@ -176,6 +185,8 @@ def main():
         "delta_ci": delta_ci,
         "per_class": per_class,
         "fine_tuned_meta": meta,
+        "cache_keys": cache_keys,
+        "inputs": {"run_id": os.environ.get("SDC_RUN_ID", ""), "weights": weights or "", "dataset_key": dkey},
         "cost": {"elapsedMs": int((time.time() - t0) * 1000), "images": len(imgs),
                  "imagesPerSecond": round(len(imgs) / max(0.001, (time.time() - t0)), 2)},
     }

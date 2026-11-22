@@ -59,6 +59,15 @@ function metric(labelZh, labelEn, value, opts = {}) {
   };
 }
 
+// 产物路径：优先新目录（每个作业只写自己的输出子目录），兼容旧版本的共享目录
+function pick(art, ...cands) {
+  for (const rel of cands) {
+    const f = path.join(art, ...rel);
+    if (fs.existsSync(f)) return f;
+  }
+  return path.join(art, ...cands[0]);
+}
+
 function chart(id, spec) {
   return Object.assign({ id }, spec);
 }
@@ -98,8 +107,8 @@ BUILDERS["data.coco"] = (art) => {
   };
 };
 
-BUILDERS["dataset.coco"] = (art) => {
-  const rep = readJson(path.join(art, "coco_dataset", "build_report.json"));
+BUILDERS["dataset.coco"] = (art, run, sub) => {
+  const rep = readJson(path.join(art, sub || "coco_dataset", "build_report.json"));
   if (!rep) return null;
   const tr = rep.train || {};
   const va = rep.val || {};
@@ -109,10 +118,15 @@ BUILDERS["dataset.coco"] = (art) => {
   const verdict = valMissing ? "warn" : (te.images && te.images < 60 ? "warn" : "pass");
   const mode = rep.mode || "build";
   const baseName = rep.base ? String(rep.base).split("/").slice(-2, -1)[0] || String(rep.base).split("/").pop() : "";
+  const baseIn = ((run && run.inputs) || []).find((i) => (i.key === "baseext" || i.key === "base") && i.source !== "unused") || null;
+  const poolName = rep.add_pool ? String(rep.add_pool).split("/").pop() : "";
+  const extendZh = `${sub === "coco_dataset_rand" ? "随机对照扩展" : "定向扩展"}：基准 ${baseIn ? `${baseIn.key === "baseext" ? "扩展集" : "dataset"} v${baseIn.version}` : "上一版"}（${(rep.images || 0) - (rep.added || 0)} 图）+ 追加 ${rep.added || 0} 张（来源 ${poolName || "—"}）→ ${rep.images} 图`;
   return {
     verdict,
     headline: L(
-      `建集 ${rep.images} 图（${mode === "extend" ? `定向追加 ${rep.added || 0} 张` : "全量"}），train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}`,
+      mode === "extend"
+        ? `${extendZh}，train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}（test/val 固定）`
+        : `建集 ${rep.images} 图（全量），train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}`,
       `Dataset ${mode === "extend" ? `extended (+${rep.added || 0} targeted)` : "built"}: ${rep.images} images, train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}`
     ),
     metrics: [
@@ -500,7 +514,7 @@ BUILDERS["train.yolo-ft"] = (art) => {
 };
 
 BUILDERS["eval.coco-map"] = (art) => {
-  const m = readJson(path.join(art, "eval", "coco_metrics.json"));
+  const m = readJson(pick(art, ["eval", "coco", "coco_metrics.json"], ["eval", "coco_metrics.json"]));
   if (!m || !Array.isArray(m.results)) return null;
   const ft = m.results.find((r) => r.label === "fine_tuned");
   const pt = m.results.find((r) => r.label === "pretrained");
@@ -574,6 +588,14 @@ BUILDERS["eval.coco-map"] = (art) => {
       `On ${m.images || 0} test images: fine-tuned mAP50=${num(ft && ft.mAP50, 3)}, mAP50-95=${num(ft && (ft.mAP50_95 != null ? ft.mAP50_95 : ft["mAP50-95"]), 3)}; pretrained mAP50=${num(pt && pt.mAP50, 3)}. Δ=${num(d50, 3)}${ci ? `, bootstrap 95% CI [${num(ci[0], 4)}, ${num(ci[1], 4)}] (${nBoot} resamples)` : " (no CI)"}. ${ci ? (ci[0] > 0 ? "The interval is entirely above 0: significant improvement." : ci[1] < 0 ? "The interval is entirely below 0: significant regression." : "The interval crosses 0: no significant difference on this test set; expand the test set or inspect slices instead of declaring pass/fail.") : "Without CI, differences within ±0.02 may be noise."}`
     ),
     caveats: [
+      ...(((m.delta_ci || {}).delta) ? [L(
+        `CI 方法：${(m.delta_ci.delta.method === "basic" ? "basic（百分位区间未包含点估计，已改用 basic）" : "百分位")}；bootstrap 偏差 ${num(m.delta_ci.delta.bias, 4)}；${m.delta_ci.n_boot || "—"} 轮。`,
+        `CI method: ${m.delta_ci.delta.method}; bootstrap bias ${num(m.delta_ci.delta.bias, 4)}; ${m.delta_ci.n_boot || "—"} resamples.`
+      )] : []),
+      ...(((m.delta_ci || {}).selfCheck && !m.delta_ci.selfCheck.ok) ? [L(
+        `自检失败：快速实现点估计与 COCOeval 相差 ${m.delta_ci.selfCheck.maxAbsDiff}，CI 不可信。`,
+        "Self-check failed: fast AP differs from COCOeval; CI is not trustworthy."
+      )] : []),
       m.images && m.images < 60 ? L("测试集偏小（<60 张），CI 宽、结论不稳。", "Test split is small (<60); CI is wide and conclusions are unstable.") : L("Δ 为单一 mAP 汇总，业务精度/漏检成本需要单独看切片。", "Δ is an aggregate; business accuracy or miss-cost needs slice-level analysis."),
     ],
     nextActions: [
@@ -625,7 +647,7 @@ BUILDERS["eval.contamination"] = (art) => {
 };
 
 BUILDERS["eval.regression"] = (art) => {
-  const r = readJson(path.join(art, "eval", "regression.json"));
+  const r = readJson(pick(art, ["eval", "gate", "regression.json"], ["eval", "regression.json"]));
   if (!r) return null;
   const passed = Boolean(r.passed);
   const rules = r.rules || [];
@@ -709,6 +731,8 @@ function buildConclusion(run, job) {
     startedAt: run.startedAt || null,
     endedAt: run.endedAt || null,
     resolvedCmd: run.resolvedCmd || null,
+    code: run.code || null,
+    gateFailed: Boolean(run.gateFailed),
     generatedAt: new Date().toISOString(),
     engine: ENGINE,
   };
@@ -718,7 +742,7 @@ function buildConclusion(run, job) {
       // 门禁失败（exit 1）是预期结局而非崩溃：只要回归结果产物是本轮的，就用规则结论而不是通用失败
       if (run.jobId === "eval.regression") {
         try {
-          const reg = readJson(path.join(art, "eval", "regression.json"));
+          const reg = readJson(pick(art, ["eval", "gate", "regression.json"], ["eval", "regression.json"]));
           if (reg && Array.isArray(reg.rules) && reg.rules.length) {
             const body = BUILDERS["eval.regression"](art);
             if (body) {
@@ -733,8 +757,24 @@ function buildConclusion(run, job) {
       return Object.assign(base, failConclusion(run, job));
     }
     const fn = BUILDERS[run.jobId];
-    let body = fn ? fn(art) : null;
+    let body = fn ? fn(art, run) : null;
     if (!body) body = genericConclusion(run, job);
+    if (run.code && run.code.serverStale) {
+      body.caveats = (body.caveats || []).concat([
+        L(
+          `服务启动于 ${String(run.code.serverCommit || "").slice(0, 7)}，运行时代码已是 ${String(run.code.commit || "").slice(0, 7)}：作业定义与结论规则仍是启动时版本，请重启服务后重跑。`,
+          "The server started on an older commit; job definitions and conclusion rules are stale until restart."
+        ),
+      ]);
+    }
+    if (run.code && run.code.dirty) {
+      body.caveats = (body.caveats || []).concat([
+        L(
+          `运行时有 ${run.code.dirtyFiles.length} 个已跟踪文件未提交（${run.code.dirtyFiles.slice(0, 3).join("、")}${run.code.dirtyFiles.length > 3 ? "…" : ""}），已存 patch：${run.code.patch || "—"}。`,
+          `Ran with ${run.code.dirtyFiles.length} uncommitted tracked file(s); patch saved at ${run.code.patch || "—"}.`
+        ),
+      ]);
+    }
     const started = run.startedAt ? new Date(run.startedAt).getTime() : null;
     const ended = run.endedAt ? new Date(run.endedAt).getTime() : null;
     body.cost = Object.assign({}, body.cost || {}, {
@@ -746,14 +786,14 @@ function buildConclusion(run, job) {
   }
 }
 
-BUILDERS["dataset.extend"] = BUILDERS["dataset.coco"];
-BUILDERS["dataset.extend-rand"] = BUILDERS["dataset.coco"];
+BUILDERS["dataset.extend"] = (art, run) => BUILDERS["dataset.coco"](art, run, "coco_dataset_ext");
+BUILDERS["dataset.extend-rand"] = (art, run) => BUILDERS["dataset.coco"](art, run, "coco_dataset_rand");
 
 BUILDERS["eval.slices"] = (art) => {
-  const sl = readJson(path.join(art, "eval", "slices.json"));
+  const sl = readJson(pick(art, ["eval", "slices", "slices.json"], ["eval", "slices.json"]));
   if (!sl) return null;
   const rows = (sl.slices || []).filter((r) => r.slice !== "all");
-  const bad = (readLines(path.join(art, "eval", "badcases.jsonl"), 100000)).length;
+  const bad = (readLines(pick(art, ["eval", "slices", "badcases.jsonl"], ["eval", "badcases.jsonl"]), 100000)).length;
   const weakest = rows.filter((r) => !r.insufficient && r.delta != null).slice().sort((a, b) => a.delta - b.delta)[0];
   const target = weakest ? weakest.slice : "";
   const failed = rows.filter((r) => !r.insufficient && r.delta != null && r.delta < 0);
@@ -844,14 +884,16 @@ BUILDERS["mine.hard"] = (art) => {
 };
 
 BUILDERS["loop.badcase-ledger"] = (art) => {
-  const rep = readJson(path.join(art, "loop", "loop_report.json"));
+  const rep = readJson(pick(art, ["loop", "ledger", "ledger_report.json"], ["loop", "loop_report.json"]));
   if (!rep) return null;
-  const ledger = (readLines(path.join(art, "loop", "ledger.jsonl"), 100000)).length;
+  const ledger = (readLines(pick(art, ["loop", "ledger", "ledger.jsonl"], ["loop", "ledger.jsonl"]), 100000)).length;
   const req = rep.requirement || {};
   return {
     verdict: ledger > 0 ? "warn" : "pass",
     headline: L(
-      `坏例台账 ${ledger} 条（评测 ${rep.badcase_eval || 0} + 仿真 ${rep.badcase_sim || 0}），目标切片 ${req.target_slice || "—"}`,
+      rep.new_rows != null
+        ? `坏例台账累计 ${ledger} 条（本轮坏例 ${rep.badcase_eval || 0} 张，新增 ${rep.new_rows} 条、复现 ${rep.repeat_rows || 0} 条）`
+        : `坏例台账 ${ledger} 条（评测 ${rep.badcase_eval || 0} + 仿真 ${rep.badcase_sim || 0}），目标切片 ${req.target_slice || "—"}`,
       `Bad-case ledger ${ledger} (eval ${rep.badcase_eval || 0} + sim ${rep.badcase_sim || 0}), target slice ${req.target_slice || "—"}`
     ),
     metrics: [
@@ -873,7 +915,7 @@ BUILDERS["loop.badcase-ledger"] = (art) => {
 };
 
 BUILDERS["loop.requirement"] = (art) => {
-  const req = readJson(path.join(art, "loop", "requirement.json"));
+  const req = readJson(pick(art, ["loop", "requirement", "requirement.json"], ["loop", "requirement.json"]));
   if (!req) return null;
   return {
     verdict: req.target_slice ? "warn" : "pass",
@@ -900,7 +942,7 @@ BUILDERS["loop.requirement"] = (art) => {
 };
 
 BUILDERS["loop.rounds"] = (art) => {
-  const rep = readJson(path.join(art, "loop", "rounds.json"));
+  const rep = readJson(pick(art, ["loop", "rounds", "rounds.json"], ["loop", "rounds.json"]));
   if (!rep || !Array.isArray(rep.rounds) || !rep.rounds.length) return null;
   const rounds = rep.rounds;
   const last = rounds[rounds.length - 1];
@@ -917,7 +959,7 @@ BUILDERS["loop.rounds"] = (art) => {
       metric("门禁", "Gate", last.gate && last.gate.passed ? "通过" : "未通过", { display: last.gate && last.gate.passed ? "通过" : "未通过", good: Boolean(last.gate && last.gate.passed) }),
     ],
     interpretation: L(
-      `已累计 ${rounds.length} 轮闭环记录，最近一轮：数据集 ${last.dataset && last.dataset.images ? last.dataset.images : "—"} 图，训练 ${last.train && last.train.epochs ? last.train.epochs : "—"} epoch，整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}。曲线看趋势：目标切片是否在持续提升、整体是否不退化、门禁是否稳定通过——这三条就是“数据闭环有效”的证据。`,
+      `已累计 ${rounds.length} 轮闭环记录，最近一轮：训练集 ${last.train_dataset ? `${last.train_dataset.label || "—"}（${last.train_dataset.images || "—"} 图${last.train_dataset.added ? `，含追加 ${last.train_dataset.added} 张` : ""}）` : (last.dataset && last.dataset.images ? last.dataset.images + " 图" : "—")}，训练 ${last.train && (last.train.epochs_ran || last.train.epochs) ? (last.train.epochs_ran || last.train.epochs) : "—"} epoch，整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}。曲线看趋势：目标切片是否在持续提升、整体是否不退化、门禁是否稳定通过——这三条就是“数据闭环有效”的证据。`,
       `${rounds.length} rounds recorded. Latest: ${last.dataset && last.dataset.images ? last.dataset.images : "—"} images, ${last.train && last.train.epochs ? last.train.epochs : "—"} epochs, overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}. Trends across rounds are the evidence that the loop works.`
     ),
     caveats: [L("轮次曲线依赖每轮 test 固定；换测试集后曲线要重建。", "Rounds rely on a fixed test set; rebuild the curve if the test set changes.")],

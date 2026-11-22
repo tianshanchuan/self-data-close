@@ -9,6 +9,12 @@
 - random：随机抽样同样数量（对照组）。
 
 注意：COCO 候选图自带 GT —— 这里是模拟「挖掘 → 标注回填」流程，真实业务中该步后接人工标注。
+
+第三档修复：
+- 需求单驱动：--requirement 给出目标切片时，目标切片对应的规则优先占满名额，不足再按其它规则/不确定性补齐；
+- 随机对照从「全部候选」独立抽样（允许与难例池重叠），不再先剔除难例——否则对照组被系统性变简单，夸大定向收益；
+- 多轮：--dataset 可以是上一轮扩展集，其 manifest 已包含整条血缘链的图，自动排除；
+- 不确定性推理批量化。
 """
 import argparse
 import json
@@ -38,6 +44,8 @@ def main():
     ap.add_argument("--pool-limit", type=int, default=800, help="参与不确定性推理的候选图上限（控制耗时）")
     ap.add_argument("--add-n", type=int, default=300, help="难例池目标数量")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--requirement", default="", help="loop.requirement 版本目录或 requirement.json（可选）")
+    ap.add_argument("--batch", type=int, default=16)
     args = ap.parse_args()
 
     import numpy as np
@@ -88,26 +96,47 @@ def main():
     model = YOLO(args.weights)
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
     uncertain, inferred = [], 0
-    for im in pool:
-        p = os.path.join(img_root, im["file_name"])
-        if not os.path.isfile(p):
-            continue
+    items = [(im["id"], os.path.join(img_root, im["file_name"])) for im in pool]
+    items = [(i, p) for i, p in items if os.path.isfile(p)]
+    bs = max(1, args.batch)
+    for k in range(0, len(items), bs):
+        chunk = items[k:k + bs]
         try:
-            res = model.predict(p, conf=0.2, iou=0.6, imgsz=640, verbose=False, device=dev)
-        except Exception:
+            res = model.predict([p for _, p in chunk], conf=0.2, iou=0.6, imgsz=640, verbose=False, device=dev, batch=len(chunk))
+        except Exception:  # noqa: BLE001
             continue
-        inferred += 1
-        if not res or res[0].boxes is None:
-            continue
-        n = len(res[0].boxes)
-        maxc = float(res[0].boxes.conf.max().item()) if n else 0.0
-        if 0.2 <= maxc <= 0.5 or n >= 12:
-            uncertain.append(im["id"])
+        for (iid, _), r in zip(chunk, res or []):
+            inferred += 1
+            if r is None or r.boxes is None:
+                continue
+            n = len(r.boxes)
+            maxc = float(r.boxes.conf.max().item()) if n else 0.0
+            if 0.2 <= maxc <= 0.5 or n >= 12:
+                uncertain.append(iid)
     print(f"不确定性：推理 {inferred} 张，命中 {len(uncertain)} 张（{time.time() - t0:.1f}s）")
 
+    req = {}
+    if args.requirement:
+        rp = os.path.join(args.requirement, "requirement.json") if os.path.isdir(args.requirement) else args.requirement
+        try:
+            req = json.load(open(rp, encoding="utf-8"))
+        except (OSError, ValueError):
+            req = {}
+    target = (req or {}).get("target_slice") or ""
+    slice_to_rule = {"crowded": "rule-crowded", "low_light": "rule-lowlight", "kitchen": "rule-class", "traffic": "rule-class"}
+    order = [("rule-crowded", rule_hits["crowded"]), ("rule-lowlight", rule_hits["lowlight"]),
+             ("rule-class", rule_hits["class"]), ("uncertainty", uncertain)]
+    first = slice_to_rule.get(target)
+    if first:
+        order.sort(key=lambda x: 0 if x[0] == first else 1)
+    elif target in ("small", "medium", "large"):
+        # 面积切片：按候选图里该面积段目标数排序作为首选规则
+        lo, hi = {"small": (0, 32 * 32), "medium": (32 * 32, 96 * 96), "large": (96 * 96, 1e10)}[target]
+        area_hits = sorted((im["id"] for im in pool if any(lo <= a["area"] < hi for a in anns_by.get(im["id"], []))),
+                           key=lambda i: -sum(1 for a in anns_by.get(i, []) if lo <= a["area"] < hi))
+        order.insert(0, (f"rule-{target}", area_hits))
     picked, seen = [], set()
-    for strategy, ids in [("rule-crowded", rule_hits["crowded"]), ("rule-lowlight", rule_hits["lowlight"]),
-                          ("rule-class", rule_hits["class"]), ("uncertainty", uncertain)]:
+    for strategy, ids in order:
         for i in ids:
             if i in seen:
                 continue
@@ -122,12 +151,22 @@ def main():
             break
     picked = picked[: args.add_n]
     # 随机对照池：从未被难例策略选中的候选里随机抽同样数量
-    rest = [im for im in pool if im["id"] not in {x["image_id"] for x in picked}]
-    rng.shuffle(rest)
+    rest = list(pool)  # 从全部候选独立抽样（允许与难例池重叠），避免对照组被系统性变简单
+    random.Random(args.seed + 1).shuffle(rest)
     control = [{
         "image_id": int(im["id"]), "file_name": im["file_name"], "strategy": "random",
         "n_gt": len(anns_by.get(im["id"], [])),
     } for im in rest[: len(picked)]]
+    overlap = len({x["image_id"] for x in picked} & {x["image_id"] for x in control})
+    def dist(rows):
+        ids = [r["image_id"] for r in rows]
+        n = max(1, len(ids))
+        return {
+            "crowded": round(sum(1 for i in ids if i in set(rule_hits["crowded"])) / n, 3),
+            "lowlight": round(sum(1 for i in ids if i in set(rule_hits["lowlight"])) / n, 3),
+            "class": round(sum(1 for i in ids if i in set(rule_hits["class"])) / n, 3),
+            "avg_gt": round(sum(r["n_gt"] for r in rows) / n, 2),
+        }
 
     # 策略命中率与切片分布
     report = {
@@ -143,7 +182,12 @@ def main():
             "uncertainty": sum(1 for x in picked if x["strategy"] == "uncertainty"),
             "random": len(control),
         },
+        "byStrategyAll": dict(__import__("collections").Counter(x["strategy"] for x in picked)),
         "ruleHits": {k: len(v) for k, v in rule_hits.items()},
+        "requirement": {"target_slice": target or None, "rule_first": order[0][0] if order else None,
+                        "source": args.requirement or None},
+        "controlOverlap": overlap,
+        "sliceShare": {"hard": dist(picked), "control": dist(control)},
         "inferredPool": inferred,
         "cost": {"elapsedMs": int((time.time() - t0) * 1000), "imagesPerSecond": round(inferred / max(0.001, time.time() - t0), 2)},
         "note": "候选图来自 COCO val2017 且未入当前数据集；GT 已存在，此处模拟「挖掘→标注回填」",

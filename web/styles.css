@@ -1741,3 +1741,6 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
   border-color: var(--signal);
   color: var(--signal);
 }
+
+/* 门禁判定不通过（运行成功）：与运行失败区分 */
+.chip.chip-warn{color:var(--warn);border-color:var(--warn)}

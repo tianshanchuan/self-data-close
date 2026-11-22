@@ -63,7 +63,8 @@ def flatten_eval(eval_dir):
     except Exception:
         pass
     try:
-        c = json.load(open(os.path.join(eval_dir, "coco_metrics.json"), encoding="utf-8"))
+        cp = os.path.join(eval_dir, "coco", "coco_metrics.json")
+        c = json.load(open(cp if os.path.isfile(cp) else os.path.join(eval_dir, "coco_metrics.json"), encoding="utf-8"))
         for r in c.get("results") or []:
             for k in ("mAP50", "mAP50-95"):
                 v = r.get(k)
@@ -86,7 +87,8 @@ def flatten_eval(eval_dir):
     except Exception:
         pass
     try:
-        rg = json.load(open(os.path.join(eval_dir, "regression.json"), encoding="utf-8"))
+        gp = os.path.join(eval_dir, "gate", "regression.json")
+        rg = json.load(open(gp if os.path.isfile(gp) else os.path.join(eval_dir, "regression.json"), encoding="utf-8"))
         for k in ("delta", "threshold"):
             if num(rg.get(k)):
                 out.append({"source": "regression", "metric": k, "value": float(rg[k])})
