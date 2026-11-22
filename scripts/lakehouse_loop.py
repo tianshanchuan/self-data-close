@@ -16,7 +16,7 @@ import os
 import sys
 import time
 
-from _common import write_json_atomic
+from _common import normalize_input_dirs, write_json_atomic
 from _lake import LOOP_DDL, loop_ddl_sql, spark_sql, sql_str, trino_query
 
 
@@ -46,6 +46,18 @@ def sha_of(path):
         return ""
 
 
+def resolve_input(arg, fname, what):
+    """平台把资产解析成「文件」或「目录」都可能：两种都接受。
+    显式给了参数却找不到文件 → 直接失败（exit 2），不允许静默跳过（那会让运行显示成功但表没写）。"""
+    if not arg:
+        return ""
+    cand = arg if os.path.isfile(arg) else os.path.join(arg, fname)
+    if not os.path.isfile(cand):
+        print(f"{what} 输入找不到 {fname}：{arg}（既不是该文件，目录里也没有）——拒绝静默跳过")
+        sys.exit(2)
+    return cand
+
+
 def cols_of(table):
     return [c.strip().split(" ")[0] for c in LOOP_DDL[table].split(",")]
 
@@ -61,10 +73,13 @@ def main():
     ap.add_argument("--mining-file", default="", help="mine.hard 版本里的 hard_pool.jsonl（同目录还有 random_pool.jsonl 与 mining_report.json）")
     ap.add_argument("--rounds-dir", default="")
     ap.add_argument("--out", required=True)
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args(), names=["gate_dir"])
 
     t0 = time.time()
     now = time.strftime("%Y-%m-%d %H:%M:%S")
+    ledger_file = resolve_input(args.ledger_dir, "ledger.jsonl", "坏例台账")
+    rounds_file = resolve_input(args.rounds_dir, "rounds.json", "闭环轮次")
+    mining_file = resolve_input(args.mining_file, "hard_pool.jsonl", "难例挖掘")
     gate = load(os.path.join(args.gate_dir, "regression.json"))
     if not gate or not gate.get("metrics_sha1"):
         print("门禁结果缺失或早于版本绑定（没有 metrics_sha1），无法确定入湖口径")
@@ -108,8 +123,12 @@ def main():
     }]
     deletes.append(("gate_decisions", f"gate_key = {sql_str(gate_key)}"))
 
-    if args.ledger_dir:
-        led = load_jsonl(os.path.join(args.ledger_dir, "ledger.jsonl"))
+    empty = []
+    legacy_rounds = 0
+    if ledger_file:
+        led = load_jsonl(ledger_file)
+        if not led:
+            empty.append("badcase_ledger")
         if led:
             tables["badcase_ledger"] = [{
                 "image_id": r.get("image_id"), "file_name": r.get("file_name"), "hits": r.get("hits"), "missed": r.get("missed"),
@@ -117,10 +136,10 @@ def main():
                 "slices": ",".join(r.get("slices") or []), "first_seen": r.get("first_seen"), "last_seen": r.get("last_seen"), "loaded_at": now,
             } for r in led]
             deletes.append(("badcase_ledger", "true"))
-    if args.mining_file:
-        mdir = os.path.dirname(args.mining_file)
+    if mining_file:
+        mdir = os.path.dirname(mining_file)
         mrep = load(os.path.join(mdir, "mining_report.json")) or {}
-        mkey = sha_of(args.mining_file)
+        mkey = sha_of(mining_file)
         tgt = ((mrep.get("requirement") or {}).get("target_slice")) or None
         hx = []
         for pool, fn in (("hard", "hard_pool.jsonl"), ("random", "random_pool.jsonl")):
@@ -141,9 +160,15 @@ def main():
             "baseline_ci_lo": bc[0], "baseline_ci_hi": bc[1], "source_slices": req.get("source_slices"), "loaded_at": now,
         }]
         deletes.append(("requirements", f"req_key = {sql_str(rk)}"))
-    if args.rounds_dir:
-        rd = (load(os.path.join(args.rounds_dir, "rounds.json")) or {}).get("rounds") or []
-        if rd:
+    if rounds_file:
+        rd_all = (load(rounds_file) or {}).get("rounds") or []
+        # 与 loop_rounds.py 同口径：没有 key 的是第三档前的旧记录（重复记录、旧 bootstrap CI），不入湖
+        rd = [r for r in rd_all if r.get("key")]
+        legacy_rounds = len(rd_all) - len(rd)
+        if not rd_all:
+            empty.append("rounds")
+        else:
+            # 全量覆盖：即使本版有效轮次为 0，也写一张空表，清掉旧口径残留
             out = []
             for r in rd:
                 ev, ts, td = r.get("eval") or {}, r.get("target_slice") or {}, r.get("train_dataset") or {}
@@ -157,6 +182,8 @@ def main():
 
     files, sql = [], [loop_ddl_sql()]
     for t, rows in tables.items():
+        if not rows:
+            continue
         local = f"/tmp/sdc_loop_{t}.jsonl"
         cols = cols_of(t)
         with open(local, "w", encoding="utf-8") as f:
@@ -167,24 +194,33 @@ def main():
         if t in tables:
             sql.append(f"DELETE FROM demo.marts.{t} WHERE {cond};")
     for t in tables:
+        if not tables[t]:
+            continue
         sel = ", ".join(f"CAST({c} AS {ty}) AS {c}" for c, ty in zip(cols_of(t), types_of(t)))
         sql.append(f"CREATE OR REPLACE TEMPORARY VIEW sdc_loop_{t} USING json OPTIONS (path '/tmp/sdc_loop_{t}.jsonl');")
         sql.append(f"INSERT INTO demo.marts.{t} SELECT {sel} FROM sdc_loop_{t};")
     print(f"写入 marts：{', '.join(f'{t}={len(r)}' for t, r in tables.items())}")
+    if legacy_rounds:
+        print(f"  轮次看板里有 {legacy_rounds} 条旧口径记录（无评测指纹，第三档前生成）：不入湖；重跑 loop.rounds 生成新口径轮次")
     spark_sql("\n".join(sql), files=files, name="sdc_loop")
 
     verify = []
     keys = {"eval_runs": f"metrics_sha1 = {sql_str(msha)}", "eval_slices": f"metrics_sha1 = {sql_str(msha)}",
             "gate_decisions": f"gate_key = {sql_str(gate_key)}"}
+    # 按版本键删写的表按键回查；全量覆盖的表（台账、轮次）按全表回查
+    keys.update({t: cond for t, cond in deletes if cond != "true" and t not in keys})
     for t, rows in tables.items():
         cond = keys.get(t)
         n = trino_query(f"SELECT count(*) FROM iceberg.marts.{t}" + (f" WHERE {cond}" if cond else ""))[0][0]
         total = trino_query(f"SELECT count(*) FROM iceberg.marts.{t}")[0][0]
-        verify.append({"table": f"iceberg.marts.{t}", "written": len(rows), "rows": int(n), "rowsTotal": int(total), "ok": int(n) >= len(rows) if cond else int(total) == len(rows)})
+        verify.append({"table": f"iceberg.marts.{t}", "written": len(rows), "rows": int(n), "rowsTotal": int(total), "ok": int(n) == len(rows)})
     bad = [v for v in verify if not v["ok"]]
     report = {"task": "闭环产物入湖（marts）", "generatedAt": now, "metrics_sha1": msha, "gate_key": gate_key,
-              "tables": verify, "elapsedMs": int((time.time() - t0) * 1000)}
+              "inputs": {"ledger": ledger_file or None, "mining": mining_file or None, "rounds": rounds_file or None},
+              "emptyInputs": empty, "legacyRoundsSkipped": legacy_rounds, "tables": verify, "elapsedMs": int((time.time() - t0) * 1000)}
     write_json_atomic(args.out, report)
+    for t in empty:
+        print(f"  注意：{t} 的输入文件存在但为空，本次未写该表")
     for v in verify:
         print(f"  {v['table']:34s} 写入 {v['written']:5d} · 回查 {v['rows']:5d}（全表 {v['rowsTotal']}）{'' if v['ok'] else '  ✗ 不一致'}")
     if bad:

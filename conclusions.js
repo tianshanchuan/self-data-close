@@ -574,6 +574,8 @@ BUILDERS["eval.coco-map"] = (art) => {
   ];
   return {
     verdict,
+    // 供可信度检查使用：本次评测的训练/测试泄漏核对结果（旧评测没有这一项 → 视为未检查）
+    checks: { leakage: m.leakage || null },
     cost: {
       images: m.images || 0,
       elapsedMs: (m.cost && m.cost.elapsedMs) || 0,
@@ -694,13 +696,15 @@ BUILDERS["eval.regression"] = (art) => {
 };
 
 function genericConclusion(run, job) {
+  // 没有专属规则：只能证明「命令跑完了」，不能证明数据合格——判为「仅执行」，不计入通过
   return {
-    verdict: "pass",
-    headline: L(`「${job.title || run.jobTitle}」完成，产物已入账`, `"${job.title || run.jobTitle}" finished; artifacts registered`),
+    verdict: "done",
+    generic: true,
+    headline: L(`「${job.title || run.jobTitle}」执行完成（无数据结论）`, `"${job.title || run.jobTitle}" finished (no data conclusion)`),
     metrics: [],
     interpretation: L(
-      "该作业没有专属结论规则，本次运行按状态判定成功。可在数据台账中查看产物，或在报告中补充该作业的解读规则。",
-      "No dedicated conclusion rule for this job; success is inferred from the run status. Inspect artifacts in the ledger or add a builder for richer interpretation."
+      "该作业没有专属结论规则：平台只确认了命令执行成功（退出码 0），没有检查产物内容，因此不给「通过」判定，也不作为数据结论。可在数据台账中查看产物。",
+      "No dedicated conclusion rule: the platform only confirmed the command exited 0 and did not inspect the output, so this is not a PASS and not a data conclusion."
     ),
     caveats: [],
     nextActions: [],
@@ -766,6 +770,14 @@ function buildConclusion(run, job) {
     const fn = BUILDERS[run.jobId];
     let body = fn ? fn(art, run) : null;
     if (!body) body = genericConclusion(run, job);
+    if (job && job.kind === "demo") {
+      body.caveats = (body.caveats || []).concat([
+        L(
+          "这是演示卡：输入是模拟或合成数据，结论只说明流程能跑通，不代表真实数据质量或模型效果。",
+          "Demo card: inputs are simulated or synthetic; the result shows the flow works, not real data quality."
+        ),
+      ]);
+    }
     if (run.code && run.code.serverStale) {
       body.caveats = (body.caveats || []).concat([
         L(

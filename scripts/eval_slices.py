@@ -18,7 +18,7 @@ import os
 import sys
 import time
 
-from _common import write_json_atomic, write_jsonl_atomic
+from _common import normalize_input_dirs, write_json_atomic, write_jsonl_atomic
 from _coco_shared import bootstrap_ci, compute_slices, eval_slice, load_preds_cache, preds_cache_path, quiet, read_cache_key, sha1_file
 
 
@@ -89,7 +89,7 @@ def main():
     ap.add_argument("--boot", type=int, default=300, help="切片级 bootstrap 轮次（0=不算 CI）")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--min-n-gt", type=int, default=20, help="切片有效 GT 数低于该值标记 insufficient")
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args())
 
     t0 = time.time()
     metrics_path = os.path.join(args.eval_dir, "coco_metrics.json")

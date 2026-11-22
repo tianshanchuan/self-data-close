@@ -22,7 +22,7 @@ import os
 import random
 import time
 
-from _common import write_json_atomic, write_jsonl_atomic
+from _common import CROWDED_MIN_GT, LOWLIGHT_MAX_V, normalize_input_dirs, write_json_atomic, write_jsonl_atomic
 
 KITCHEN = {"knife", "fork", "spoon", "bowl", "wine glass", "cup", "bottle"}
 TRAFFIC = {"car", "bus", "truck", "traffic light", "motorcycle", "bicycle"}
@@ -46,7 +46,33 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--requirement", default="", help="loop.requirement 版本目录或 requirement.json（可选）")
     ap.add_argument("--batch", type=int, default=16)
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args())
+
+    # 需求单 ↔ 挖掘模型一致性：需求单描述的是「某个模型」的弱点，就必须用那个模型的不确定性来挖
+    req_lineage = "none"
+    if args.requirement:
+        rp0 = os.path.join(args.requirement, "requirement.json") if os.path.isdir(args.requirement) else args.requirement
+        try:
+            req0 = json.load(open(rp0, encoding="utf-8"))
+        except (OSError, ValueError):
+            req0 = None
+        if req0 is None:
+            raise SystemExit(f"需求单不可读：{rp0}")
+        src_w = req0.get("source_weights") or ""
+        if not src_w:
+            req_lineage = "missing"
+            print("⚠ 需求单没有记录来源模型（旧口径）：无法核对挖掘模型是否就是暴露该弱点的模型——建议按新链路重跑台账与需求单")
+        elif not os.path.isfile(src_w):
+            req_lineage = "source-missing"
+            print(f"⚠ 需求单来源权重已不存在：{src_w}")
+        else:
+            from _coco_shared import sha1_file
+
+            if sha1_file(src_w) != sha1_file(args.weights):
+                raise SystemExit(f"模型不一致：需求单来自评测 {req0.get('source_eval_run') or '—'} 的权重 {src_w}，"
+                                 f"本次挖掘用的是 {args.weights}——把挖掘的权重输入改成需求单来源的那个版本")
+            req_lineage = "ok"
+            print(f"需求单血缘：来源评测 {req0.get('source_eval_run') or '—'}，挖掘模型与其一致")
 
     import numpy as np
     import pyarrow.parquet as pq
@@ -74,7 +100,7 @@ def main():
         rule_hits[strategy] = []
     for im in pool:
         anns = anns_by.get(im["id"], [])
-        if len(anns) >= 15:
+        if len(anns) >= CROWDED_MIN_GT:
             rule_hits["crowded"].append(im["id"])
         v = None
         p = os.path.join(img_root, im["file_name"])
@@ -83,7 +109,7 @@ def main():
                 v = hsv_mean_v(p)
             except Exception:
                 v = None
-        if v is not None and v < 70:
+        if v is not None and v < LOWLIGHT_MAX_V:
             rule_hits["lowlight"].append(im["id"])
         cat_names = [cats.get(a["category_id"], "") for a in anns]
         if sum(1 for n in cat_names if n in KITCHEN | TRAFFIC) >= 3:
@@ -219,7 +245,7 @@ def main():
         "byStrategyAll": dict(__import__("collections").Counter(x["strategy"] for x in picked)),
         "ruleHits": {k: len(v) for k, v in rule_hits.items()},
         "requirement": {"target_slice": target or None, "rule_first": order[0][0] if order else None,
-                        "source": args.requirement or None},
+                        "source": args.requirement or None, "lineage": req_lineage},
         "controlOverlap": overlap,
         "sliceShare": {"hard": dist(picked), "control": dist(control)},
         "inferredPool": inferred,

@@ -194,7 +194,24 @@ const VERDICT = {
   warn: { cls: "warn", zh: "关注", en: "WARN" },
   fail: { cls: "fail", zh: "不达标", en: "FAIL" },
   insufficient: { cls: "insufficient", zh: "数据不足", en: "INSUFFICIENT" },
+  done: { cls: "done", zh: "仅执行", en: "DONE" },
 };
+// 可信度（服务端逐项核对链路后给出）：可信 / 部分可信 / 不可作结论 / 无数据结论
+const TRUST = {
+  trusted: { zh: "可信", tip: "六项检查全部满足" },
+  partial: { zh: "部分可信", tip: "有未满足项，见报告「可信度」一节" },
+  untrusted: { zh: "不可作结论", tip: "链路含演示数据、泄漏或未过门禁" },
+  none: { zh: "无数据结论", tip: "没有结论规则，只记录了执行成功" },
+};
+function trustBadge(level) {
+  const t = TRUST[level];
+  return t ? `<span class="badge trust-${esc(level)}" title="${esc(t.tip)}">${esc(t.zh)}</span>` : "";
+}
+function trustSectionHTML(tr) {
+  if (!tr) return "";
+  const ST = { ok: "✓", warn: "!", fail: "✗", na: "—" };
+  return `<div class="trust-box trust-${esc(tr.level)}"><div class="trust-head">可信度：${esc(tr.label || (TRUST[tr.level] || {}).zh || tr.level)}<span class="trust-sub">链路 ${esc(tr.chainRuns || 1)} 次运行 · 每次打开报告重新核对</span></div><ul>${(tr.checks || []).map((k) => `<li class="ck-${esc(k.status)}"><b>${ST[k.status] || "?"} ${esc(k.label)}</b>　${esc(k.detail)}</li>`).join("")}</ul></div>`;
+}
 
 // 输入的统一展示：未使用的可选输入不显示；经取代型输入生效的标注来源
 function inputTagJS(i) {
@@ -545,7 +562,7 @@ async function openConclusionDialog(runId, jobId) {
   const ai = c.llm || { status: "disabled" };
   const inputs = (c.inputs || []).map((i) => `${esc(i.key)}=${i.version ? "v" + i.version : "—"}`).join(" · ");
   const body = `<div class="concl-dialog">
-    <div class="concl-head">${verdictBadge(c.verdict)}<span class="concl-job">${esc(labelZh(c.jobTitle) || jobId || "")}</span></div>
+    <div class="concl-head">${verdictBadge(c.verdict)}${trustBadge(c.trust && c.trust.level)}<span class="concl-job">${esc(labelZh(c.jobTitle) || jobId || "")}</span></div>
     <p class="concl-headline">${esc(labelZh(c.headline))}<span class="en">${esc(labelEn(c.headline))}</span></p>
     ${kpis ? `<div class="concl-kpis">${kpis}</div>` : ""}
     <p class="concl-meta">输入版本：${inputs || "—"} · AI 解读：${ai.status === "ready" ? "已生成（见完整报告）" : "不可用或未配置（见完整报告）"}</p>
@@ -569,12 +586,122 @@ async function openConclusionDialog(runId, jobId) {
 function paramControl(p) {
   const isText = p.type === "text";
   const isBool = p.type === "bool";
-  return isBool
-    ? `<input type="checkbox" ${p.default ? "checked" : ""} data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}">`
-    : isText
-      ? `<input type="text" value="${esc(p.default ?? "")}" placeholder="${esc(p.hint || "留空=默认")}" data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}">`
-      : `<input type="number" inputmode="numeric" min="${p.min ?? 0}" max="${p.max ?? 99999}" step="1" value="${p.default ?? ""}" placeholder="${esc(p.hint || "留空=默认")}" data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}">`;
+  const aria = `data-param="${esc(p.key)}" aria-label="${esc(p.label || p.key)}"`;
+  if (isBool) return `<input type="checkbox" ${p.default ? "checked" : ""} ${aria}>`;
+  if (p.type === "choice") {
+    return `<select ${aria}>${(p.options || []).map((o) => `<option value="${esc(o)}"${o === p.default ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  }
+  if (isText) return `<input type="text" value="${esc(p.default ?? "")}" placeholder="${esc(p.hint || "留空=默认")}" ${aria}>`;
+  // 整数参数步长 1；小数参数（学习率、比例、阈值）步长 any，否则浏览器会把 0.001 判为非法、上下箭头一次跳 1
+  const isInt = [p.default, p.min, p.max].every((x) => x == null || Number.isInteger(Number(x)));
+  return `<input type="number" inputmode="${isInt ? "numeric" : "decimal"}" min="${p.min ?? 0}" max="${p.max ?? 99999}" step="${isInt ? 1 : "any"}" value="${p.default ?? ""}" placeholder="${esc(p.hint || "留空=默认")}" ${aria} title="范围 ${p.min ?? "—"} ~ ${p.max ?? "—"}，默认 ${p.default ?? "—"}">`;
 }
+
+// ── 链路导航：上一步 / 下一步 ─────────────────────────────────────────
+// 上一步 = needs（必需）+ 输入节点（必选 / 可选）+ 链路表里把本作业列为下一步的作业；
+// 下一步 = 链路表 next（带原因和触发条件），再补上所有消费本作业产物的作业。
+function jobById(id) {
+  return state.jobs.find((j) => j.id === id);
+}
+function flowOf(job) {
+  const up = [];
+  const seenU = new Set();
+  const pushU = (id, kind, why) => {
+    if (!id || id === job.id || seenU.has(id) || !jobById(id)) return;
+    seenU.add(id);
+    up.push({ id, kind, why: why || "" });
+  };
+  (job.needs || []).forEach((id) => pushU(id, "need"));
+  (job.inputOptions || job.inputs || []).forEach((i) => pushU(i.node, i.optional ? "optional" : "need", i.label));
+  state.jobs.forEach((j) => (j.next || []).forEach((n) => n.id === job.id && pushU(j.id, "flow", n.why)));
+  const down = (job.next || []).filter((n) => jobById(n.id)).map((n) => ({ id: n.id, why: n.why || "", when: n.when || "", curated: true }));
+  const seenD = new Set(down.map((d) => d.id));
+  state.jobs.forEach((j) => {
+    if (j.id === job.id || seenD.has(j.id)) return;
+    const uses = (j.needs || []).includes(job.id) || (j.inputOptions || j.inputs || []).some((i) => i.node === job.id);
+    if (uses) {
+      seenD.add(j.id);
+      down.push({ id: j.id, why: "使用本作业的产物", when: "", curated: false });
+    }
+  });
+  return { up, down };
+}
+function flowChip(id, extraTitle, label) {
+  const j = jobById(id);
+  if (!j) return "";
+  const last = j.lastRun;
+  const st = !last ? "none" : last.status === "running" ? "run" : last.status !== "success" ? "err" : last.gateFailed || (last.conclusion && last.conclusion.verdict === "fail") ? "warn" : "ok";
+  const stText = { none: "尚未运行", run: "运行中", err: "上次失败", warn: "上次完成但判定不通过", ok: "上次成功" }[st];
+  const tip = [j.title, stText, extraTitle].filter(Boolean).join(" · ");
+  return `<button class="flow-chip st-${st}" type="button" data-jump-job="${esc(id)}" title="${esc(tip)}">${esc(label || j.title)}</button>`;
+}
+const WHEN_TEXT = { pass: "通过时", fail: "不通过时" };
+function jobFlowHTML(job) {
+  const { up, down } = flowOf(job);
+  const cap = (arr, n, fn) => arr.slice(0, n).map(fn).join("") + (arr.length > n ? `<span class="flow-more" title="${esc(arr.slice(n).map((x) => (jobById(x.id) || {}).title || x.id).join("、"))}">+${arr.length - n}</span>` : "");
+  const upH = up.length
+    ? cap(up, 5, (u) => flowChip(u.id, u.kind === "optional" ? `可选输入：${u.why}` : u.kind === "flow" ? u.why : "必需", u.kind === "optional" ? `${(jobById(u.id) || {}).title}（可选）` : ""))
+    : `<span class="flow-none">起点（无上游）</span>`;
+  const downH = down.length
+    ? cap(down, 5, (d) => flowChip(d.id, [d.when ? WHEN_TEXT[d.when] : "", d.why].filter(Boolean).join("："), d.when ? `${(jobById(d.id) || {}).title}（${WHEN_TEXT[d.when]}）` : ""))
+    : `<span class="flow-none">链路终点</span>`;
+  return `<div class="job-flow"><div class="flow-row"><span class="flow-k">上一步</span><span class="flow-v">${upH}</span></div><div class="flow-row"><span class="flow-k">下一步</span><span class="flow-v">${downH}</span></div></div>`;
+}
+// 本次运行的结果 → 推荐的下一步（按 when 过滤）
+function runOutcome(run, verdict) {
+  if (!run || run.status !== "success") return "fail";
+  if (run.gateFailed || verdict === "fail") return "fail";
+  return "pass";
+}
+function nextStepsFor(jobId, outcome, nextActions) {
+  const job = jobById(jobId);
+  const out = [];
+  const seen = new Set();
+  (nextActions || []).forEach((a) => {
+    if (!a.jobId || seen.has(a.jobId) || !jobById(a.jobId)) return;
+    seen.add(a.jobId);
+    out.push({ id: a.jobId, why: labelZh(a.reason) || labelZh(a.label), src: "结论建议" });
+  });
+  if (job) {
+    flowOf(job).down.filter((d) => d.curated && (!d.when || d.when === outcome)).forEach((d) => {
+      if (seen.has(d.id)) return;
+      seen.add(d.id);
+      out.push({ id: d.id, why: d.why, src: "链路" });
+    });
+  }
+  return out;
+}
+function focusJobCard() {
+  const id = state.focusJob;
+  if (!id) return;
+  const el = document.querySelector(`[data-job-card="${CSS.escape(id)}"]`);
+  if (!el) return;
+  state.focusJob = null;
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.classList.add("is-focus");
+  setTimeout(() => el.classList.remove("is-focus"), 2600);
+}
+function jumpToJob(id) {
+  const j = jobById(id);
+  if (!j) return;
+  if (typeof closeDrawer === "function") closeDrawer();
+  state.focusJob = id;
+  // 目标卡片被当前筛选隐藏时，先切回「全部」
+  const t = state.stageTrack || "all";
+  const visible = t === "all" ? true : t === "main" ? j.track === "ad" : t === "real" ? j.track === "ad" && (j.kind || "real") === "real" : j.track !== "ad";
+  if (!visible) state.stageTrack = "all";
+  const h = `#/stage/${j.stage}`;
+  if (location.hash === h) {
+    renderView();
+    requestAnimationFrame(focusJobCard);
+  } else location.hash = h;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-jump-job]");
+  if (!b || !b.dataset.jumpJob) return;
+  e.preventDefault();
+  jumpToJob(b.dataset.jumpJob);
+});
 
 function jobParamsHTML(job) {
   const params = job.params || [];
@@ -664,7 +791,7 @@ function jobCardHTML(job) {
     </div>`;
   const warn = job.warn ? `<span class="chip chip-run" title="${esc(job.warn)}">注意</span>` : "";
   const needs = needsTitles.length ? `前置：${esc(needsTitles.join("、"))}` : "";
-  return `<article class="job${isRunning ? " is-running" : ""}">
+  return `<article class="job${isRunning ? " is-running" : ""}" data-job-card="${esc(job.id)}">
     <div class="job-head">
       <h3 class="job-title" title="${esc(job.title)}">${esc(job.title)}</h3>
       ${job.track ? `<span class="chip chip-track chip-track-${esc(job.track)}">${esc(TRACK_LABEL[job.track] || job.track)}</span>` : ""}
@@ -673,7 +800,8 @@ function jobCardHTML(job) {
       ${JOB_KP[job.id] ? kpChip(JOB_KP[job.id]) : ""}
     </div>
     <p class="job-blurb" title="${esc(job.blurb)}">${esc(job.blurb)}</p>
-    <div class="job-meta" title="${esc(needs)}">${needs ? `<span class="chip chip-wrap">${esc(needs)}</span>` : ""}${job.timeout ? `<span class="chip chip-mono">上限 ${job.timeout}s</span>` : ""}</div>
+    ${jobFlowHTML(job)}
+    <div class="job-meta">${job.timeout ? `<span class="chip chip-mono">上限 ${job.timeout}s</span>` : ""}</div>
     ${jobParamsHTML(job)}
     ${jobConfigHTML(job)}
     ${actions}
@@ -1157,7 +1285,7 @@ function viewObserve() {
       const dot = r.status === "running" ? "dot-live" : r.status === "success" ? "dot-ok" : "dot-err";
       const cb = r.conclusion;
       const concl = cb
-        ? `${verdictBadge(cb.verdict)} <a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">报告</a>`
+        ? `${verdictBadge(cb.verdict)}${trustBadge(cb.trust)} <a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">报告</a>`
         : `<a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">结论 →</a>`;
       return `<tr>
         <td class="num">${hhmmss(r.startedAt)}</td>
@@ -2543,7 +2671,12 @@ function renderDrawerFoot(run) {
       <a class="btn" href="/api/runs/${esc(run.runId)}/log" download>下载日志</a>
       <button class="btn btn-quiet" data-close-drawer type="button">收起</button>`;
   } else {
-    foot.innerHTML = `<a class="btn" href="/api/runs/${esc(run.runId)}/log" download>下载日志</a>
+    const verdict = run.conclusion && run.conclusion.verdict;
+    const steps = run.status === "success" ? nextStepsFor(run.jobId, runOutcome(run, verdict), []) : [];
+    const nextH = steps.length
+      ? `<div class="drawer-next"><span class="flow-k">下一步</span>${steps.slice(0, 4).map((s) => `<button class="btn btn-sm" type="button" data-jump-job="${esc(s.id)}" title="${esc(s.why)}">${esc((jobById(s.id) || {}).title || s.id)} →</button>`).join("")}<a class="btn btn-quiet btn-sm" href="#/run/${esc(run.runId)}">看报告</a></div>`
+      : run.status === "success" ? "" : `<div class="drawer-next"><span class="flow-k">运行失败</span><span class="next-why">看上面的日志修复后重跑；报告里有失败原因</span></div>`;
+    foot.innerHTML = `${nextH}<a class="btn" href="/api/runs/${esc(run.runId)}/log" download>下载日志</a>
       <button class="btn btn-quiet" data-close-drawer type="button">关闭</button>`;
   }
   foot.querySelectorAll("[data-close-drawer]").forEach((b) => b.addEventListener("click", closeDrawer));
@@ -2571,7 +2704,18 @@ function streamLog(runId, from) {
       }
       const run = state.runs.find((r) => r.runId === runId);
       if (run) run.status = data.status === "success" ? "success" : "error";
-      refreshAll(false);
+      // 结束后取最新运行信息（门禁判定、结论）再刷新底栏，给出「下一步」
+      Promise.resolve(refreshAll(false))
+        .then(() => fetch(`/api/runs/${encodeURIComponent(runId)}`).then((r) => r.json()))
+        .then((d) => {
+          if (state.drawer.runId === runId && d && d.run) {
+            const brief = state.runs.find((r) => r.runId === runId);
+            renderDrawerFoot(Object.assign({}, d.run, { conclusion: (brief && brief.conclusion) || d.run.conclusion }));
+          }
+        })
+        .catch(() => {
+          /* 底栏刷新失败不影响日志 */
+        });
       toast(data.status === "success" ? "作业完成" : "作业失败，日志已标红", data.status === "success" ? "ok" : "err");
       scrollToError();
       return;
@@ -2854,13 +2998,15 @@ function viewRunReport(runId) {
   const caveats = (c.caveats || [])
     .map((x) => `<li>${esc(labelZh(x))}${labelEn(x) ? `<br><span style="color:var(--muted)">${esc(labelEn(x))}</span>` : ""}</li>`)
     .join("");
-  const actions = (c.nextActions || [])
-    .map((a) => {
-      const job = state.jobs.find((j) => j.id === a.jobId);
-      const stage = job ? job.stage : "";
-      return `<button class="btn btn-quiet" type="button" data-report-jump="${esc(stage)}" data-report-job="${esc(a.jobId || "")}">${esc(labelZh(a.label))} →</button>`;
-    })
+  const outcome = runOutcome(run, c.verdict);
+  const steps = run.status === "success" ? nextStepsFor(c.jobId, outcome, c.nextActions) : [{ id: c.jobId, why: "运行失败：看日志修复后重跑本步", src: "重跑" }];
+  const actions = steps
+    .map((s) => `<button class="btn btn-quiet" type="button" data-jump-job="${esc(s.id)}" title="${esc(s.src)}">${esc((jobById(s.id) || {}).title || s.id)} →</button><span class="next-why">${esc(s.why)}</span>`)
     .join("");
+  const usedUp = effInputs(c.inputs).filter((i) => i.runId);
+  const prevSteps = usedUp.length
+    ? usedUp.map((i) => `<li><b>${esc(i.key)}</b> ← ${flowChip(i.node)} ${esc(inputTagJS(i))} · <a href="#/run/${esc(i.runId)}">它的报告</a></li>`).join("")
+    : (jobById(c.jobId) ? flowOf(jobById(c.jobId)).up.filter((u) => u.kind === "need").map((u) => `<li>${flowChip(u.id)}<span class="next-why">前置作业（本次没有版本化输入记录）</span></li>`).join("") : "");
   const llm = c.llm || { status: "disabled" };
   const aiBlock =
     llm.status === "ready" && llm.narration
@@ -2872,6 +3018,7 @@ function viewRunReport(runId) {
     <h1 class="page-title">${esc(c.jobTitle || run.jobTitle || c.jobId)}</h1>
     <div class="report-head"><div class="meta">
       ${verdictBadge(c.verdict)}
+      ${trustBadge(c.trust && c.trust.level)}
       <span>运行${esc(statusText(run.status))}</span>
       <span>${esc(c.stageTitle || stageTitleOf(c.stage))}</span>
       <span>运行于 ${esc(fmtDateTime(c.startedAt || run.startedAt))}</span>
@@ -2880,6 +3027,7 @@ function viewRunReport(runId) {
     </div>
     ${c.gate ? `<p class="report-gate">判定规则：${esc(labelZh(c.gate))}<span class="en">${esc(labelEn(c.gate))}</span></p>` : ""}
     </div>
+    ${trustSectionHTML(c.trust)}
     <h2 class="section-title">结论 / Conclusion</h2>
     <p class="conclusion-headline">${esc(labelZh(c.headline))}<span class="en">${esc(labelEn(c.headline))}</span></p>
     ${kpis ? `<div class="report-kpis">${kpis}</div>` : ""}
@@ -2888,7 +3036,8 @@ function viewRunReport(runId) {
     <div class="report-interpret">${esc(labelZh(c.interpretation))}<span class="en">${esc(labelEn(c.interpretation))}</span></div>
     ${aiBlock}
     ${caveats ? `<h3 class="section-title">边界与注意事项</h3><ul class="caveat-list">${caveats}</ul>` : ""}
-    ${actions ? `<h3 class="section-title">下一步</h3><div class="report-actions">${actions}</div>` : ""}
+    <h3 class="section-title">上一步（本次实际用到的上游）</h3>${prevSteps ? `<ul class="flow-list">${prevSteps}</ul>` : `<p class="empty-hint">起点作业，没有上游。</p>`}
+    <h3 class="section-title">下一步${run.status === "success" ? `（本次${outcome === "pass" ? "通过" : "不通过"}，据此推荐）` : ""}</h3>${actions ? `<div class="report-actions report-next">${actions}</div>` : `<p class="empty-hint">链路终点。</p>`}
     <h2 class="section-title">证据</h2>
     <div class="report-evidence">runId: ${esc(c.runId)}<br>${effInputs(c.inputs).map((i) => `${esc(i.key)}=${esc(inputTagJS(i))}${esc(upstreamTagJS(i))}${i.path ? `（${esc(i.path)}）` : ""}`).join("<br>")}<br>代码：${esc(codeTagJS(c.code || run.code))}${(c.code || run.code || {}).patch ? `（${esc((c.code || run.code).patch)}）` : ""}${c.resolvedCmd || run.resolvedCmd ? `<br>实际命令：${esc(c.resolvedCmd || run.resolvedCmd)}` : ""}</div>
     <div class="report-actions">
@@ -2950,6 +3099,7 @@ function renderView() {
     setMain(viewProjects());
   } else if (h.startsWith("#/stage/")) {
     setMain(viewStage(h.slice("#/stage/".length)));
+    requestAnimationFrame(focusJobCard);
   } else if (h === "#/orchestration") {
     setMain(viewOrchestration());
   } else if (h === "#/observe") {

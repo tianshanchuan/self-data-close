@@ -6,6 +6,28 @@ import json
 import os
 import tempfile
 
+# 切片 / 挖掘 / 需求单共用的规则阈值（只在这里定义，三处同口径）
+CROWDED_MIN_GT = 15   # 每图真值框 ≥ 该值 = 密集
+LOWLIGHT_MAX_V = 70   # HSV V 通道均值 < 该值 = 低光
+
+
+def normalize_input_dirs(args, names=None):
+    """平台按资产把输入解析成「目录」或「文件」都有可能（旧版本资产常是单个文件，如 v1/ledger.jsonl）。
+    脚本统一按目录读：*_dir 与 prev 参数若指向一个已存在的文件，就改成它所在目录，并打印一行说明。
+    给了路径却不存在 → 打印警告（之前这里会静默当作「没有历史」，运行仍显示成功）。"""
+    keys = names or [k for k in vars(args) if (k.endswith("_dir") or k == "prev") and not k.startswith("out")]
+    for k in keys:
+        v = getattr(args, k, None)
+        if not v or k == "cache_dir":
+            continue
+        if os.path.isfile(v):
+            d = os.path.dirname(v)
+            print(f"输入 --{k.replace('_', '-')} 指向文件 {os.path.basename(v)}，按其所在目录读取：{d}")
+            setattr(args, k, d)
+        elif not os.path.exists(v):
+            print(f"⚠ 输入 --{k.replace('_', '-')} 路径不存在：{v}")
+    return args
+
 
 def write_json_atomic(path, data, indent=2):
     d = os.path.dirname(os.path.abspath(path)) or "."

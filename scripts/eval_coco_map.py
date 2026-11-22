@@ -24,6 +24,70 @@ from _coco_shared import (
 )
 
 
+def _img_key(name):
+    """图片身份键：COCO 文件名前导数字（= 原始 image id）；退化副本（如 xxx__fog3.jpg）也映射回原图。"""
+    stem = os.path.splitext(os.path.basename(str(name)))[0]
+    digits = ""
+    for ch in stem:
+        if not ch.isdigit():
+            break
+        digits += ch
+    return int(digits) if digits else stem
+
+
+def train_dir_of(weights):
+    """weights = .../yolo_out/run/run/weights/best.pt → .../yolo_out（含 train_report.json）"""
+    if not weights:
+        return ""
+    d = os.path.abspath(weights)
+    for _ in range(4):
+        d = os.path.dirname(d)
+    return d if os.path.isfile(os.path.join(d, "train_report.json")) else ""
+
+
+def trained_image_keys(weights):
+    """这份权重训练/选模时见过的图（train + val）。返回 (keys 或 None, 来源说明)。
+    优先 train_ids.json（新训练脚本写）；其次训练报告记录的数据集标注；再次 yolo_dataset 标签文件名。"""
+    d = train_dir_of(weights)
+    if not d:
+        return None, "找不到训练报告（不是平台训练产物）"
+    p = os.path.join(d, "train_ids.json")
+    if os.path.isfile(p):
+        try:
+            j = json.load(open(p, encoding="utf-8"))
+            return {_img_key(x) for x in (j.get("train_files") or []) + (j.get("val_files") or [])}, "train_ids.json"
+        except (OSError, ValueError):
+            pass
+    try:
+        rep = json.load(open(os.path.join(d, "train_report.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        rep = {}
+    ds = rep.get("dataset") or ""
+    keys, found = set(), False
+    for name in ("instances_train.json", "instances_val.json"):
+        f = os.path.join(ds, "annotations", name)
+        if ds and os.path.isfile(f):
+            found = True
+            keys |= {_img_key(im["file_name"]) for im in json.load(open(f, encoding="utf-8")).get("images", [])}
+    if found:
+        return keys, f"训练报告记录的数据集 {ds}"
+    for split in ("train", "val"):
+        ld = os.path.join(d, "yolo_dataset", "labels", split)
+        if os.path.isdir(ld):
+            keys |= {_img_key(f) for f in os.listdir(ld) if f.endswith(".txt")}
+    if keys:
+        return keys, "yolo_dataset 标签文件名"
+    return None, "训练集已不可追溯"
+
+
+def leakage_check(test_keys, weights, label):
+    keys, src = trained_image_keys(weights)
+    if keys is None:
+        return {"label": label, "checked": False, "reason": src}
+    ov = sorted(test_keys & keys, key=str)
+    return {"label": label, "checked": True, "source": src, "train_images": len(keys), "overlap": len(ov), "examples": [str(x) for x in ov[:5]]}
+
+
 def load_train_meta(weights):
     """weights = .../yolo_out/run/run/weights/best.pt → .../yolo_out/train_report.json"""
     if not weights:
@@ -85,7 +149,10 @@ def main():
     id2name = {c["id"]: c["name"] for c in cats}
     device = "mps" if torch.backends.mps.is_available() else "cpu"
 
-    weights = args.weights if args.weights and os.path.exists(args.weights) else ""
+    if args.weights and not os.path.isfile(args.weights):
+        # 之前这里会静默降级为「只评基线」，运行仍显示成功
+        raise SystemExit(f"微调权重不存在：{args.weights}（快照被清理或训练未产出 best.pt）——拒绝只评基线")
+    weights = args.weights or ""
     # 基线槽位（结果里 label 仍为 "pretrained" 以兼容历史读者；真实基线见 report["baseline"]）
     baseline = {"kind": "pretrained", "label": "预训练 yolov8n", "weights": "yolov8n.pt"}
     if args.baseline and os.path.isdir(args.baseline):
@@ -99,7 +166,8 @@ def main():
             if not cw or not os.path.isfile(cw):
                 raise SystemExit(f"冠军记录里的权重不可用：{ch.get('weights')}")
             baseline = {"kind": "champion", "label": f"当前冠军 {ch.get('weights_label') or ''}".strip(),
-                        "weights": cw, "champion": {k: ch.get(k) for k in ("promotedAt", "gate_run", "eval_run", "weights_label")}}
+                        "weights": cw, "source_weights": ch.get("weights"),
+                        "champion": {k: ch.get(k) for k in ("promotedAt", "gate_run", "eval_run", "weights_label")}}
         elif os.path.isfile(args.baseline):
             baseline = {"kind": "weights", "label": "指定对照权重", "weights": args.baseline}
         else:
@@ -108,6 +176,27 @@ def main():
 
     if weights and baseline["kind"] != "pretrained" and _sha(weights) == _sha(baseline["weights"]):
         raise SystemExit("挑战者与基线是同一份权重（内容相同），比较没有意义：换一个权重版本，或把基线选为「不使用」（=预训练）")
+
+    # 训练/测试泄漏检查：挑战者与（非预训练）基线见过的图不得出现在测试集里
+    test_keys = {_img_key(im["file_name"]) for im in coco_gt.loadImgs(imgs)}
+    leak = {"checked": True, "overlap": 0, "models": []}
+    if weights:
+        leak["models"].append(leakage_check(test_keys, weights, "challenger"))
+    if baseline["kind"] != "pretrained":
+        leak["models"].append(leakage_check(test_keys, baseline.get("source_weights") or baseline["weights"], "baseline"))
+    for m_ in leak["models"]:
+        if not m_["checked"]:
+            leak["checked"] = False
+            print(f"⚠ 泄漏检查：{m_['label']} 的训练集无法追溯（{m_['reason']}），本次评测不能排除训练/测试泄漏")
+        else:
+            leak["overlap"] += m_["overlap"]
+            print(f"泄漏检查：{m_['label']} 训练+验证 {m_['train_images']} 张（{m_['source']}）与测试集 {len(test_keys)} 张重叠 {m_['overlap']} 张")
+    if leak["overlap"]:
+        bad = [m_ for m_ in leak["models"] if m_.get("overlap")]
+        raise SystemExit("训练/测试泄漏：" + "；".join(f"{m_['label']} 有 {m_['overlap']} 张测试图出现在训练/验证集（例 {', '.join(m_['examples'])}）" for m_ in bad)
+                         + "——换一个与该权重同源的数据集版本（训练用的那个版本的 test 切分）")
+    if not leak["models"]:
+        leak = {"checked": True, "overlap": 0, "models": [], "note": "只评预训练基线（COCO 预训练集不含 val2017）"}
     meta = load_train_meta(weights) if weights else {}
     imgsz = args.imgsz or meta.get("train_imgsz") or 640
     cache_dir = os.path.dirname(os.path.abspath(args.out))
@@ -147,8 +236,6 @@ def main():
             "AP_small": ev.get("AP_small"), "AP_medium": ev.get("AP_medium"), "AP_large": ev.get("AP_large"),
             "per_class_ap50": {id2name[cid]: v for cid, v in (ev.get("per_class") or {}).items()},
         })
-    elif args.weights:
-        print(f"⚠ 微调权重不存在：{args.weights}，只评预训练基线")
     print(f"评测基线：{baseline['label']}（{baseline['weights']}）")
     preds_pt, sk_pt = get_preds(baseline["weights"], "pretrained")
     evpt = eval_result(coco_gt, preds_pt)
@@ -209,6 +296,7 @@ def main():
         "per_class": per_class,
         "fine_tuned_meta": meta,
         "baseline": baseline,
+        "leakage": leak,
         "cache_keys": cache_keys,
         "inputs": {"run_id": os.environ.get("SDC_RUN_ID", ""), "weights": weights or "", "dataset_key": dkey},
         "cost": {"elapsedMs": int((time.time() - t0) * 1000), "images": len(imgs),

@@ -120,6 +120,21 @@ def main():
         why = "未选切片评测版本" if not slices else "参数与需求单都没有目标切片"
         rules.append({"rule": "target-slice", "passed": True, "skipped": True, "detail": f"{why}，跳过切片规则"})
 
+    # 需求单写明了验收标准：门禁阈值与它不一致时，判定结果对不上需求单（在报告里记录并提示）
+    acc = (req or {}).get("acceptance") or {}
+    threshold_note = ""
+    if req and "margin_overall" in acc:
+        diffs = []
+        if abs(float(acc["margin_overall"]) - args.margin_overall) > 1e-12:
+            diffs.append(f"整体 {args.margin_overall}（需求单 {acc['margin_overall']}）")
+        if abs(float(acc.get("margin_other", args.margin_other)) - args.margin_other) > 1e-12:
+            diffs.append(f"其它切片 {args.margin_other}（需求单 {acc.get('margin_other')}）")
+        if diffs:
+            threshold_note = "门禁阈值与需求单验收标准不一致：" + "；".join(diffs)
+            print("⚠ " + threshold_note)
+    elif req:
+        threshold_note = "需求单没有记录数值化的验收标准（旧口径），无法核对门禁阈值"
+
     passed = all(r["passed"] for r in rules)
     ft = next((r for r in metrics.get("results", []) if r.get("label") == "fine_tuned"), {})
     report = {
@@ -141,6 +156,7 @@ def main():
         "target_from": target_from,
         "rules": rules,
         "threshold": {"overall": args.margin_overall, "otherSlice": args.margin_other},
+        "threshold_vs_requirement": threshold_note or "一致",
         "status": "通过" if passed else "不通过",
         "passed": passed,
         "slices_table": rows,

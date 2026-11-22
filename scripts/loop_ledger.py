@@ -15,14 +15,14 @@ import os
 import sys
 import time
 
-from _common import write_json_atomic, write_jsonl_atomic
+from _common import CROWDED_MIN_GT, LOWLIGHT_MAX_V, normalize_input_dirs, write_json_atomic, write_jsonl_atomic
 
 RULES = {
     "small": "GT 面积 <32²（小目标）",
     "medium": "GT 面积 32²–96²（中目标）",
     "large": "GT 面积 ≥96²（大目标）",
-    "crowded": "每图 GT 框 ≥15（遮挡/密集）",
-    "low_light": "图像 V 通道均值 <70（低光照）",
+    "crowded": f"每图 GT 框 ≥{CROWDED_MIN_GT}（遮挡/密集）",
+    "low_light": f"图像 V 通道均值 <{LOWLIGHT_MAX_V}（低光照）",
     "kitchen": "厨房/餐具类别组",
     "traffic": "交通类别组",
     "shift:low_light": "域偏移·低光照：在退化候选图上按模型不确定性挖掘，补数图施加同样退化",
@@ -141,11 +141,18 @@ def cmd_requirement(args):
         "related_badcases": len(related),
         "badcase_total": len(ledger),
         "source_slices": sl.get("source_metrics_sha1", ""),
+        # 血缘：这张需求单描述的是哪次评测里哪个模型的弱点（mine.hard 据此核对挖掘用的模型）
+        "source_eval_run": sl.get("source_eval_run", ""),
+        "source_weights": sl.get("weights", ""),
+        "source_dataset": sl.get("dataset", ""),
+        "source_shift": (shift or {}).get("source_metrics_sha1") if shift else None,
         "acceptance": {
             "gate": "eval.regression",
-            "overall": "ΔmAP50 CI 下界 ≥ -0.01（非劣性）",
+            "overall": f"ΔmAP50 CI 下界 ≥ -{args.margin_overall}（非劣性）",
             "target": f"{target} 的 Δ 95% CI 下界 > 0（显著提升）",
-            "others": "其它切片点估计 Δ ≥ -0.03",
+            "others": f"其它切片点估计 Δ ≥ -{args.margin_other}",
+            "margin_overall": args.margin_overall,
+            "margin_other": args.margin_other,
         },
         "next": "mine.hard 读取本需求单：按目标切片规则优先挖掘，不足再用不确定性补齐",
     }
@@ -167,8 +174,10 @@ def main():
     b.add_argument("--shift-dir", default="")
     b.add_argument("--target-slice", default="")
     b.add_argument("--added-n", type=int, default=300)
+    b.add_argument("--margin-overall", type=float, default=0.01, help="验收标准：整体 ΔmAP50 CI 下界允许回退")
+    b.add_argument("--margin-other", type=float, default=0.03, help="验收标准：其它切片点估计允许回退")
     b.add_argument("--out-dir", required=True)
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args())
     (cmd_ledger if args.cmd == "ledger" else cmd_requirement)(args)
 
 

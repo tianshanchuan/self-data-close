@@ -117,12 +117,17 @@ function makePrompt(conclusion) {
     gateZh: conclusion.gate && conclusion.gate.zh,
     caveatsZh: (conclusion.caveats || []).map((c) => c && (c.zh || c)).filter(Boolean),
     inputsEffective: (conclusion.inputs || []).filter((i) => i.source !== "unused").map((i) => ({ key: i.key, version: i.version, source: i.source, via: i.via || null })),
+    trust: conclusion.trust
+      ? { level: conclusion.trust.level, label: conclusion.trust.label, unmet: (conclusion.trust.checks || []).filter((k) => k.status === "warn" || k.status === "fail").map((k) => `${k.label}：${k.detail}`) }
+      : null,
   };
   return {
     system:
       "你是数据闭环平台的分析师。你会收到一次运行的事实结论（指标、结论文本）。请只基于这些事实，用中文和英文各写一段专业的数据解读与建议。" +
       "硬性要求：只引用给定事实中的数字，禁止编造任何新数字；不要修改事实结论本身；语言简洁、直接、可执行。" +
       "解读时优先检查 caveatsZh 里的方法学问题（对比是否公平、分辨率/类别口径是否一致、样本量），先判断结论是否可信，再给建议；不要把方法学缺陷误判成数据质量问题。" +
+      "可信度由平台核对整条链路后给出（trust.level：trusted 可信 / partial 部分可信 / untrusted 不可作结论），你只看得到这一次运行，看不到上游，" +
+      "所以不得给出比 trust.level 更高的可信度表述（例如 partial 时不能写「结论可信」「方向可信」）；trust.unmet 非空时，caveats 第一条必须点明其中最关键的一项。" +
       "输出必须是单个 JSON 对象：{\"zh\":{\"summary\":\"≤40字\",\"interpretation\":\"2-4句\",\"caveats\":[\"≤2条\"],\"suggestions\":[\"≤3条\"]},\"en\":{\"summary\":\"≤25 words\",\"interpretation\":\"2-4 sentences\",\"caveats\":[\"≤2\"],\"suggestions\":[\"≤3\"]}}",
     user: JSON.stringify(facts),
   };

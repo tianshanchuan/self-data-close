@@ -1575,6 +1575,28 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 .badge.warn { border-color: var(--warn); color: var(--warn); }
 .badge.fail { border-color: var(--err); color: var(--err); }
 .badge.insufficient { border-color: var(--line-strong); color: var(--muted); }
+.badge.done { border-color: var(--line-strong); color: var(--muted); border-style: dashed; }
+/* 可信度 */
+.badge[class*="trust-"] { margin-left: 4px; }
+.badge.trust-trusted { border-color: var(--ok); color: var(--ok); }
+.badge.trust-partial { border-color: var(--warn); color: var(--warn); }
+.badge.trust-untrusted { border-color: var(--err); color: var(--err); }
+.badge.trust-none { border-color: var(--line-strong); color: var(--muted); border-style: dashed; }
+.trust-box {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  background: var(--surface);
+  padding: 10px 14px;
+  margin: 14px 0 6px;
+}
+.trust-box.trust-trusted { border-left-color: var(--ok); }
+.trust-box.trust-partial { border-left-color: var(--warn); }
+.trust-box.trust-untrusted { border-left-color: var(--err); }
+.trust-head { font-weight: 600; margin-bottom: 6px; }
+.trust-sub { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 10px; }
+.trust-box ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.75; }
+.trust-box .ck-ok b { color: var(--ok); } .trust-box .ck-warn b { color: var(--warn); }
+.trust-box .ck-fail b { color: var(--err); } .trust-box .ck-na b { color: var(--muted); }
 .conclusion-headline {
   margin: 8px 0 2px;
   font-size: 15px;
@@ -1748,3 +1770,26 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 /* 卡片性质：模拟/演示、环境检查、运维（与「主线/扩展」轨道并列，不改变卡片布局） */
 .chip.chip-kind{border-style:dashed;color:var(--muted)}
 .chip.chip-kind-demo{color:var(--warn);border-color:var(--warn)}
+
+/* ── 链路导航：上一步 / 下一步 ── */
+.job-flow { display: grid; gap: 4px; margin: 6px 0 2px; font-size: 12.5px; }
+.flow-row { display: flex; gap: 6px; align-items: baseline; }
+.flow-k { flex: none; width: 3.2em; color: var(--muted); font-size: 12px; }
+.flow-v { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.flow-chip {
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-soft);
+  border-radius: 999px; padding: 1px 9px; font-size: 12px; cursor: pointer; line-height: 1.6;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.flow-chip::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: var(--line-strong); }
+.flow-chip.st-ok::before { background: var(--ok); }
+.flow-chip.st-warn::before { background: var(--warn); }
+.flow-chip.st-err::before { background: var(--err); }
+.flow-chip.st-run::before { background: var(--signal); }
+.flow-chip:hover { border-color: var(--ink-soft); color: var(--ink); }
+.flow-none, .flow-more { color: var(--muted); font-size: 12px; }
+.job.is-focus { outline: 2px solid var(--signal); outline-offset: 2px; transition: outline-color .3s; }
+.flow-list { margin: 6px 0 10px; padding-left: 18px; font-size: 13px; line-height: 2; }
+.report-next { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; }
+.next-why { color: var(--muted); font-size: 12.5px; }
+.drawer-next { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: auto; }

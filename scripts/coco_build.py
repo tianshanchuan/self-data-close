@@ -12,7 +12,7 @@ import os
 import random
 import shutil
 import time
-from _common import write_json_atomic, write_text_atomic  # noqa: E402
+from _common import normalize_input_dirs, write_json_atomic, write_text_atomic  # noqa: E402
 
 
 def dhash(path, size=9):
@@ -44,7 +44,7 @@ def main():
     ap.add_argument("--base-dataset", default="", help="定向扩展模式：上一版数据集目录")
     ap.add_argument("--add-pool", default="", help="定向扩展模式：难例池 JSONL（含 image_id）")
     ap.add_argument("--add-n", type=int, default=0, help="定向扩展模式：最多追加 N 张")
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args())
 
     import numpy as np
     import pyarrow as pa

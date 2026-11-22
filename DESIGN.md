@@ -438,3 +438,65 @@
 3. 前置：不跑 dbt 时用湖仓导出训练应被 400 拒绝；门禁不通过时 `release.promote` 应被 400 拒绝。
 4. 域偏移：`eval.shift`（eval v12）→ 预训练在 low_light/fog 上应明显掉点；门禁纳入 shift 切片。
 5. marts：`lakehouse.loop` 后跑 dbt，`assert_ci_contains_point` 等全部通过。
+
+### 验证结果（2026-11-22 22:18–22:37，代码 60db36e）
+| # | 项 | 结果 |
+|---|---|---|
+| 1 | 规约 | 服务启动，64 作业；运行记录 commit 60db36e、干净、serverStale=false |
+| 2 | 湖仓版本化 | ingest `4523623b`：v8 写 1500 行，tag `ds_dataset_coco_v8`；Trino 按版本分开（v7 500 / v8 1500，v8 三切分 1080/120/300）；read `da8234f1` 只导出 v8 |
+| 3a | dbt 前置 | 未跑 dbt 时用湖仓导出 v2 训练 → 400「入湖运行 4523623b 之后没有通过的 dbt」 |
+| 3b | 发布前置 | 门禁 v4（不通过）→ release.promote 显式 v4 与 latest 均 400 |
+| 4 | 域偏移 | `aef95cb6`（4 种×300 图，248s）：基线掉点 motion_blur 0.368 > jpeg 0.281 > low_light 0.160 > fog 0.031；挑战者显著更差：fog Δ-0.016 CI[-0.027,-0.006]、jpeg Δ-0.007 CI[-0.016,-0.001] |
+| 4b | 门禁 | `8d499f8d` exit 3 → 成功 + 门禁不通过；slices_table 含 4 个 shift 切片 |
+| 5 | marts + dbt | 修复后 `82602408` 7 张表全写且回查一致；dbt 37/37 通过（新增 assert_rounds_valid） |
+
+验证中发现并已修复：
+- **lakehouse.loop 静默漏表**：旧版本台账/轮次资产是单个文件（v1/ledger.jsonl），脚本再拼一次文件名 → 找不到 → 静默跳过，运行仍显示成功（badcase_ledger、rounds 未写）。同类问题规约化：`_common.normalize_input_dirs()`——`*_dir`/`prev` 指向文件时按所在目录读并打印说明，不存在时警告；已接入 loop_ledger / loop_rounds / release_promote / eval_slices / eval_shift / mine_hard / coco_build；lakehouse_loop 显式给了输入却找不到文件直接 exit 2。（loop.badcase-ledger / loop.rounds / release.promote 的 `--prev` 同样会被静默当成「无历史」。）
+- **旧口径轮次入湖**：rounds v2 的 2 条旧记录（无评测指纹、两轮数字完全相同、点估计 -0.0195 落在 CI [-0.0189, 0.0048] 外）被原样写进 marts，dbt 没拦住。新增 `assert_rounds_valid`（必须有 round_key；Δ 与目标切片 Δ ∈ CI），先确认它对旧数据报 2 行失败，再让 lakehouse_loop 与 loop_rounds 同口径丢弃无 key 记录、rounds 全量覆盖；重跑 loop.rounds（v3，1 轮新口径）。
+- **血缘字段名**：upstream 里的 `producedBy` 实际填的是「使用方」作业；改为 producedBy=产出该资产的作业、新增 consumedBy（server.js，需重启生效）。
+- 遗留数据：marts.eval_runs/gate_decisions 里有一条 22:11 手工运行留下的记录（metrics_sha1 8126c48c，weights v9，eval_run 为空），CI 自洽，暂保留；raw 表里 v7 的 500 行 ingest_run 为空（早于本轮的入湖）。
+
+
+## 追加（第三轮整体评审 · P0 修复 + 可信度检查，2026-11-22 23:00）
+
+评审全文：会话产物「self-data-close_第三轮整体评审.md」。本次修复：
+
+| # | 问题 | 修法 | 位置 |
+|---|---|---|---|
+| B1 | dbt 失败后，训练仍能拿更早那次通过的 dbt 放行 | 取入湖之后**最近一次** dbt（不论成败），必须是 pass；dbt 正在跑时拒绝 | server.js checkPreconditions |
+| B2 | 只有训练检查湖仓质量门禁 | 凡是输入里用了湖仓导出的作业都检查 | 同上 |
+| B3 | 没有训练/测试泄漏检查 | 训练写 `train_ids.json`（train+val 文件清单）；评测按文件名前导数字（= COCO image id，退化副本也映射回原图）求交集，非空直接失败；旧权重退回读训练报告里的数据集或 yolo 标签文件名。实测 dataset v7 + weights v7 → 重叠 22 张，被拒绝 | train_yolo_ft.py、eval_coco_map.py |
+| B4 | 主结论只检查最后一跳的代码版本 | 可信度检查沿血缘检查整条链 | server.js trustAudit |
+| B6 | 挖掘用的模型可能不是暴露弱点的那个模型 | 需求单记录来源评测/权重/数据集；mine.hard 内容哈希比对，不一致 exit 2；旧需求单打警告 | loop_ledger.py、mine_hard.py |
+| B8 | 43 个无规则作业一律判「通过」 | 判为「仅执行」（done），不进通过统计、不调 LLM；旧的通用结论读取时自动重建 | conclusions.js、server.js |
+| B11 | 权重不存在时静默只评基线 | 直接失败 | eval_coco_map.py |
+
+**可信度检查（每次打开报告重新核对）**：① 输入版本绑定 ② 代码可追溯（整条链） ③ 数据质量门禁（消费数据集的链路必须经入湖 + dbt） ④ 训练/测试泄漏 ⑤ 方法与数据真实性（链路含演示卡 → 不可作结论；挖掘用真值 → 警告） ⑥ 结论规则。
+等级：可信 / 部分可信 / 不可作结论 / 无数据结论。报告页、运行列表、结论弹窗、导出 HTML 都显示；DeepSeek 解读拿到可信度，被要求不得写出更高的可信度表述。
+离线按真实运行记录试算（COCO 项目）：可信 1（dbt）、部分可信 79、不可作结论 16、无数据结论 15。主结论「微调显著更差」= 部分可信（上游 2 次运行无代码版本、数据未过湖仓门禁、评测早于泄漏检查）。
+
+其他：
+- 卡片性质：`quality.inputs` 改为 demo（脚本自述生成演示语料），下游 LLM 卡因此判「不可作结论」；`dataset.inspect` 轨道改为 llm。
+- SQL 工作台默认只读（SELECT/WITH/SHOW/DESCRIBE/EXPLAIN，一次一条）；需要写入时以 `SDC_SQL_WRITE=1` 启动。
+- 湖仓清理：删除 `raw.t`（2 行测试表）、`staging.eval_metrics`（17 行 KITTI 模拟指标，旧「摊平评测」残留）。`warehouse.demo` 是演示卡 storage.seed 的产物，保留。
+- 孤儿记录：`scripts/prune_orphans.py`（停服务后执行，先备份）——清掉已删除作业 clean.yolo-real 的 2 次运行、2 个资产版本。
+
+未在本次处理：B5（旧需求单 / 挖掘 / 扩展集需按新链路重跑）、B7（运行历史截断 300 条）、B9（湖仓导出部分文件读本地）、B10（切片卡用 Δ<0 判 warn）、DS 代理缺 CSRF 防护、卡片收纳。
+
+
+## 追加（参数审计 + 链路导航，2026-11-22 23:30）
+
+**更正**：上一节「学习率 0.01 太高」是错的。所有训练日志都显示 `optimizer=auto ... ignoring lr0`，实际用的是 AdamW、学习率 0.000119。卡片上的 lr0 从未生效。
+
+参数修复：
+- 训练：新增 optimizer（auto/SGD/AdamW）、warmup、seed；训练报告记录 optimizer_effective / lr0_effective。
+- 服务端：非法参数返回 400，不再静默丢弃；未传参数注入卡片默认值（默认值只有一个来源）；run.params 记录全部实际生效参数，run.paramsDefaulted 标出用了默认值的项；source env.sh 之后再 export 一次参数，防止同名环境变量覆盖。
+- 页面：小数参数 step=any；新增 choice 类型（下拉选择）。
+- 新增参数：coco-map 的 seed；slices 的 minngt（→ --min-n-gt）；mine.hard 的 seed；requirement 的 margin / marginother（数值化写入 acceptance，门禁核对一致性，写 threshold_vs_requirement）。
+- 默认值对齐：建集 LIMIT 改为 1500，预标注 LIMIT 改为 300；扩展建集删掉不生效的 --limit / --val-ratio。
+- 规则阈值统一：CROWDED_MIN_GT=15、LOWLIGHT_MAX_V=70 定义在 _common.py，切片、挖掘、需求单共用。
+- 启动校验新增：命令变量与参数双向一致；数字参数必须有范围、默认值在范围内；choice 默认值在 options 里；next / needs / inputs 引用的作业必须存在。当前 0 处违规；负向测试 7 类全部拦下。
+
+链路导航：jobs.js 新增 NEXT_OF（19 张主线卡，带原因和 when=pass/fail 条件）；上一步由 needs / inputs 与 NEXT_OF 反推。卡片、报告、日志抽屉都显示上一步 / 下一步，可点击跳转并高亮目标卡片。详见会话产物「self-data-close_参数审计与链路导航.md」。
+
+未改（建议配置化）：挖掘的置信度 / 分辨率 / 不确定区间、训练增强、预标注模型、湖仓连接参数、FineWeb 代理、写死的本机路径。

@@ -12,7 +12,7 @@ import shutil
 import sys
 import time
 
-from _common import write_json_atomic, write_jsonl_atomic
+from _common import normalize_input_dirs, write_json_atomic, write_jsonl_atomic
 
 
 def load(path):
@@ -37,7 +37,7 @@ def main():
     ap.add_argument("--gate-dir", required=True)
     ap.add_argument("--prev", default="", help="上一版 release 目录（含 champion.json / history.jsonl）")
     ap.add_argument("--out-dir", required=True)
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args())
 
     gate = load(os.path.join(args.gate_dir, "regression.json"))
     if not gate:

@@ -15,7 +15,7 @@ import os
 import sys
 import time
 
-from _common import write_json_atomic
+from _common import normalize_input_dirs, write_json_atomic
 from _coco_shared import bootstrap_ci, eval_result, load_preds_cache, predict_model, quiet, save_preds_cache, sha1_file
 from _shift import KINDS, LABELS, degraded_name, write_degraded
 
@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--out", required=True)
-    args = ap.parse_args()
+    args = normalize_input_dirs(ap.parse_args())
 
     t0 = time.time()
     metrics_path = os.path.join(args.eval_dir, "coco_metrics.json")

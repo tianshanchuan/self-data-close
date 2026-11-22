@@ -75,7 +75,11 @@ def main():
     ap.add_argument("--freeze", type=int, default=10, help="冻结前 N 层（0=不冻结；10≈冻结 yolov8n 骨干）")
     ap.add_argument("--classes-mode", choices=["coco80", "subset"], default="coco80")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--optimizer", choices=["auto", "SGD", "AdamW", "Adam"], default="auto",
+                    help="auto=ultralytics 自动选（会忽略 --lr0）；SGD/AdamW 时 --lr0 才生效")
+    ap.add_argument("--warmup-epochs", type=float, default=3.0, help="学习率预热轮数（ultralytics 默认 3）")
     args = ap.parse_args()
+    lr0_applies = args.optimizer != "auto"
 
     t0 = time.time()
     os.makedirs(args.out, exist_ok=True)
@@ -143,11 +147,15 @@ def main():
           f"；检测头重置={head_reset}；丢弃未映射标注 {drop_tr + drop_va} 条")
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
-    print(f"训练设备：{device}（PyTorch {torch.__version__}）· imgsz={args.imgsz} · epochs 上限={args.epochs} · patience={args.patience} · lr0={args.lr0} · batch={args.batch} · freeze={args.freeze}")
+    print(f"训练设备：{device}（PyTorch {torch.__version__}）· imgsz={args.imgsz} · epochs 上限={args.epochs} · patience={args.patience} · "
+          f"optimizer={args.optimizer} · lr0={args.lr0 if lr0_applies else '由 auto 决定（--lr0 不生效）'} · warmup={args.warmup_epochs} · batch={args.batch} · freeze={args.freeze} · seed={args.seed}")
+    if not lr0_applies:
+        print("⚠ optimizer=auto：ultralytics 会忽略 lr0，自己选优化器与学习率；实际值见训练报告 optimizer_effective / lr0_effective")
 
     def run(dev):
         return model.train(
             data=data_yaml, epochs=args.epochs, patience=max(1, args.patience), lr0=args.lr0,
+            optimizer=args.optimizer, warmup_epochs=args.warmup_epochs,
             imgsz=args.imgsz, batch=args.batch, freeze=args.freeze or None,
             seed=args.seed, device=dev, project=os.path.join(args.out, "run"), name="run", exist_ok=True,
             verbose=False, plots=False, workers=0,
@@ -159,6 +167,17 @@ def main():
         print(f"{device} 训练失败（{e.__class__.__name__}: {e}），回退 CPU")
         device = "cpu"
         run("cpu")
+
+    # 实际生效的优化器与学习率（auto 时与 --lr0 无关）
+    opt_eff, lr_eff = args.optimizer, (args.lr0 if lr0_applies else None)
+    try:
+        opt = model.trainer.optimizer
+        opt_eff = type(opt).__name__
+        g0 = opt.param_groups[0]
+        lr_eff = round(float(g0.get("initial_lr", g0.get("lr"))), 8)
+    except Exception:  # noqa: BLE001
+        pass
+    print(f"实际优化器：{opt_eff} · 实际初始学习率：{lr_eff}")
 
     # 读取训练曲线：实际轮数、最优轮（按 ultralytics fitness = 0.1*mAP50 + 0.9*mAP50-95）
     csv_path = os.path.join(args.out, "run", "run", "results.csv")
@@ -213,6 +232,11 @@ def main():
         "early_stopped": early_stopped,
         "patience": args.patience,
         "lr0": args.lr0,
+        "lr0_applies": lr0_applies,
+        "optimizer": args.optimizer,
+        "optimizer_effective": opt_eff,
+        "lr0_effective": lr_eff,
+        "warmup_epochs": args.warmup_epochs,
         "imgsz": args.imgsz,
         "batch": args.batch,
         "freeze": args.freeze,
@@ -228,6 +252,19 @@ def main():
         "metrics": metrics,
         "elapsedMs": int((time.time() - t0) * 1000),
     }
+    # 训练身份：记录本次训练 / 选模实际用到的图（评测端据此做训练/测试泄漏检查）
+    try:
+        tr_files = sorted(im["file_name"] for im in json.load(open(train_ann, encoding="utf-8")).get("images", []))
+        va_files = sorted(im["file_name"] for im in json.load(open(val_ann, encoding="utf-8")).get("images", []))
+        ids_doc = {"train_files": tr_files, "val_files": va_files, "dataset": os.path.abspath(args.dataset)}
+        write_json_atomic(os.path.join(args.out, "train_ids.json"), ids_doc)
+        import hashlib
+
+        report["train_ids"] = {"file": "train_ids.json", "train": len(tr_files), "val": len(va_files),
+                               "sha1": hashlib.sha1("\n".join(tr_files + ["--"] + va_files).encode()).hexdigest()[:16]}
+    except (OSError, ValueError) as e:
+        report["train_ids"] = {"error": str(e)}
+        print(f"⚠ 未能记录训练图清单（{e}）：评测端将无法做泄漏检查")
     write_json_atomic(os.path.join(args.out, "train_report.json"), report)
     print(f"训练完成（{report['elapsedMs']}ms），权重：{report['weights']}")
     print(f"报告：{os.path.join(args.out, 'train_report.json')}")

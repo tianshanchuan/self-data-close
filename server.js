@@ -190,8 +190,19 @@ const JOB_MAP = new Map(JOB_LIST.map((j) => [j.id, j]));
 function normProduce(p) {
   return String(p).replace(/\/+$/, "");
 }
+// 整数参数：默认值和上下界都是整数（如轮数、批大小、种子）；否则按小数处理（学习率、比例、阈值）
+function paramIsInt(d) {
+  if (!d || d.type) return false;
+  if (d.int != null) return Boolean(d.int);
+  return [d.default, d.min, d.max].every((x) => x == null || Number.isInteger(Number(x)));
+}
+
+// 命令里的系统占位符（服务端替换），不算参数
+const CMD_SYSTEM_VARS = new Set(["PROJ", "DATACLOSE", "INPUTS", "ARTIFACTS"]);
+
 function validateJobCatalog(list) {
   const errors = [];
+  const ids = new Set(list.map((j) => j.id));
   for (const j of list) {
     const refs = new Set((String(j.cmd || "").match(/\$\{IN_[A-Z0-9_]+/g) || []).map((x) => x.slice(2)));
     const declared = new Map((j.inputs || []).map((i) => [`IN_${String(i.key).toUpperCase()}`, i]));
@@ -210,6 +221,31 @@ function validateJobCatalog(list) {
       const req = arr.filter((i) => !i.optional);
       if (req.length > 1) errors.push(`${j.id}：角色 ${role} 有 ${req.length} 个必选输入（${req.map((i) => i.key).join("、")}），同角色最多一个必选`);
     }
+    // 参数规约：命令用到的变量都要声明成参数（否则界面改不了、还会被同名环境变量悄悄覆盖）；声明的参数都要被命令使用
+    const cmdVars = new Set(
+      [...String(j.cmd || "").matchAll(/\$\{([A-Z_][A-Z0-9_]*)(?::-[^}]*)?\}/g)].map((m) => m[1]).filter((v) => !CMD_SYSTEM_VARS.has(v) && !v.startsWith("IN_"))
+    );
+    const params = j.params || [];
+    const pkeys = new Set(params.map((p) => String(p.key).toUpperCase()));
+    for (const v of cmdVars) if (!pkeys.has(v)) errors.push(`${j.id}：命令用了 \${${v}}，但 params 没有声明 ${v.toLowerCase()}`);
+    for (const p of params) {
+      const K = String(p.key).toUpperCase();
+      if (!cmdVars.has(K)) errors.push(`${j.id}：声明了参数 ${p.key}，但命令没有使用 \${${K}}（填了也不生效）`);
+      if (p.type === "choice") {
+        if (!(p.options || []).length) errors.push(`${j.id}：参数 ${p.key} 是选择题但没有 options`);
+        else if (!p.options.includes(p.default)) errors.push(`${j.id}：参数 ${p.key} 的默认值 ${p.default} 不在 options 里`);
+      } else if (!p.type) {
+        if (p.min == null || p.max == null) errors.push(`${j.id}：数字参数 ${p.key} 缺少 min / max`);
+        else if (p.default != null && (p.default < p.min || p.default > p.max)) errors.push(`${j.id}：参数 ${p.key} 的默认值 ${p.default} 不在 [${p.min}, ${p.max}] 内`);
+      }
+    }
+    // 链路导航：next 指向的作业必须存在
+    for (const n of j.next || []) {
+      if (!ids.has(n.id)) errors.push(`${j.id}：next 指向不存在的作业 ${n.id}`);
+      if (n.when && !["pass", "fail"].includes(n.when)) errors.push(`${j.id}：next ${n.id} 的 when 只能是 pass / fail`);
+    }
+    for (const n of j.needs || []) if (!ids.has(n)) errors.push(`${j.id}：needs 指向不存在的作业 ${n}`);
+    for (const i of j.inputs || []) if (!ids.has(i.node)) errors.push(`${j.id}：输入 ${i.key} 指向不存在的节点 ${i.node}`);
   }
   const owners = [];
   for (const j of list) for (const p of j.produces || []) owners.push({ job: j.id, p: normProduce(p) });
@@ -978,6 +1014,7 @@ function conclusionBrief(run) {
     verdict: c.verdict,
     headline: c.headline,
     generatedAt: c.generatedAt,
+    trust: c.trust ? c.trust.level : null,
     llm: c.llm ? { status: c.llm.status, engine: c.llm.engine || "" } : { status: "pending" },
   };
 }
@@ -985,10 +1022,11 @@ function conclusionBrief(run) {
 async function buildAndStoreConclusion(run) {
   const job = JOB_MAP.get(run.jobId);
   const conclusion = CONCLUSIONS.buildConclusion(run, job);
+  withTrust(run, conclusion); // 先算可信度，LLM 解读要拿到它
   run.conclusion = conclusion;
   storeConclusion(run, conclusion);
   saveState();
-  if (conclusion.verdict !== "insufficient" && LLM.isConfigured()) {
+  if (conclusion.verdict !== "insufficient" && conclusion.verdict !== "done" && LLM.isConfigured()) {
     // LLM 解读异步补齐；失败只降级，不影响事实结论
     LLM.generateNarration(conclusion)
       .then((res) => {
@@ -1008,13 +1046,20 @@ async function buildAndStoreConclusion(run) {
   return conclusion;
 }
 
+// 旧口径的通用结论（无专属规则却判了 pass）：读取时按新规则重建
+function isStaleGeneric(run, c) {
+  return c && !CONCLUSIONS.COVERED.includes(run.jobId) && c.verdict !== "done" && run.status === "success";
+}
+
 function ensureConclusion(run, opts = {}) {
   const allowLlm = opts.llm !== false;
-  if (run.conclusion) return run.conclusion;
-  const stored = loadStoredConclusion(run.runId);
+  if (run.conclusion && !isStaleGeneric(run, run.conclusion)) return withTrust(run, run.conclusion);
+  let stored = loadStoredConclusion(run.runId);
+  if (isStaleGeneric(run, stored)) stored = null;
   if (stored) {
+    withTrust(run, stored);
     run.conclusion = stored;
-    if (allowLlm && !stored.llm && stored.verdict !== "insufficient" && LLM.isConfigured()) {
+    if (allowLlm && !stored.llm && stored.verdict !== "insufficient" && stored.verdict !== "done" && LLM.isConfigured()) {
       LLM.generateNarration(stored)
         .then((res) => {
           stored.llm = res;
@@ -1030,9 +1075,10 @@ function ensureConclusion(run, opts = {}) {
   }
   const job = JOB_MAP.get(run.jobId);
   const c = CONCLUSIONS.buildConclusion(run, job);
+  withTrust(run, c);
   run.conclusion = c;
   storeConclusion(run, c);
-  if (allowLlm && c.verdict !== "insufficient" && LLM.isConfigured()) {
+  if (allowLlm && c.verdict !== "insufficient" && c.verdict !== "done" && LLM.isConfigured()) {
     LLM.generateNarration(c)
       .then((res) => {
         c.llm = res;
@@ -1064,6 +1110,13 @@ h3{font-size:15px;margin:22px 0 8px}
 .badge.warn{border-color:var(--warn);color:var(--warn)}
 .badge.fail{border-color:var(--err);color:var(--err)}
 .badge.insufficient{border-color:var(--muted);color:var(--muted)}
+.badge.done{border-color:var(--line-strong);color:var(--muted)}
+.badge.trust-trusted{border-color:var(--ok);color:var(--ok)}.badge.trust-partial{border-color:var(--warn);color:var(--warn)}
+.badge.trust-untrusted{border-color:var(--signal);color:var(--signal)}.badge.trust-none{border-color:var(--line-strong);color:var(--muted)}
+.trust{border:1px solid var(--line);border-left:4px solid var(--line-strong);padding:10px 14px;margin:16px 0;background:var(--surface)}
+.trust-trusted{border-left-color:var(--ok)}.trust-partial{border-left-color:var(--warn)}.trust-untrusted{border-left-color:var(--signal)}
+.trust-head{font-weight:600;margin-bottom:6px}.trust ul{margin:0;padding-left:18px;font-size:13px;line-height:1.7}
+.trust .ck-ok b{color:var(--ok)}.trust .ck-warn b{color:var(--warn)}.trust .ck-fail b{color:var(--signal)}.trust .ck-na b{color:var(--muted)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:18px 0 0}
 .kpi{background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:10px 12px}
 .kpi .v{font:600 20px/1.2 var(--font-mono);font-variant-numeric:tabular-nums}
@@ -1088,7 +1141,13 @@ function renderChartBlock(spec, conclusion) {
 
 function renderConclusionHtml(run, conclusion) {
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const verdictText = { pass: "通过 PASS", warn: "关注 WARN", fail: "不达标 FAIL", insufficient: "数据不足 INSUFFICIENT" }[conclusion.verdict] || conclusion.verdict;
+  const verdictText = { pass: "通过 PASS", warn: "关注 WARN", fail: "不达标 FAIL", insufficient: "数据不足 INSUFFICIENT", done: "仅执行 DONE" }[conclusion.verdict] || conclusion.verdict;
+  const tr = conclusion.trust;
+  const ST = { ok: "✓", warn: "!", fail: "✗", na: "—" };
+  const trustBlock = tr
+    ? `<div class="trust trust-${esc(tr.level)}"><div class="trust-head">可信度：${esc(tr.label)}</div>
+       <ul>${(tr.checks || []).map((k) => `<li class="ck-${esc(k.status)}"><b>${ST[k.status] || "?"} ${esc(k.label)}</b> ${esc(k.detail)}</li>`).join("")}</ul></div>`
+    : "";
   const inputs = effectiveInputs(conclusion.inputs).map((i) => `${esc(i.key)}=${esc(inputTag(i))}`).join(" · ");
   const fmtT = (t) => (t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "—");
   const kpis = (conclusion.metrics || []).map((m) => `<div class="kpi"><div class="v">${esc(m.display != null ? m.display : m.value)}</div><div class="l">${esc(m.label && (m.label.zh || m.label))}</div></div>`).join("");
@@ -1108,6 +1167,7 @@ function renderConclusionHtml(run, conclusion) {
   <h1>${esc(conclusion.jobTitle)}</h1>
   <div class="meta">
     <span class="badge ${esc(conclusion.verdict)}">${esc(verdictText)}</span>
+    ${tr ? `<span class="badge trust-${esc(tr.level)}">${esc(tr.label)}</span>` : ""}
     <span>${esc(conclusion.stageTitle || conclusion.stage)}</span>
     <span>运行于 ${esc(fmtT(conclusion.startedAt))}</span>
     <span>结论生成于 ${esc(fmtT(conclusion.generatedAt))}</span>
@@ -1116,6 +1176,7 @@ function renderConclusionHtml(run, conclusion) {
   ${conclusion.gate ? `<p class="en" style="border:none;margin:6px 0 0;padding:0">判定规则：${esc(conclusion.gate.zh || "")}</p>` : ""}
   <div style="display:none">
   </div>
+  ${trustBlock}
   <h2>结论 / Conclusion</h2>
   <p style="font-size:18px;line-height:1.6;margin:8px 0 4px">${esc(conclusion.headline && conclusion.headline.zh)}</p>
   <p class="en">${esc(conclusion.headline && conclusion.headline.en)}</p>
@@ -1138,14 +1199,22 @@ function renderConclusionHtml(run, conclusion) {
 </div></body></html>`;
 }
 
-function startJob(job, extraEnv, params, inputs, preNotes) {
+function startJob(job, extraEnv, params, inputs, preNotes, defaulted) {
   const project = getProject((extraEnv && extraEnv.projectId) || "default") || getProject("default");
   const run = makeRun(job, project.id, projectArtifacts(project.id), projectInputs(project.id), params, inputs);
+  run.paramsDefaulted = defaulted || [];
   fs.mkdirSync(run.artifactsDir, { recursive: true });
   fs.mkdirSync(run.inputsDir, { recursive: true });
   const cwd = job.cwd === "dataclose" ? WORK : ROOT;
   const cmd = expandCmd(job.cmd, { artifacts: run.artifactsDir, inputs: run.inputsDir });
-  const script = `source "${path.join(WORK, "env.sh")}" >/dev/null 2>&1 || true; cd "${cwd}"; ${cmd}`;
+  // 参数在 source env.sh 之后再导出一次：shell 环境或 env.sh 里同名的通用变量（LIMIT / SEED / BATCH…）不能覆盖卡片参数。
+  // 值已在入口校验（数字或受限字符集），可安全放进单引号。
+  const paramExports = (job.params || [])
+    .map((d) => d.key.toUpperCase())
+    .filter((K) => extraEnv && extraEnv[K] != null)
+    .map((K) => `export ${K}='${String(extraEnv[K]).replace(/'/g, "")}';`)
+    .join(" ");
+  const script = `source "${path.join(WORK, "env.sh")}" >/dev/null 2>&1 || true; ${paramExports} cd "${cwd}"; ${cmd}`;
 
   const logStream = fs.createWriteStream(run.logFile, { flags: "a" });
   const live = {
@@ -1259,7 +1328,7 @@ function startJob(job, extraEnv, params, inputs, preNotes) {
   run.resolvedCmd = resolvedCmd; // 证据：实际生效的命令（参数与输入已代入）
   saveState();
   const paramLine = Object.keys(params || {}).length
-    ? `[web] 参数：${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(" · ")}\n`
+    ? `[web] 参数：${Object.entries(params).map(([k, v]) => `${k}=${v}${(defaulted || []).includes(k) ? "（默认）" : ""}`).join(" · ")}\n`
     : "";
   const inputLine = (inputs || []).length
     ? `[web] 输入：${inputs
@@ -2028,11 +2097,13 @@ function checkPreconditions(job, list, projectId) {
       return { error: `前置条件未满足：${key}=v${i.version}（运行 ${i.runId}）判定为「${v || "未知"}」，不是通过——拒绝执行 ${job.title}` };
     }
   }
-  if (job.lakehouseQuality) {
-    const lh = (list || []).find((x) => x.node === "lakehouse.read" && x.source !== "unused" && x.path);
-    if (!lh) {
-      notes.push("训练/评测数据未经湖仓质量门禁（未使用湖仓导出输入）");
-    } else {
+  // B2：凡是消费湖仓导出的作业都检查质量门禁（不再只有训练带 lakehouseQuality 标记）
+  const lh = (list || []).find((x) => x.node === "lakehouse.read" && x.source !== "unused" && x.path);
+  if (!lh && job.lakehouseQuality) {
+    notes.push("训练/评测数据未经湖仓质量门禁（未使用湖仓导出输入）");
+  }
+  if (lh) {
+    {
       const readRun = state.runs.find((x) => x.runId === lh.runId);
       const ds = readRun && effectiveInputs(readRun.inputs).find((x) => x.role === "dataset" && x.optional) ||
         (readRun && effectiveInputs(readRun.inputs).find((x) => x.role === "dataset"));
@@ -2041,18 +2112,170 @@ function checkPreconditions(job, list, projectId) {
         .filter((x) => !ds || effectiveInputs(x.inputs).some((y) => y.node === ds.node && y.version === ds.version))
         .sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt)))[0];
       if (!ingest) return { error: `前置条件未满足：湖仓导出 v${lh.version} 对应的数据集没有成功入湖记录` };
+      // B1：取入湖之后「最近一次」dbt（不论成败）。之前只看成功的运行，dbt 失败后会退回去用更早那次通过的结果
       const dbt = state.runs
-        .filter((x) => (x.projectId || "default") === projectId && x.jobId === "quality.dbt" && x.status === "success")
+        .filter((x) => (x.projectId || "default") === projectId && x.jobId === "quality.dbt" && x.status !== "running")
         .filter((x) => String(x.startedAt) > String(ingest.endedAt))
-        .sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt)))[0];
-      const dv = dbt && dbt.conclusion && dbt.conclusion.verdict;
-      if (!dbt || dv !== "pass") {
+        .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
+      const dv = dbt && dbt.status === "success" && dbt.conclusion && dbt.conclusion.verdict;
+      if (state.runs.some((x) => (x.projectId || "default") === projectId && x.jobId === "quality.dbt" && x.status === "running")) {
+        return { error: "前置条件未满足：dbt 质量门禁正在运行，等它结束再启动" };
+      }
+      if (!dbt) {
         return { error: `前置条件未满足：湖仓数据（入湖运行 ${ingest.runId}）之后没有通过的 dbt 质量门禁，先运行「数据质量门禁（dbt tests）」` };
+      }
+      if (dv !== "pass") {
+        return { error: `前置条件未满足：入湖 ${ingest.runId} 之后最近一次 dbt（${dbt.runId}）判定为「${dv || dbt.status}」——修复数据后重跑 dbt，通过才能继续` };
       }
       notes.push(`湖仓质量门禁：dbt 运行 ${dbt.runId} 通过（入湖 ${ingest.runId} 之后）`);
     }
   }
   return { notes };
+}
+
+// ── 可信度检查：一份结论是否由「可靠链路加工」得到 ─────────────────────────
+// 六项逐项给出依据：① 输入版本绑定 ② 代码可追溯 ③ 数据质量门禁 ④ 训练/测试泄漏 ⑤ 方法与数据真实性 ⑥ 结论规则
+// level：trusted 可信 / partial 部分可信 / untrusted 不可作结论 / none 无数据结论（只有执行记录）
+// 每次读取结论时重新计算（上游重跑、dbt 状态变化都会反映出来），不写死在结论文件里。
+const TRUST_LABEL = { trusted: "可信", partial: "部分可信", untrusted: "不可作结论", none: "无数据结论" };
+const METHOD_CAVEATS = {
+  "mine.hard": "难例挖掘的规则（密集 / 类别 / 域偏移打分）用了 COCO 真值，真实回流池没有标注，定向收益会被高估",
+};
+const DATA_CONSUMER_STAGES = new Set(["train", "sim", "clean", "quality"]);
+// 不声明版本输入、但读的东西本身就是固定版本或「整体」的作业：不算「未绑定」
+const PINNED_BY_NATURE = {
+  "quality.dbt": "检查的是运行时刻湖仓里的全部版本（门禁对象是整个湖仓，不针对单一数据集版本）",
+};
+const EXTERNAL_SOURCES = {
+  "data.coco": "COCO val2017 官方发布",
+  "collect.nuscenes": "nuScenes v1.0-mini 官方发布",
+  "collect.kitti": "KITTI object 官方标注",
+};
+function runConclusionOf(r) {
+  return (r && (r.conclusion || loadStoredConclusion(r.runId))) || null;
+}
+function lineageRuns(run, maxDepth = 12) {
+  const out = [];
+  const seen = new Set([run.runId]);
+  let frontier = [run];
+  for (let d = 0; d < maxDepth && frontier.length; d++) {
+    const next = [];
+    for (const r of frontier) {
+      for (const i of effectiveInputs(r.inputs)) {
+        if (!i.runId || seen.has(i.runId)) continue;
+        seen.add(i.runId);
+        const u = state.runs.find((x) => x.runId === i.runId);
+        if (u) {
+          out.push(u);
+          next.push(u);
+        } else out.push({ runId: i.runId, jobId: i.node, missing: true });
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+function needsClosure(job, seen = new Set()) {
+  for (const n of (job && job.needs) || []) {
+    if (seen.has(n)) continue;
+    seen.add(n);
+    needsClosure(JOB_MAP.get(n), seen);
+  }
+  return seen;
+}
+function trustAudit(run, c) {
+  const job = JOB_MAP.get(run.jobId);
+  const checks = [];
+  const add = (id, label, status, detail) => checks.push({ id, label, status, detail });
+  const now = new Date().toISOString();
+  if (run.status !== "success" || !c || c.generic || c.verdict === "done") {
+    const why = run.status !== "success" ? "运行未成功，没有数据结论" : "该作业没有结论规则，只确认了命令执行成功（退出码 0），不代表数据合格";
+    return { level: "none", label: TRUST_LABEL.none, checks: [{ id: "rule", label: "结论规则", status: "fail", detail: why }], checkedAt: now };
+  }
+  const ups = lineageRuns(run);
+  const chain = [run, ...ups.filter((u) => !u.missing)];
+  const nm = (r) => `${r.jobId}（${String(r.runId).slice(0, 8)}）`;
+  // ① 输入版本绑定
+  const own = effectiveInputs(run.inputs);
+  const loose = own.filter((i) => i.source === "live-artifacts" || i.source === "missing");
+  const lostUp = ups.filter((u) => u.missing);
+  if (loose.length) {
+    add("pinned", "输入版本绑定", "fail", `输入 ${loose.map((i) => i.key).join("、")} 不是版本快照（实时目录回退或缺失）`);
+  } else if (PINNED_BY_NATURE[run.jobId]) {
+    add("pinned", "输入版本绑定", "ok", PINNED_BY_NATURE[run.jobId]);
+  } else if (job && !(job.inputs || []).length && (job.needs || []).length && job.needs.every((n) => EXTERNAL_SOURCES[n])) {
+    add("pinned", "输入版本绑定", "ok", `读取固定版本的外部原始数据：${job.needs.map((n) => EXTERNAL_SOURCES[n]).join("、")}`);
+  } else if (job && !(job.inputs || []).length && (job.needs || []).length) {
+    add("pinned", "输入版本绑定", "warn", `该作业不声明版本输入，直接读实时目录（依赖 ${job.needs.join("、")}），结果对应不到具体数据版本`);
+  } else if (lostUp.length) {
+    add("pinned", "输入版本绑定", "warn", `上游运行记录已不存在：${lostUp.map((u) => u.runId).join("、")}（血缘断链）`);
+  } else {
+    add("pinned", "输入版本绑定", "ok", own.length ? `${own.length} 个输入均为版本快照，上游 ${ups.length} 次运行可追溯` : "源头作业（无上游输入）");
+  }
+  // ② 代码可追溯（整条链，不只最后一跳）
+  const noCode = chain.filter((r) => !r.code || r.code.available === false);
+  const stale = chain.filter((r) => r.code && r.code.serverStale);
+  const dirty = chain.filter((r) => r.code && r.code.dirty);
+  if (noCode.length) {
+    add("code", "代码可追溯", "warn", `${noCode.length}/${chain.length} 次运行没有代码版本记录（早于版本绑定）：${noCode.slice(0, 4).map(nm).join("、")}${noCode.length > 4 ? " 等" : ""}——需用当前代码重跑这些上游`);
+  } else if (stale.length) {
+    add("code", "代码可追溯", "warn", `${stale.slice(0, 3).map(nm).join("、")} 运行时服务未重启，作业定义可能是旧版`);
+  } else if (dirty.length) {
+    add("code", "代码可追溯", "warn", `${dirty.length} 次运行带未提交改动（patch 已存、可复现，但未入库）：${dirty.slice(0, 3).map(nm).join("、")}`);
+  } else {
+    add("code", "代码可追溯", "ok", `链路上 ${chain.length} 次运行均绑定干净的 commit`);
+  }
+  // ③ 数据质量门禁（只对「消费数据集训练/评测/挖掘」的链路要求）
+  const lakeRuns = chain.filter((r) => effectiveInputs(r.inputs).some((i) => i.node === "lakehouse.read"));
+  const consumers = chain.filter((r) => {
+    const j = JOB_MAP.get(r.jobId);
+    return j && DATA_CONSUMER_STAGES.has(j.stage) && effectiveInputs(r.inputs).some((i) => /^dataset\./.test(i.node || "") || i.node === "lakehouse.read");
+  });
+  if (lakeRuns.length) {
+    const unpassed = lakeRuns.filter((r) => !(r.preconditions || []).some((n) => /湖仓质量门禁：dbt 运行 \S+ 通过/.test(String(n))));
+    if (unpassed.length) add("quality", "数据质量门禁", "fail", `${unpassed.map(nm).join("、")} 读了湖仓数据，但没有记录到通过的 dbt 门禁`);
+    else add("quality", "数据质量门禁", "ok", `读湖仓数据的 ${lakeRuns.length} 次运行均在 dbt 通过后执行`);
+  } else if (consumers.length) {
+    add("quality", "数据质量门禁", "warn", `${consumers.slice(0, 3).map(nm).join("、")} 直接读本地数据集目录，数据没有经过入湖 + dbt 质量门禁`);
+  } else {
+    add("quality", "数据质量门禁", "na", "链路不消费数据集训练或评测");
+  }
+  // ④ 训练/测试泄漏（链路里每次模型评测都要核对过）
+  const evals = chain.filter((r) => r.jobId === "eval.coco-map");
+  if (evals.length) {
+    const st = evals.map((r) => {
+      const rc = runConclusionOf(r);
+      return { r, lk: rc && rc.checks && rc.checks.leakage };
+    });
+    const leaked = st.filter((x) => x.lk && x.lk.overlap > 0);
+    const unk = st.filter((x) => !x.lk || !x.lk.checked);
+    if (leaked.length) add("leakage", "训练/测试泄漏", "fail", `${leaked.map((x) => nm(x.r)).join("、")} 的测试集与训练集重叠`);
+    else if (unk.length) add("leakage", "训练/测试泄漏", "warn", `${unk.map((x) => nm(x.r)).join("、")} 没有做泄漏检查（早于该检查，或训练集已不可追溯）`);
+    else add("leakage", "训练/测试泄漏", "ok", `评测 ${evals.map((r) => String(r.runId).slice(0, 8)).join("、")} 已核对：训练/验证图与测试集零重叠`);
+  } else {
+    add("leakage", "训练/测试泄漏", "na", "链路中没有模型评测");
+  }
+  // ⑤ 方法与数据真实性
+  const jobsInChain = new Set(chain.map((r) => r.jobId));
+  if (job && !(job.inputs || []).length) for (const n of needsClosure(job)) jobsInChain.add(n);
+  const demo = [...jobsInChain].filter((id) => (JOB_MAP.get(id) || {}).kind === "demo");
+  const meth = [...jobsInChain].filter((id) => METHOD_CAVEATS[id]);
+  if (demo.length) add("method", "方法与数据真实性", "fail", `链路含演示 / 模拟数据：${demo.join("、")}——不能作为业务结论`);
+  else if (meth.length) add("method", "方法与数据真实性", "warn", meth.map((id) => METHOD_CAVEATS[id]).join("；"));
+  else add("method", "方法与数据真实性", "ok", "真实数据与真实模型，未发现已知方法缺陷");
+  // ⑥ 结论规则
+  add("rule", "结论规则", "ok", `专属结论规则（${(c.engine && c.engine.version) || "—"}）`);
+  const level = checks.some((x) => x.status === "fail") ? "untrusted" : checks.some((x) => x.status === "warn") ? "partial" : "trusted";
+  return { level, label: TRUST_LABEL[level], checks, chainRuns: chain.length, checkedAt: now };
+}
+function withTrust(run, c) {
+  if (!c) return c;
+  try {
+    c.trust = trustAudit(run, c);
+  } catch (e) {
+    c.trust = { level: "none", label: "检查失败", checks: [], error: e.message };
+  }
+  return c;
 }
 
 // 上游血缘：输入资产的产出运行 → 其生效输入（递归；每条分支独立防环）
@@ -2073,7 +2296,9 @@ function upstreamOf(runId, depth, seen) {
     assetId: i.assetId || null,
     path: i.path || "",
     runId: i.runId || null,
-    producedBy: r.jobId,
+    // producedBy：产出这个输入资产的作业；consumedBy：使用它的那次运行的作业
+    producedBy: (state.runs.find((x) => x.runId === i.runId) || {}).jobId || null,
+    consumedBy: r.jobId,
     upstream: upstreamOf(i.runId, depth - 1, next),
   }));
 }
@@ -2342,17 +2567,39 @@ async function route(req, res) {
       return sendError(res, 409, "该作业正在运行，请先停止或等待结束");
     }
     const extraEnv = { projectId: extra.projectId || "default" };
-    // 运行参数：只接受 job.params 里声明过的键；数字校验 min/max，文本清洗后注入环境变量。
+    // 运行参数：只接受 job.params 里声明过的键。
+    // - 非法值（不是数字、越界、整数参数给了小数、不在可选项里、文本含非法字符）一律 400，不再静默忽略后退回默认值；
+    // - 没传的参数注入卡片上的默认值：参数默认值只有一个来源（jobs.js params），命令里的 ${X:-d} 不再起作用，
+    //   run.params 记录的是「实际生效的全部参数」，并标出哪些是默认值。
     const declared = (job.params || []).reduce((m, d) => ((m[d.key] = d), m), {});
     const extraParams = {};
+    const paramErrors = [];
+    const defaulted = [];
+    const given = {};
     for (const [k, v] of Object.entries(extra)) {
-      if (k === "projectId") continue;
-      const d = declared[k];
-      if (!d) continue;
+      if (k === "projectId" || k === "inputs") continue;
+      if (!declared[k]) continue;
       if (v === undefined || v === null || String(v).trim() === "") continue;
+      given[k] = v;
+    }
+    for (const d of job.params || []) {
+      const k = d.key;
+      const has = Object.prototype.hasOwnProperty.call(given, k);
+      const v = has ? given[k] : d.default;
+      if (!has) defaulted.push(k);
+      if (v === undefined || v === null) continue;
       if (d.type === "text") {
-        extraEnv[k.toUpperCase()] = String(v).replace(/[^A-Za-z0-9._\/\-:@+,]/g, "").slice(0, 120);
+        const s = String(v).trim();
+        if (/[^A-Za-z0-9._\/\-:@+,]/.test(s) || s.length > 120) { paramErrors.push(`${d.label || k}：只允许字母、数字和 . _ / - : @ + ,（≤120 字符），收到「${s.slice(0, 40)}」`); continue; }
+        extraEnv[k.toUpperCase()] = s;
         extraParams[k] = extraEnv[k.toUpperCase()];
+        continue;
+      }
+      if (d.type === "choice") {
+        const s = String(v).trim();
+        if (!(d.options || []).includes(s)) { paramErrors.push(`${d.label || k}：只能是 ${(d.options || []).join(" / ")}，收到「${s}」`); continue; }
+        extraEnv[k.toUpperCase()] = s;
+        extraParams[k] = s;
         continue;
       }
       if (d.type === "bool") {
@@ -2361,11 +2608,13 @@ async function route(req, res) {
         continue;
       }
       const n = Number(v);
-      if (!Number.isFinite(n)) continue;
-      if (n < (d.min ?? -1e12) || n > (d.max ?? 1e12)) continue;
+      if (!Number.isFinite(n)) { paramErrors.push(`${d.label || k}：不是数字（${String(v).slice(0, 20)}）`); continue; }
+      if (n < (d.min ?? -1e12) || n > (d.max ?? 1e12)) { paramErrors.push(`${d.label || k}：${n} 超出范围 [${d.min}, ${d.max}]`); continue; }
+      if (paramIsInt(d) && !Number.isInteger(n)) { paramErrors.push(`${d.label || k}：必须是整数，收到 ${n}`); continue; }
       extraEnv[k.toUpperCase()] = String(n);
       extraParams[k] = n;
     }
+    if (paramErrors.length) return sendError(res, 400, `参数不合法：${paramErrors.join("；")}`);
     let resolvedInputs = { env: {}, list: [] };
     try {
       resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId));
@@ -2374,7 +2623,7 @@ async function route(req, res) {
     }
     const pre = checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
     if (pre.error) return sendError(res, 400, pre.error);
-    const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes);
+    const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes, defaulted);
     return sendJson(res, 200, { ok: true, run });
   }
 
@@ -2386,9 +2635,16 @@ async function route(req, res) {
     const filtered = project
       ? state.runs.filter((r) => (r.projectId || "default") === project)
       : state.runs;
-    const runs = filtered.slice(-limit).reverse().map((r) =>
-      Object.assign({}, r, { conclusion: conclusionBrief(r) })
-    );
+    const runs = filtered.slice(-limit).reverse().map((r) => {
+      if (r.conclusion) {
+        try {
+          ensureConclusion(r, { llm: false }); // 刷新可信度、重建旧口径通用结论
+        } catch {
+          /* 列表不因单条失败而失败 */
+        }
+      }
+      return Object.assign({}, r, { conclusion: conclusionBrief(r) });
+    });
     return sendJson(res, 200, { ok: true, runs });
   }
 
@@ -2723,6 +2979,12 @@ async function route(req, res) {
     }
     const sql = String(body.sql || "").trim();
     if (!sql) return sendError(res, 400, "SQL 不能为空");
+    // 工作台默认只读：marts 是闭环的事实层，不允许从网页随手改删（且不留记录）。需要写时启动服务加 SDC_SQL_WRITE=1
+    const head = sql.replace(/^(\s*(--[^\n]*\n|\/\*[\s\S]*?\*\/))*\s*/, "").split(/\s+/)[0].toUpperCase();
+    const READ_ONLY = ["SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "VALUES", "TABLE"];
+    if (process.env.SDC_SQL_WRITE !== "1" && (!READ_ONLY.includes(head) || /;\s*\S/.test(sql))) {
+      return sendError(res, 403, `SQL 工作台是只读的（只允许 ${READ_ONLY.join(" / ")}，且一次一条）；需要写入请用作业，或以 SDC_SQL_WRITE=1 启动服务`);
+    }
     try {
       const result = await trinoStatement(sql);
       return sendJson(res, 200, { ok: true, ...result });

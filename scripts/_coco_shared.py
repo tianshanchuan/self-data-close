@@ -21,6 +21,8 @@ import os
 
 import numpy as np
 
+from _common import CROWDED_MIN_GT, LOWLIGHT_MAX_V
+
 REC_THRS = np.linspace(0.0, 1.00, int(np.round((1.00 - 0.0) / 0.01)) + 1, endpoint=True)
 
 
@@ -366,9 +368,9 @@ def compute_slices(coco_gt, img_dir, slices):
                      "rule": f"GT 面积 ∈ [{int(lo)}, {('∞' if hi >= 1e10 else int(hi))})（COCO areaRng 口径：只评该面积段的目标）", "n_gt": n_gt}
 
     if "crowded" in slices:
-        crowded = {i for i in img_ids if len(anns_by_img.get(i, [])) >= 15}
+        crowded = {i for i in img_ids if len(anns_by_img.get(i, [])) >= CROWDED_MIN_GT}
         out["crowded"] = {"img_ids": crowded, "cat_ids": None, "area": None, "member_ids": crowded,
-                          "rule": "每图 GT 框 ≥15（图像级切片）", "n_gt": sum(len(anns_by_img.get(i, [])) for i in crowded)}
+                          "rule": f"每图 GT 框 ≥{CROWDED_MIN_GT}（图像级切片）", "n_gt": sum(len(anns_by_img.get(i, [])) for i in crowded)}
 
     if "low_light" in slices:
         low = set()
@@ -377,12 +379,12 @@ def compute_slices(coco_gt, img_dir, slices):
             p = os.path.join(img_dir, im["file_name"])
             if os.path.isfile(p):
                 try:
-                    if hsv_mean_v(p) < 70:
+                    if hsv_mean_v(p) < LOWLIGHT_MAX_V:
                         low.add(i)
                 except Exception:  # noqa: BLE001
                     pass
         out["low_light"] = {"img_ids": low, "cat_ids": None, "area": None, "member_ids": low,
-                            "rule": "图像 HSV V 通道均值 <70（图像级切片）", "n_gt": sum(len(anns_by_img.get(i, [])) for i in low)}
+                            "rule": f"图像 HSV V 通道均值 <{LOWLIGHT_MAX_V}（图像级切片）", "n_gt": sum(len(anns_by_img.get(i, [])) for i in low)}
 
     if "groups" in slices or "kitchen" in slices or "traffic" in slices:
         groups = SliceRules.class_groups(coco_gt)
