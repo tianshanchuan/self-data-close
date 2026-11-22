@@ -505,6 +505,12 @@ async function loadCodeEntries() {
 
 const TRACK_LABEL = { ad: "主线", llm: "大模型数据", robot: "具身", infra: "基础设施" };
 const DEMO_JOBS = new Set(["eval.metrics", "eval.compare"]);
+// 卡片性质（jobs.js 的 kind）：模拟/演示的结论不代表真实质量；环境检查与运维动作不是数据链路的一环
+const KIND_LABEL = {
+  demo: { zh: "模拟/演示", tip: "用合成或模拟数据讲流程，结论不代表真实数据质量" },
+  env: { zh: "环境检查", tip: "检查依赖服务是否就绪，不产出数据" },
+  ops: { zh: "运维", tip: "启停服务等运维动作，不产出数据" },
+};
 
 function stageUpstreamInputs(stageId) {
   const out = [];
@@ -662,7 +668,7 @@ function jobCardHTML(job) {
     <div class="job-head">
       <h3 class="job-title" title="${esc(job.title)}">${esc(job.title)}</h3>
       ${job.track ? `<span class="chip chip-track chip-track-${esc(job.track)}">${esc(TRACK_LABEL[job.track] || job.track)}</span>` : ""}
-      ${DEMO_JOBS.has(job.id) ? `<span class="chip chip-run" title="方法演示：用模拟预测讲评测流程，与真实模型评测无关">方法演示</span>` : ""}
+      ${KIND_LABEL[job.kind] ? `<span class="chip chip-kind chip-kind-${esc(job.kind)}" title="${esc(KIND_LABEL[job.kind].tip)}">${esc(KIND_LABEL[job.kind].zh)}</span>` : DEMO_JOBS.has(job.id) ? `<span class="chip chip-run" title="方法演示：用模拟预测讲评测流程，与真实模型评测无关">方法演示</span>` : ""}
       ${warn}
       ${JOB_KP[job.id] ? kpChip(JOB_KP[job.id]) : ""}
     </div>
@@ -917,7 +923,9 @@ function viewStage(id) {
   if (!s) return viewOverview();
   const c = STAGE_CONTENT[id];
   const track = state.stageTrack || "all";
-  const jobs = stageJobs(id).filter((j) => (track === "all" ? true : track === "main" ? j.track === "ad" : j.track !== "ad"));
+  const jobs = stageJobs(id).filter((j) =>
+    track === "all" ? true : track === "main" ? j.track === "ad" : track === "real" ? j.track === "ad" && (j.kind || "real") === "real" : j.track !== "ad"
+  );
   const idx = STAGES.findIndex((x) => x.id === id);
   const prev = STAGES[idx - 1];
   const next = STAGES[idx + 1];
@@ -936,7 +944,7 @@ function viewStage(id) {
     <div class="section-head">
       <h2 class="section-title">运行作业</h2>
       <div class="track-filter">
-        ${[["all", "全部"], ["main", "主线"], ["ext", "扩展"]]
+        ${[["all", "全部"], ["main", "主线"], ["real", "主线·真实链路"], ["ext", "扩展"]]
           .map(([k, label]) => `<button class="btn btn-quiet btn-sm${(state.stageTrack || "all") === k ? " is-active" : ""}" data-track-filter="${k}" type="button">${label}</button>`)
           .join("")}
       </div>

@@ -41,6 +41,7 @@ def main():
     ap.add_argument("--metrics", required=True)
     ap.add_argument("--slices", default="")
     ap.add_argument("--requirement", default="")
+    ap.add_argument("--shift", default="", help="eval.shift 版本目录（可选）：域偏移切片 shift:<kind> 一并参与判定")
     ap.add_argument("--out", required=True)
     ap.add_argument("--target-slice", default="")
     ap.add_argument("--margin-overall", type=float, default=0.01)
@@ -68,6 +69,16 @@ def main():
             print(f"输入不一致：切片评测来自评测指纹 {src}，本次门禁的评测指纹为 {metrics_sha}。请选同一版本的评测与切片")
             sys.exit(2)
 
+    shift_path = resolve(args.shift, "shift.json")
+    shift = load_json(shift_path) if shift_path else None
+    if shift is not None:
+        if shift.get("source_metrics_sha1") != metrics_sha:
+            print(f"⚠ 域偏移评测来自另一次评测（{shift.get('source_metrics_sha1')} ≠ {metrics_sha}），本次门禁忽略它")
+            shift, shift_path = None, ""
+    if shift is not None:
+        slices = slices or {"slices": [{"slice": "all"}]}
+        slices = dict(slices)
+        slices["slices"] = list(slices.get("slices") or []) + list(shift.get("slices") or [])
     target_name = args.target_slice or ((req or {}).get("target_slice") or "")
     target_from = "参数" if args.target_slice else ("需求单" if target_name else "")
     delta = (metrics.get("delta") or {}).get("mAP50")
@@ -116,7 +127,9 @@ def main():
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "metrics": metrics_path,
         "metrics_sha1": metrics_sha,
-        "slices": slices_path if slices else "",
+        "slices": slices_path if slices_path and os.path.isfile(slices_path) else "",
+        "shift": shift_path if shift else "",
+        "baseline": metrics.get("baseline") or {"kind": "pretrained"},
         "requirement": req_path if req else "",
         "eval_run": (metrics.get("inputs") or {}).get("run_id", ""),
         "dataset": metrics.get("dataset", ""),

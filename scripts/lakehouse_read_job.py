@@ -45,6 +45,9 @@ def read_partition(rows):
 
 def main():
     report_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/sdc_read_report.json"
+    node = sys.argv[2] if len(sys.argv) > 2 else ""
+    version = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    cond = f" WHERE dataset_node = '{node}' AND dataset_version = {version}" if node else ""
     t0 = time.time()
     spark = (
         SparkSession.builder.appName("lakehouse-read-parallel")
@@ -55,17 +58,20 @@ def main():
     spark.sparkContext.setLogLevel("ERROR")
 
     manifest_rows = spark.sql(
-        "SELECT image_id, file_name, width, height, n_boxes, split FROM demo.raw.dataset_manifest"
+        "SELECT image_id, file_name, width, height, n_boxes, split FROM demo.raw.dataset_manifest" + cond
     ).collect()
+    if not manifest_rows:
+        print(f"湖仓里没有该数据集版本（{node} v{version}）：先对它运行「数据集入湖」")
+        sys.exit(3)
     image_df = spark.sql(
-        "SELECT image_id, file_name, split, s3_uri, bytes FROM demo.raw.dataset_images"
+        "SELECT image_id, file_name, split, s3_uri, bytes FROM demo.raw.dataset_images" + cond
     )
     image_rows = image_df.collect()
     splits = [
         {"split": r[0], "images": r[1], "boxes": r[2]}
         for r in spark.sql(
             "SELECT split, count(*) AS images, sum(n_boxes) AS boxes "
-            "FROM demo.raw.dataset_manifest GROUP BY split ORDER BY split"
+            "FROM demo.raw.dataset_manifest" + cond + " GROUP BY split ORDER BY split"
         ).collect()
     ]
 
@@ -78,6 +84,7 @@ def main():
     report = {
         "task": "湖仓并行读取（PySpark + MinIO 对象直读）",
         "engine": "Spark " + spark.version,
+        "dataset": {"node": node, "version": version},
         "manifestRows": len(manifest_rows),
         "imageRows": len(image_rows),
         "splits": splits,

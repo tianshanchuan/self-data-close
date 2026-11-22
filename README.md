@@ -338,3 +338,34 @@ self-data-close/
 - 业务上下文见 `docs/business.md`（车队规模、预算、OKR、验收标准）；
 - 分层实验教程见 `docs/labs/coco-experiments-tutorial.html`（L1 配置探针 → L2 配置确认 → L3 定向 vs 随机 → L4 扩规模，含操作步骤、判定规则、日志模板与纪律）；
 - 训练报告新增 `epochs_requested / epochs_ran / best_epoch / early_stopped / patience / lr0`（A1 修复，2026-11-22）：轮数上限默认 50 + 早停 10，结论卡直接显示「实际 X/Y 轮、最优第 N 轮」。
+
+
+## COCO 闭环主线（2026-11-22 第三轮施工后）
+
+一轮闭环 = 下面这条链路，每一步的输入都按**资产版本**钉选，结论可沿血缘追到数据集版本、权重版本和代码 commit：
+
+```
+dataset.coco / dataset.extend ─▶ lakehouse.ingest（版本化） ─▶ quality.dbt ─▶ lakehouse.read ─▶ train.yolo-ft
+      ─▶ eval.coco-map（挑战者 vs 冠军/预训练，1000 轮配对 bootstrap）
+      ─▶ eval.slices（面积/密集/低光/类别组） + eval.shift（低光/雾/运动模糊/压缩）
+      ─▶ loop.badcase-ledger ─▶ loop.requirement ─▶ eval.regression（门禁） ─▶ release.promote（冠军）
+      ─▶ loop.rounds ─▶ lakehouse.loop（闭环产物入 marts） ─▶ quality.dbt
+      ─▶ mine.hard（按需求单挖掘，含域偏移） ─▶ dataset.extend / dataset.extend-rand（定向 vs 随机对照） ─▶ 下一轮
+```
+
+关键约定：
+- **作业规约**：服务启动时校验 jobs.js（`${IN_X}` 与 inputs 双向一致、同角色输入互斥、输出目录不重叠），不合规拒绝启动。
+- **运行绑定代码版本**：每次运行记录 commit / 未提交改动（patch 存 `data/runs/<runId>.patch`）/ 脚本指纹 / 服务是否需重启。
+- **门禁**：不通过 = 退出码 3（运行成功、结果入账、判定不通过）；`release.promote` 只接受判定为通过的门禁版本（服务端强制）。
+- **湖仓**：对象 `s3://warehouse/raw/<node>/v<N>/`，表带 `dataset_node / dataset_version`，同版本重复入湖幂等并打 Iceberg tag；训练使用湖仓导出数据时，服务端要求该数据入湖后有通过的 dbt 门禁。
+- **dbt**：列级断言 + 8 条跨表断言（版本内唯一、表与对象一致、test 不泄漏进 train、Δ 点估计落在 CI 内、门禁可追溯到评测等）。
+- **卡片性质**：`kind=demo/env/ops` 的卡片标注「模拟/演示 / 环境检查 / 运维」；站点页可筛「主线·真实链路」。
+
+| 新增/改造作业 | 站点 | 作用 |
+|---|---|---|
+| `eval.shift` | 07 | 域偏移评测：测试集确定性退化（GT 不变），挑战者 vs 基线配对 CI，输出 `shift:<kind>` 切片 |
+| `release.promote` | 08 | 门禁通过的权重晋升为冠军（champion.json + champion.pt + 发布历史），成为下一轮评测默认基线 |
+| `lakehouse.loop` | 02 | 评测 / 切片 / 门禁 / 台账 / 难例池 / 需求单 / 轮次写入 `iceberg.marts.*` |
+| `lakehouse.ingest` / `read` | 02 | 版本化入湖与按版本读取，支持扩展集 |
+| `eval.regression` | 07 | 以评测/切片/域偏移/需求单版本为输入，校验同源后判定 |
+| `mine.hard` | 03 | 需求单驱动；域偏移目标在退化候选图上挖不确定样本；随机对照独立抽样 |

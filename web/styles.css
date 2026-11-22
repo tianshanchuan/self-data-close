@@ -1744,3 +1744,7 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 
 /* 门禁判定不通过（运行成功）：与运行失败区分 */
 .chip.chip-warn{color:var(--warn);border-color:var(--warn)}
+
+/* 卡片性质：模拟/演示、环境检查、运维（与「主线/扩展」轨道并列，不改变卡片布局） */
+.chip.chip-kind{border-style:dashed;color:var(--muted)}
+.chip.chip-kind-demo{color:var(--warn);border-color:var(--warn)}

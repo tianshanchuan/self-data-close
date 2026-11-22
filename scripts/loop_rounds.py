@@ -57,6 +57,10 @@ def main():
         sys.exit(2)
     metrics = load(gate.get("metrics") or "") or {}
     slices = load(gate.get("slices") or "") if gate.get("slices") else {}
+    shift = load(gate.get("shift") or "") if gate.get("shift") else {}
+    if shift:
+        slices = dict(slices or {})
+        slices["slices"] = list((slices or {}).get("slices") or []) + list(shift.get("slices") or [])
     req = load(gate.get("requirement") or "") if gate.get("requirement") else {}
 
     weights = gate.get("weights") or ""
@@ -101,6 +105,7 @@ def main():
             "test_ids_hash": build.get("test_ids_hash"),
         },
         "test_set": {"images": metrics.get("images"), "test_ids_hash": test_build.get("test_ids_hash")},
+        "baseline": metrics.get("baseline") or {"kind": "pretrained"},
         "weights": {"label": tag(w_entry), "path": weights},
         "train": {
             "epochs": train.get("epochs_requested", train.get("epochs")),

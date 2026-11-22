@@ -1138,7 +1138,7 @@ function renderConclusionHtml(run, conclusion) {
 </div></body></html>`;
 }
 
-function startJob(job, extraEnv, params, inputs) {
+function startJob(job, extraEnv, params, inputs, preNotes) {
   const project = getProject((extraEnv && extraEnv.projectId) || "default") || getProject("default");
   const run = makeRun(job, project.id, projectArtifacts(project.id), projectInputs(project.id), params, inputs);
   fs.mkdirSync(run.artifactsDir, { recursive: true });
@@ -1266,7 +1266,9 @@ function startJob(job, extraEnv, params, inputs) {
         .map((i) => `${i.key}=${inputTag(i)}`)
         .join(" · ")}\n`
     : "";
-  appendLog(live, `[web] ${job.title}（${job.id}）启动于 ${cwd}\n[web] 代码：${codeTag(run.code)}\n${paramLine}${inputLine}[web] 命令：${resolvedCmd}\n\n`);
+  run.preconditions = preNotes || [];
+  const preLine = (preNotes || []).map((n) => `[web] 前置：${n}\n`).join("");
+  appendLog(live, `[web] ${job.title}（${job.id}）启动于 ${cwd}\n[web] 代码：${codeTag(run.code)}\n${preLine}${paramLine}${inputLine}[web] 命令：${resolvedCmd}\n\n`);
   return run;
 }
 
@@ -2012,6 +2014,47 @@ function jobSummary(job, projectId) {
   return { ...job, lastRun: brief, running, inputOptions: inputs };
 }
 
+// 运行前置条件（服务端强制，返回 null 或拒绝原因）
+// - requiresPass: [inputKey]：该输入的产出运行，其结论必须是 pass（门禁真正能挡住发布）
+// - lakehouseQuality: true：使用湖仓导出数据时，该数据对应的入湖之后必须有一次通过的 dbt 门禁
+function checkPreconditions(job, list, projectId) {
+  const notes = [];
+  for (const key of job.requiresPass || []) {
+    const i = (list || []).find((x) => x.key === key && x.source !== "unused");
+    if (!i || !i.runId) return { error: `前置条件：需要选择 ${key} 的一个版本` };
+    const r = state.runs.find((x) => x.runId === i.runId);
+    const v = r && r.conclusion && r.conclusion.verdict;
+    if (v !== "pass") {
+      return { error: `前置条件未满足：${key}=v${i.version}（运行 ${i.runId}）判定为「${v || "未知"}」，不是通过——拒绝执行 ${job.title}` };
+    }
+  }
+  if (job.lakehouseQuality) {
+    const lh = (list || []).find((x) => x.node === "lakehouse.read" && x.source !== "unused" && x.path);
+    if (!lh) {
+      notes.push("训练/评测数据未经湖仓质量门禁（未使用湖仓导出输入）");
+    } else {
+      const readRun = state.runs.find((x) => x.runId === lh.runId);
+      const ds = readRun && effectiveInputs(readRun.inputs).find((x) => x.role === "dataset" && x.optional) ||
+        (readRun && effectiveInputs(readRun.inputs).find((x) => x.role === "dataset"));
+      const ingest = state.runs
+        .filter((x) => (x.projectId || "default") === projectId && x.jobId === "lakehouse.ingest" && x.status === "success")
+        .filter((x) => !ds || effectiveInputs(x.inputs).some((y) => y.node === ds.node && y.version === ds.version))
+        .sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt)))[0];
+      if (!ingest) return { error: `前置条件未满足：湖仓导出 v${lh.version} 对应的数据集没有成功入湖记录` };
+      const dbt = state.runs
+        .filter((x) => (x.projectId || "default") === projectId && x.jobId === "quality.dbt" && x.status === "success")
+        .filter((x) => String(x.startedAt) > String(ingest.endedAt))
+        .sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt)))[0];
+      const dv = dbt && dbt.conclusion && dbt.conclusion.verdict;
+      if (!dbt || dv !== "pass") {
+        return { error: `前置条件未满足：湖仓数据（入湖运行 ${ingest.runId}）之后没有通过的 dbt 质量门禁，先运行「数据质量门禁（dbt tests）」` };
+      }
+      notes.push(`湖仓质量门禁：dbt 运行 ${dbt.runId} 通过（入湖 ${ingest.runId} 之后）`);
+    }
+  }
+  return { notes };
+}
+
 // 上游血缘：输入资产的产出运行 → 其生效输入（递归；每条分支独立防环）
 function upstreamOf(runId, depth, seen) {
   const visited = seen || new Set();
@@ -2115,6 +2158,7 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     const assets = readAssets(projectId).filter((a) => a.node === inp.node);
     const versions = [...new Set(assets.map((a) => a.version || 1))].sort((a, b) => b - a);
     const rawReq = reqInputs && reqInputs[inp.key];
+    const explicit = rawReq != null && String(rawReq).trim() !== "";
     const requested = String(rawReq || (inp.optional && !inp.defaultLatest ? "none" : "latest")).trim();
     if (inp.optional && (requested === "none" || requested === "")) {
       out.env[`IN_${inp.key.toUpperCase()}`] = "";
@@ -2193,6 +2237,7 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
       node: inp.node,
       role: inp.role || null,
       optional: Boolean(inp.optional),
+      explicit,
       version: chosen ? chosen.version : null,
       assetId: chosen ? chosen.id : null,
       asset: chosen ? chosen.name : null,
@@ -2211,7 +2256,18 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     (byRole[i.role] = byRole[i.role] || []).push(i);
   }
   for (const [role, arr] of Object.entries(byRole)) {
-    const active = arr.filter((i) => i.optional && i.source !== "unused" && i.path);
+    let active = arr.filter((i) => i.optional && i.source !== "unused" && i.path);
+    if (active.length > 1 && active.some((i) => i.explicit)) {
+      // 显式选择的可选输入优先；只是「默认取最新」的同角色输入自动让位为未使用
+      for (const i of active.filter((x) => !x.explicit)) {
+        i.source = "unused";
+        i.path = "";
+        i.version = null;
+        i.yielded = true;
+        out.env[`IN_${i.key.toUpperCase()}`] = "";
+      }
+      active = active.filter((i) => i.explicit);
+    }
     if (active.length > 1) {
       throw new Error(`输入冲突：${active.map((i) => `${i.key}=v${i.version}`).join("、")} 同属「${role}」角色，一次运行只能选一个`);
     }
@@ -2295,7 +2351,7 @@ async function route(req, res) {
       if (!d) continue;
       if (v === undefined || v === null || String(v).trim() === "") continue;
       if (d.type === "text") {
-        extraEnv[k.toUpperCase()] = String(v).replace(/[^A-Za-z0-9._\/\-:@+]/g, "").slice(0, 120);
+        extraEnv[k.toUpperCase()] = String(v).replace(/[^A-Za-z0-9._\/\-:@+,]/g, "").slice(0, 120);
         extraParams[k] = extraEnv[k.toUpperCase()];
         continue;
       }
@@ -2316,7 +2372,9 @@ async function route(req, res) {
     } catch (e) {
       return sendError(res, 400, e.message);
     }
-    const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list);
+    const pre = checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
+    if (pre.error) return sendError(res, 400, pre.error);
+    const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes);
     return sendJson(res, 200, { ok: true, run });
   }
 

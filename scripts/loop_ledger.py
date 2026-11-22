@@ -25,6 +25,10 @@ RULES = {
     "low_light": "图像 V 通道均值 <70（低光照）",
     "kitchen": "厨房/餐具类别组",
     "traffic": "交通类别组",
+    "shift:low_light": "域偏移·低光照：在退化候选图上按模型不确定性挖掘，补数图施加同样退化",
+    "shift:fog": "域偏移·雾：在退化候选图上按模型不确定性挖掘，补数图施加同样退化",
+    "shift:motion_blur": "域偏移·运动模糊：在退化候选图上按模型不确定性挖掘，补数图施加同样退化",
+    "shift:jpeg": "域偏移·压缩伪影：在退化候选图上按模型不确定性挖掘，补数图施加同样退化",
 }
 
 
@@ -110,6 +114,13 @@ def cmd_requirement(args):
         print(f"缺少切片评测结果：{args.slices_dir}/slices.json")
         sys.exit(2)
     rows = {r["slice"]: r for r in (sl.get("slices") or [])}
+    shift = load_json(os.path.join(args.shift_dir, "shift.json")) if args.shift_dir else None
+    if shift:
+        if shift.get("source_metrics_sha1") != sl.get("source_metrics_sha1"):
+            print("⚠ 域偏移评测与切片评测不是同一次评测，需求单忽略域偏移切片")
+        else:
+            for r in shift.get("slices") or []:
+                rows[r["slice"]] = r
     weak = [r for r in rows.values() if r["slice"] != "all" and r.get("delta") is not None and not r.get("insufficient")]
     weak.sort(key=lambda r: r["delta"])
     target = args.target_slice or (weak[0]["slice"] if weak else "")
@@ -124,6 +135,7 @@ def cmd_requirement(args):
         "target_slice": target,
         "target_from": "参数" if args.target_slice else "最弱切片",
         "target_rule": RULES.get(target, "按最弱切片挖掘"),
+        "degrade": ({"kind": t.get("kind"), "severity": t.get("severity", 3)} if target.startswith("shift:") else None),
         "baseline": {"delta": t.get("delta"), "delta_ci": t.get("delta_ci"), "n_gt": t.get("n_gt"), "mAP50_ft": t.get("mAP50_ft")},
         "need_items": args.added_n,
         "related_badcases": len(related),
@@ -152,6 +164,7 @@ def main():
     b = sub.add_parser("requirement")
     b.add_argument("--ledger-dir", required=True)
     b.add_argument("--slices-dir", required=True)
+    b.add_argument("--shift-dir", default="")
     b.add_argument("--target-slice", default="")
     b.add_argument("--added-n", type=int, default=300)
     b.add_argument("--out-dir", required=True)

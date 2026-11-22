@@ -1,108 +1,108 @@
 version: 2
 
+# 第三档：表已版本化（dataset_node + dataset_version），image_id / split 只在「版本内」唯一，
+# 版本内唯一与跨表一致性用 tests/ 下的 singular tests 断言；这里只放列级断言。
+# demo 演示表不再参与门禁（与主线无关，且未初始化时会让门禁误报失败）。
 sources:
-  # 演示表：存储站「初始化演示表」通过 Trino 写入
-  - name: iceberg
-    database: iceberg
-    schema: warehouse
-    tables:
-      - name: demo
-        description: "存储站「初始化演示表」写入的 Iceberg 表"
-        columns:
-          - name: id
-            tests:
-              - not_null
-              - unique
-          - name: name
-            tests:
-              - not_null
-
-  # 湖仓 raw 层（Bronze）：数据集入湖的 manifest 逐样本明细
   - name: iceberg_raw
     database: iceberg
     schema: raw
     tables:
       - name: dataset_manifest
-        description: "「数据集入湖」Spark 写入的 Bronze 层：manifest 每张图一行，按 split 分区"
+        description: "Bronze：manifest 每张图一行，按 dataset_node / dataset_version / split 分区"
         columns:
           - name: image_id
-            tests:
-              - not_null
-              - unique
+            tests: [not_null]
           - name: file_name
-            tests:
-              - not_null
+            tests: [not_null]
+          - name: dataset_node
+            tests: [not_null]
+          - name: dataset_version
+            tests: [not_null]
           - name: split
             tests:
               - not_null
               - accepted_values:
                   values: ["train", "val", "test"]
           - name: width
-            tests:
-              - not_null
+            tests: [not_null]
           - name: height
-            tests:
-              - not_null
-
+            tests: [not_null]
       - name: dataset_images
-        description: "Bronze 层：图片对象指针表（s3_uri 指向 MinIO 实际对象，下游读取依据）"
+        description: "Bronze：图片对象指针（s3_uri 指向 MinIO 实体，前缀按节点与版本隔离）"
         columns:
           - name: image_id
-            tests:
-              - not_null
-          - name: file_name
-            tests:
-              - not_null
+            tests: [not_null]
           - name: s3_uri
-            tests:
-              - not_null
+            tests: [not_null, unique]
+          - name: dataset_version
+            tests: [not_null]
 
-  # 湖仓 staging 层（Silver）：按 split 聚合的明细与评测指标长表
   - name: iceberg_staging
     database: iceberg
     schema: staging
     tables:
       - name: dataset_split_stats
-        description: "Silver 层：按 split 聚合的样本数/标注框统计"
+        description: "Silver：版本 × split 聚合"
         columns:
           - name: split
-            tests:
-              - not_null
-              - unique
+            tests: [not_null]
           - name: images
-            tests:
-              - not_null
-          - name: boxes
-            tests:
-              - not_null
-      - name: eval_metrics
-        description: "Silver 层：评测指标长表（mAP / 污染 / 回归）"
-        columns:
-          - name: source
-            tests:
-              - not_null
-          - name: metric
-            tests:
-              - not_null
-          - name: value
-            tests:
-              - not_null
+            tests: [not_null]
 
-  # 湖仓 marts 层（Gold）：面向看板/评测的质量汇聚表
   - name: iceberg_marts
     database: iceberg
     schema: marts
     tables:
       - name: dataset_quality
-        description: "Gold 层：分片占比质量指标，供看板/评测看门禁"
+        description: "Gold：版本内分片占比"
         columns:
           - name: split
-            tests:
-              - not_null
-              - unique
+            tests: [not_null]
           - name: image_share_pct
+            tests: [not_null]
+      - name: eval_runs
+        description: "闭环：每次评测一行（挑战者 vs 基线，含 CI）"
+        columns:
+          - name: metrics_sha1
+            tests: [not_null, unique]
+          - name: baseline_kind
             tests:
-              - not_null
-          - name: box_share_pct
+              - accepted_values:
+                  values: ["pretrained", "champion", "weights"]
+      - name: eval_slices
+        description: "闭环：评测 × 切片（含域偏移 shift:*）"
+        columns:
+          - name: metrics_sha1
+            tests: [not_null]
+          - name: slice
+            tests: [not_null]
+      - name: gate_decisions
+        description: "闭环：门禁判定"
+        columns:
+          - name: gate_key
+            tests: [not_null, unique]
+          - name: passed
+            tests: [not_null]
+      - name: badcase_ledger
+        description: "闭环：累积坏例台账"
+        columns:
+          - name: image_id
+            tests: [unique]
+      - name: hard_examples
+        description: "闭环：难例池与随机对照池"
+        columns:
+          - name: pool
             tests:
-              - not_null
+              - accepted_values:
+                  values: ["hard", "random"]
+      - name: requirements
+        description: "闭环：数据需求单"
+        columns:
+          - name: req_key
+            tests: [unique]
+      - name: rounds
+        description: "闭环：轮次看板"
+        columns:
+          - name: round
+            tests: [unique]

@@ -176,10 +176,14 @@ BUILDERS["lakehouse.ingest"] = (art) => {
   const layers = rep.layers || [];
   const rows0 = layers.filter((l) => (l.rows || 0) <= 0);
   const objs = rep.objects || {};
+  const ds = rep.dataset || null;
+  const dsZh = ds ? `${ds.node} v${ds.version}（${ds.manifestRows} 图）` : "";
   return {
     verdict: rows0.length ? "fail" : "pass",
     headline: L(
-      `入湖 ${layers.length} 张表，对象 ${objs.uploaded || 0} 个（${num((objs.totalBytes || 0) / 1048576, 2)} MB），Trino 回查一致`,
+      ds
+        ? `入湖 ${dsZh}：${layers.length} 张表按版本写入，对象 ${objs.uploaded || 0} 个（${num((objs.totalBytes || 0) / 1048576, 2)} MB）${rep.icebergTag ? `，tag ${rep.icebergTag}` : ""}，Trino 回查一致`
+        : `入湖 ${layers.length} 张表，对象 ${objs.uploaded || 0} 个（${num((objs.totalBytes || 0) / 1048576, 2)} MB），Trino 回查一致`,
       `Ingested ${layers.length} Iceberg tables, ${objs.uploaded || 0} objects (${num((objs.totalBytes || 0) / 1048576, 2)} MB), verified by Trino`
     ),
     metrics: [
@@ -187,7 +191,7 @@ BUILDERS["lakehouse.ingest"] = (art) => {
       metric("对象", "Objects", objs.uploaded || 0),
       metric("图片对象", "Image objects", objs.images || 0),
       metric("对象字节", "Object bytes", objs.totalBytes || 0, { display: `${num((objs.totalBytes || 0) / 1048576, 2)} MB` }),
-      metric("评测指标行", "Eval metric rows", rep.evalMetricsRows || 0),
+      ds ? metric("湖内版本数", "Versions in lake", (layers[0] && layers[0].versions) || 0) : metric("评测指标行", "Eval metric rows", rep.evalMetricsRows || 0),
     ],
     interpretation: L(
       `raw 层 ${layers.filter((l) => l.layer === "raw").reduce((a, l) => a + (l.rows || 0), 0)} 行、staging 层 ${layers.filter((l) => l.layer === "silver").reduce((a, l) => a + (l.rows || 0), 0)} 行、marts 层 ${layers.filter((l) => l.layer === "gold").reduce((a, l) => a + (l.rows || 0), 0)} 行，图片与标注作为对象写入 MinIO（前缀 ${objs.prefix || "s3://warehouse/"}），Iceberg 表只存指针。每层行数经 Trino count(*) 回查，与 Spark 写入一致；对象数与 manifest 引用数应按 1:1 对应，若不等需要检查上传阶段。`,
@@ -195,9 +199,11 @@ BUILDERS["lakehouse.ingest"] = (art) => {
     ),
     caveats: [
       L("对象上传只覆盖 manifest 引用样本，未引用的下载图片不会入湖。", "Only manifest-referenced samples are uploaded; unlisted downloads stay out of the lakehouse."),
+      ...(rep.migratedLegacyTables && rep.migratedLegacyTables.length ? [L(`已把旧口径表（无版本列）重建为版本化表：${rep.migratedLegacyTables.join("、")}；旧版本数据需重新入湖。`, "Legacy unversioned tables were rebuilt; re-ingest older versions if needed.")] : []),
+      ...(ds && !rep.icebergTag ? [L("Iceberg tag 未打成功（版本列仍可按版本查询）。", "Iceberg tag was not created; version columns still allow per-version queries.")] : []),
     ],
     nextActions: [
-      { label: L("湖仓并行读取与导出", "Parallel read & export"), jobId: "lakehouse.read", reason: L("PySpark 并行校验对象并导出供下游消费", "Verify objects with PySpark and export for downstream") },
+      { label: L("数据质量门禁（dbt）", "dbt quality gate"), jobId: "quality.dbt", reason: L("入湖后先过 dbt 断言，训练才允许使用湖仓数据", "Pass dbt before training may consume lakehouse data") },
     ],
     charts: [
       chart("layers", {
@@ -229,7 +235,7 @@ BUILDERS["lakehouse.read"] = (art) => {
   return {
     verdict: bad ? "fail" : "pass",
     headline: L(
-      `PySpark 并行读取 ${s.objectsRead || 0} 个对象（${num((s.bytesVerified || 0) / 1048576, 2)} MB），导出 ${m.images || 0} 图，0 失败`,
+      `${rep.dataset ? `${rep.dataset.node} v${rep.dataset.version}：` : ""}PySpark 并行读取 ${s.objectsRead || 0} 个对象（${num((s.bytesVerified || 0) / 1048576, 2)} MB），导出 ${m.images || 0} 图，${s.objectsFailed || 0} 失败`,
       `PySpark read ${s.objectsRead || 0} objects (${num((s.bytesVerified || 0) / 1048576, 2)} MB), exported ${m.images || 0} images`
     ),
     metrics: [
@@ -283,11 +289,11 @@ BUILDERS["quality.dbt"] = (art) => {
       metric("错误", "ERROR", g.error, { good: err === 0 }),
     ],
     interpretation: L(
-      `覆盖湖仓各层的 not_null / unique / accepted_values 断言，共 ${g.pass + g.warn + g.error} 条，${err ? "存在 " + err + " 条错误，说明有表违反约束（空值、重复或非法枚举），数据不应进入下游。" : "全部通过，说明当前湖仓表的约束没有被破坏，可以放心进入训练与评测。"}`,
+      `覆盖湖仓各层与闭环 marts 表的列级断言（not_null / unique / accepted_values）与跨表断言（版本内唯一、表与对象一致、test 不泄漏进 train、Δ 点估计落在 CI 内、门禁可追溯到评测），共 ${g.pass + g.warn + g.error} 条，${err ? "存在 " + err + " 条错误，说明有表违反约束（空值、重复或非法枚举），数据不应进入下游。" : "全部通过，说明当前湖仓表的约束没有被破坏，可以放心进入训练与评测。"}`,
       `not_null / unique / accepted_values assertions over the lakehouse layers: ${g.pass + g.warn + g.error} total. ${err ? `${err} error(s) mean a table violates constraints (nulls, duplicates or invalid enums); data should not proceed.` : "All passed; the current lakehouse tables hold their constraints."}`
     ),
-    caveats: [L("断言只覆盖声明过的列，未声明的业务规则仍需单独校验。", "Assertions only cover declared columns; undeclared business rules need separate checks.")],
-    nextActions: [],
+    caveats: [L("断言只覆盖声明过的规则，未声明的业务规则仍需单独校验。", "Assertions only cover declared rules; undeclared business rules need separate checks.")],
+    nextActions: err ? [] : [{ label: L("湖仓并行读取与导出", "Parallel read & export"), jobId: "lakehouse.read", reason: L("门禁通过后导出供训练/评测使用", "Export for training/evaluation after the gate passes") }],
     charts: [
       chart("gate", {
         kind: "bar",
@@ -525,6 +531,7 @@ BUILDERS["eval.coco-map"] = (art) => {
     });
   }
   const ci = ((m.delta_ci || {}).mAP50 || {}).delta || null;
+  const blName = (m.baseline && m.baseline.kind && m.baseline.kind !== "pretrained" && m.baseline.label) || "预训练";
   let verdict = d50 <= -0.05 ? "fail" : d50 <= -0.02 ? "warn" : "pass";
   let ciNote = "";
   if (ci) {
@@ -573,7 +580,7 @@ BUILDERS["eval.coco-map"] = (art) => {
       imagesPerSecond: (m.cost && m.cost.imagesPerSecond) || null,
     },
     headline: L(
-      `微调 mAP50=${num(ft && ft.mAP50, 3)} vs 预训练 ${num(pt && pt.mAP50, 3)}（Δ ${d50 >= 0 ? "+" : ""}${num(d50, 3)}${ciZh}）· ${ciNote || "无 CI 数据"}`,
+      `微调 mAP50=${num(ft && ft.mAP50, 3)} vs ${blName} ${num(pt && pt.mAP50, 3)}（Δ ${d50 >= 0 ? "+" : ""}${num(d50, 3)}${ciZh}）· ${ciNote || "无 CI 数据"}`,
       `Fine-tuned mAP50=${num(ft && ft.mAP50, 3)} vs pretrained ${num(pt && pt.mAP50, 3)} (Δ ${d50 >= 0 ? "+" : ""}${num(d50, 3)}${ciEn}) · ${ci ? (ci[0] > 0 ? "significant gain" : ci[1] < 0 ? "significant regression" : "no significant difference") : "no CI available"}`
     ),
     metrics: [
@@ -977,6 +984,109 @@ BUILDERS["loop.rounds"] = (art) => {
         digits: 3,
         y0: null,
         y1: null,
+      }),
+    ],
+  };
+};
+
+BUILDERS["eval.shift"] = (art) => {
+  const r = readJson(path.join(art, "eval", "shift", "shift.json"));
+  if (!r || !Array.isArray(r.slices) || !r.slices.length) return null;
+  const rows = r.slices;
+  const worst = rows.slice().sort((a, b) => a.delta - b.delta)[0];
+  const sig = rows.filter((x) => x.delta_ci && x.delta_ci[1] < 0);
+  const gain = rows.filter((x) => x.delta_ci && x.delta_ci[0] > 0);
+  const maxDrop = rows.slice().sort((a, b) => (b.drop_pt || 0) - (a.drop_pt || 0))[0];
+  return {
+    verdict: sig.length ? "warn" : "pass",
+    headline: L(
+      `域偏移：${rows.length} 种退化（强度 ${r.severity}），基线最大掉点 ${maxDrop.slice.replace("shift:", "")} ${num(maxDrop.drop_pt, 3)}；挑战者显著更差 ${sig.length} 种、显著更好 ${gain.length} 种`,
+      `Domain shift: ${rows.length} corruptions (severity ${r.severity}); max baseline drop ${num(maxDrop.drop_pt, 3)}; challenger significantly worse on ${sig.length}, better on ${gain.length}`
+    ),
+    metrics: [
+      metric("退化类型", "Corruptions", rows.length),
+      metric("干净集 mAP50（挑战者）", "Clean mAP50 (challenger)", num(r.clean && r.clean.fine_tuned, 3)),
+      metric("最大掉点（基线）", "Max drop (baseline)", num(maxDrop.drop_pt, 3)),
+      metric("最弱域 Δ", "Weakest Δ", num(worst.delta, 4)),
+      metric("显著退化域", "Significantly worse", sig.length),
+    ],
+    interpretation: L(
+      `在同一测试集上施加确定性退化（GT 不变），挑战者与基线配对 bootstrap。各域相对干净集的掉点说明模型对哪类成像条件最脆弱：${rows.map((x) => `${x.slice.replace("shift:", "")} 基线 ${num(x.mAP50_pt, 3)}（掉 ${num(x.drop_pt, 3)}）/ 挑战者 ${num(x.mAP50_ft, 3)}，Δ ${num(x.delta, 4)}${x.delta_ci ? ` CI [${num(x.delta_ci[0], 4)}, ${num(x.delta_ci[1], 4)}]` : ""}`).join("；")}。掉点越大、Δ 越负的域，越适合作为下一轮需求单的目标切片（挖掘时对候选图施加同样退化，补数图也带同样退化）。`,
+      `Deterministic corruptions on the same test split (GT unchanged), paired bootstrap of challenger vs baseline. Domains with the largest drop and most negative Δ are the best next-round targets.`
+    ),
+    caveats: [
+      L("合成退化是真实夜间/雨雾的近似：用于定位脆弱方向与验证补数是否有效，不替代真实场景数据。", "Synthetic corruptions approximate real night/fog; they locate weaknesses and validate data actions, not replace real data."),
+      ...(r.baseline && r.baseline.kind === "champion" ? [L("基线为当前冠军（不是预训练）。", "Baseline is the current champion.")] : []),
+    ],
+    nextActions: [
+      { label: L("数据需求单", "Requirement"), jobId: "loop.requirement", reason: L("把最弱的域偏移切片转成补数需求", "Turn the weakest shift slice into a data requirement") },
+      { label: L("发布门禁", "Release gate"), jobId: "eval.regression", reason: L("把 shift 切片纳入门禁", "Include shift slices in the gate") },
+    ],
+    cost: { images: (r.cost && r.cost.images) || 0, elapsedMs: (r.cost && r.cost.elapsedMs) || 0 },
+    charts: [
+      chart("shift", {
+        kind: "grouped-bar",
+        title: L("各退化域 mAP50（挑战者 vs 基线）", "mAP50 per corruption (challenger vs baseline)"),
+        categories: rows.map((x) => L(x.slice.replace("shift:", ""), x.slice.replace("shift:", ""))),
+        series: [
+          { name: L("挑战者", "challenger"), values: rows.map((x) => num(x.mAP50_ft, 3) || 0) },
+          { name: L("基线", "baseline"), values: rows.map((x) => num(x.mAP50_pt, 3) || 0), color: "var(--chart-2)" },
+        ],
+        digits: 3,
+      }),
+    ],
+  };
+};
+
+BUILDERS["release.promote"] = (art) => {
+  const c = readJson(path.join(art, "release", "champion.json"));
+  if (!c) return null;
+  const hist = readLines(path.join(art, "release", "history.jsonl"), 10000).length;
+  return {
+    verdict: "pass",
+    headline: L(
+      `发布：${c.weights_label || "挑战者"} 成为当前冠军（第 ${hist} 次发布，上一任 ${(c.previous && c.previous.weights_label) || "预训练 yolov8n"}）`,
+      `Released: ${c.weights_label || "challenger"} is the new champion (release #${hist})`
+    ),
+    metrics: [
+      metric("发布次数", "Releases", hist),
+      metric("ΔmAP50（门禁时）", "ΔmAP50 at gate", num(c.delta, 4)),
+      metric("目标切片", "Target slice", c.target_slice || "—"),
+    ],
+    interpretation: L(
+      `门禁 ${c.gate_run || "—"} 判定通过后晋升；冠军权重已随发布资产快照为 champion.pt。之后的 COCO 评测默认以该冠军为基线（挑战者 vs 冠军），门禁判的是「比当前线上更好」，而不是「比预训练更好」。`,
+      `Promoted after gate ${c.gate_run || "—"} passed; the champion weights are snapshotted with the release. Subsequent evaluations compare against this champion by default.`
+    ),
+    caveats: [L("回滚：把评测的基线输入选回上一版发布即可复现旧冠军。", "Rollback: select the previous release as the evaluation baseline.")],
+    nextActions: [{ label: L("COCO 评测（挑战者 vs 冠军）", "Evaluate vs champion"), jobId: "eval.coco-map", reason: L("下一轮的挑战者以新冠军为基线", "Next challenger is compared with the new champion") }],
+    charts: [],
+  };
+};
+
+BUILDERS["lakehouse.loop"] = (art) => {
+  const r = readJson(path.join(art, "lakehouse", "loop", "loop_report.json"));
+  if (!r) return null;
+  const t = r.tables || [];
+  const bad = t.filter((x) => !x.ok);
+  return {
+    verdict: bad.length ? "fail" : "pass",
+    headline: L(
+      `闭环产物入湖：${t.length} 张 marts 表（${t.map((x) => `${x.table.replace("iceberg.marts.", "")} ${x.written}`).join("、")}），Trino 回查${bad.length ? "不一致" : "一致"}`,
+      `Loop artifacts ingested into ${t.length} marts tables; Trino verification ${bad.length ? "failed" : "passed"}`
+    ),
+    metrics: t.map((x) => metric(x.table.replace("iceberg.marts.", ""), x.table, x.written, { display: `${x.written} / 全表 ${x.rowsTotal}`, good: x.ok })),
+    interpretation: L(
+      `按门禁 ${r.gate_key || "—"} 的口径（评测指纹 ${r.metrics_sha1 || "—"}）写入 marts：评测、切片（含域偏移）、门禁判定按业务键先删后写，台账与轮次整表替换，重复执行结果不变。闭环的每一次决策都能用 SQL 回答「哪个模型在哪版数据上、凭哪次门禁、因为哪些坏例做了什么补数」。`,
+      `Loop artifacts were written into marts keyed by gate/eval fingerprints (idempotent). Every loop decision is now queryable with SQL.`
+    ),
+    caveats: [L("入湖后建议再跑一次 dbt 门禁：marts 表带「Δ 点估计落在 CI 内」「门禁可追溯到评测」等断言。", "Run the dbt gate afterwards: marts tables carry methodology assertions.")],
+    nextActions: [{ label: L("数据质量门禁（dbt）", "dbt quality gate"), jobId: "quality.dbt", reason: L("校验闭环产物的方法学断言", "Check methodology assertions on loop artifacts") }],
+    charts: [
+      chart("marts", {
+        kind: "bar",
+        title: L("各 marts 表本次写入行数", "Rows written per marts table"),
+        data: t.map((x) => ({ name: L(x.table.replace("iceberg.marts.", ""), x.table.replace("iceberg.marts.", "")), v: x.written, color: x.ok ? "var(--chart-1)" : "var(--err)" })),
+        digits: 0,
       }),
     ],
   };

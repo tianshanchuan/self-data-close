@@ -85,14 +85,30 @@ def main():
                         except Exception:
                             continue
         base_ids = {r["image_id"] for r in base_rows}
+
+        def pool_item(im, r):
+            """难例池行可带 degrade（域偏移补数）：图像按同样的确定性退化写出，文件名带后缀，GT 原样复用。"""
+            dg = r.get("degrade")
+            if not dg:
+                return {"im": im, "split": "train"}
+            from _shift import degraded_name
+
+            im2 = dict(im)
+            im2["file_name"] = degraded_name(im["file_name"], dg["kind"], dg.get("severity", 3))
+            return {"im": im2, "split": "train", "src": im["file_name"], "degrade": dg}
         pool = [r for r in pool if r["image_id"] not in base_ids]
         add_n = args.add_n or len(pool)
         pool = pool[:add_n]
         print(f"定向扩展：base {len(base_rows)} 图，候选池 {len(pool)} 张待追加，去重={'开' if args.dedupe else '关'}")
         kept = []
+        base_file = {}
+        base_dir_img = os.path.join(args.base_dataset, "images")
         for r in base_rows:
-            im = imgs[r["image_id"]]
-            kept.append({"im": im, "split": r["split"]})
+            im = dict(imgs[r["image_id"]])
+            if r.get("file_name") and r["file_name"] != im["file_name"]:
+                im["file_name"] = r["file_name"]  # 上一轮扩展里的退化图：沿用其文件名
+            base_file[im["id"]] = os.path.join(base_dir_img, im["file_name"])
+            kept.append({"im": im, "split": r["split"], "from_base": True})
         added_ids = []
         if args.dedupe:
             base_hashes = []
@@ -109,12 +125,12 @@ def main():
                 if near_dup(h, base_hashes):
                     continue
                 base_hashes.append(h)
-                kept.append({"im": im, "split": "train"})
+                kept.append(pool_item(im, r))
                 added_ids.append(im["id"])
         else:
             for r in pool:
                 im = imgs[r["image_id"]]
-                kept.append({"im": im, "split": "train"})
+                kept.append(pool_item(im, r))
                 added_ids.append(im["id"])
         test_ids = {r["image_id"] for r in base_rows if r["split"] == "test"}
         val_ids = {r["image_id"] for r in base_rows if r["split"] == "val"}
@@ -187,11 +203,26 @@ def main():
     out_ann = os.path.join(args.out, "annotations")
     os.makedirs(out_img, exist_ok=True)
     os.makedirs(out_ann, exist_ok=True)
+    degraded = 0
     for k in kept:
         im = k["im"]
-        src = os.path.join(img_dir, im["file_name"])
+        dst = os.path.join(out_img, im["file_name"])
+        if k.get("degrade"):
+            from _shift import write_degraded
+
+            src = os.path.join(img_dir, k["src"])
+            if os.path.isfile(src):
+                write_degraded(src, dst, k["degrade"]["kind"], k["degrade"].get("severity", 3), k["src"])
+                degraded += 1
+            continue
+        if k.get("from_base") and extending:
+            src = base_file.get(im["id"]) or os.path.join(img_dir, im["file_name"])
+            if not os.path.isfile(src):
+                src = os.path.join(img_dir, im["file_name"])
+        else:
+            src = os.path.join(img_dir, im["file_name"])
         if os.path.isfile(src):
-            shutil.copyfile(src, os.path.join(out_img, im["file_name"]))
+            shutil.copyfile(src, dst)
 
     def write_anns(im_list, name):
         ids = {im["id"] for im in im_list}
@@ -277,6 +308,7 @@ def main():
         "mode": report_mode["mode"],
         "base": report_mode.get("base", ""),
         "added": report_mode.get("added", 0),
+        "added_degraded": degraded,
         "add_pool": report_mode.get("add_pool", ""),
         "test_fixed": report_mode.get("test_fixed", False),
         "test_ids_hash": test_hash,

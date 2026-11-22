@@ -419,3 +419,22 @@
 
 ### 仍待施工（第三档其余 + 穿插）
 湖仓版本化（对象前缀按节点、表带版本列/Iceberg tag）、闭环产物入湖、dbt 作为训练前置；冠军/挑战者 + 发布 + 配对比较；域偏移切片；卡片 kind 标签；README 同步。
+
+
+## 追加（第三轮施工：第三档闭环 + 穿插项，2026-11-22 晚）
+
+- **湖仓版本化**：`_lake.py` 统一 Spark/Trino 访问；对象前缀按节点与版本隔离（修复 dataset.extend v1 覆盖 dataset.coco v1）；raw 表带 `dataset_node/dataset_version/ingest_run` 并按其分区，同版本先删后写（幂等），旧口径表首次自动重建；每次入湖打 Iceberg tag `ds_<node>_v<N>`；`lakehouse.read` 只读所选版本，未入湖直接失败；入湖支持扩展集。评测指标不再从实时目录摊平入湖。
+- **闭环产物入湖**：`lakehouse.loop` → `iceberg.marts.{eval_runs, eval_slices, gate_decisions, badcase_ledger, hard_examples, requirements, rounds}`，按业务键幂等写入，Trino 回查。
+- **dbt 前置**：dbt 去掉 demo 表依赖；新增 8 条 singular tests（版本内唯一、表-对象一致、split 占比和=100、test 不泄漏、Δ∈CI×2、门禁可追溯）；`train.yolo-ft` 使用湖仓导出时，服务端检查「该数据入湖之后有通过的 dbt 门禁」，否则 400。
+- **冠军/挑战者**：`release.promote`（`requiresPass: ["gate"]`，服务端检查门禁判定=pass 才允许执行）；`eval.coco-map` 新增 `champion` 输入（默认最新发布），结果写 `baseline`，同内容权重拒绝自比；门禁/轮次/marts 记录基线类型。
+- **域偏移切片**：`_shift.py`（低光/雾/运动模糊/JPEG，强度 1–5，确定性）；`eval.shift` 产出 `shift:<kind>` 切片；门禁与需求单可纳入 shift 切片（来自另一次评测时忽略并提示）；`mine.hard` 对 shift 目标在退化候选上按不确定性挖掘，难例与对照都带同样退化；`coco_build` 扩展时按 `degrade` 写退化图（GT 复用）。
+- **服务端**：同角色输入「显式选择优先于默认 latest」（避免 defaultLatest 的可选输入与显式选择冲突）；前置条件写入日志 `[web] 前置：…`；文本参数允许逗号。
+- **卡片性质**：jobs.js `kind`（demo/env/ops/real），卡片 chip + 站点筛选「主线·真实链路」。
+- 64 个作业通过启动规约校验；README 增补主线链路。
+
+### 验证计划（重启后）
+1. 规约：服务能启动（不合规会直接退出并列出问题）。
+2. 湖仓：`dataset.coco v8` 入湖 → `quality.dbt` → `lakehouse.read`；Trino 能按 `dataset_version` 查到 v8；旧 v4 表被重建。
+3. 前置：不跑 dbt 时用湖仓导出训练应被 400 拒绝；门禁不通过时 `release.promote` 应被 400 拒绝。
+4. 域偏移：`eval.shift`（eval v12）→ 预训练在 low_light/fog 上应明显掉点；门禁纳入 shift 切片。
+5. marts：`lakehouse.loop` 后跑 dbt，`assert_ci_contains_point` 等全部通过。

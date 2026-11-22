@@ -7,6 +7,9 @@
    export/coco_dataset/{images/, annotations/, manifest.parquet}
 
 导出目录与 dataset.coco 的产物同构，下游作业可把「湖仓导出」作为输入版本钉选消费。
+
+版本化（第三档）：只读所选数据集版本（dataset_node + dataset_version）对应的分区与对象前缀；
+该版本没入湖则直接失败（不会悄悄读到别的版本）。
 """
 import argparse
 import json
@@ -16,6 +19,8 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+from _lake import dataset_identity
 
 CONTAINER = "spark-iceberg"
 SPARK_SUBMIT = "/opt/spark/bin/spark-submit"
@@ -31,19 +36,16 @@ def run(cmd, timeout=600):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dataset-dir", required=True, help="dataset.coco 快照目录（复制 manifest.parquet）")
-    ap.add_argument("--version-tag", default="", help="对象存储版本标签（默认从快照路径 vN 推导）")
+    ap.add_argument("--dataset-dir", required=True, help="数据集版本目录（决定读哪个 dataset_node / dataset_version）")
     ap.add_argument("--export", required=True, help="导出目录（与 coco_dataset 同构）")
     ap.add_argument("--out", required=True, help="read_report.json")
     args = ap.parse_args()
 
     t0 = time.time()
     dataset_dir = os.path.abspath(args.dataset_dir)
-    version_tag = args.version_tag
-    if not version_tag:
-        import re
-        m = re.search(r"/v(\d+)/", dataset_dir)
-        version_tag = "v" + m.group(1) if m else "live"
+    node, version = dataset_identity(dataset_dir)
+    version_tag = f"{node.replace('.', '_')}/v{version}"
+    print(f"读取湖仓数据集：{node} v{version}")
     manifest = os.path.join(dataset_dir, "manifest.parquet")
     if not os.path.isfile(manifest):
         raise SystemExit(f"缺少 manifest.parquet：{manifest}")
@@ -57,7 +59,7 @@ def main():
 
     print("提交 PySpark 并行读取任务（Iceberg 表 + MinIO 对象）…")
     spark = run(["docker", "exec", CONTAINER, SPARK_SUBMIT, "--master", "local[4]",
-                 "/tmp/lakehouse_read_job.py", "/tmp/sdc_read_report.json"], timeout=600)
+                 "/tmp/lakehouse_read_job.py", "/tmp/sdc_read_report.json", node, str(version)], timeout=600)
     out = (spark.stdout or "") + (spark.stderr or "")
     print(out[-2500:])
     if spark.returncode != 0:
@@ -122,14 +124,16 @@ def main():
 
     shutil.copyfile(manifest, os.path.join(args.export, "manifest.parquet"))
     # 拷贝数据集卡片（若存在），便于下游识别
-    card = os.path.join(dataset_dir, "DATASET_CARD.md")
-    if os.path.isfile(card):
-        shutil.copyfile(card, os.path.join(args.export, "DATASET_CARD.md"))
+    for extra in ("DATASET_CARD.md", "build_report.json"):
+        src = os.path.join(dataset_dir, extra)
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(args.export, extra))
 
     report = {
         "task": "湖仓并行读取与导出（下游消费）",
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "source": f"s3://{BUCKET}/raw/{version_tag}/",
+        "dataset": {"node": node, "version": version},
         "sparkRead": read_report,
         "materialized": {
             "images": len([p for (p, s) in written if "/images/" in p]),

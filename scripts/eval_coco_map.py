@@ -56,7 +56,8 @@ def load_train_meta(weights):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True, help="dataset.coco 产物目录（或湖仓导出的同构目录）")
-    ap.add_argument("--weights", default="", help="微调权重路径；为空则只评预训练基线")
+    ap.add_argument("--weights", default="", help="微调权重路径；为空则只评基线")
+    ap.add_argument("--baseline", default="", help="基线：空=预训练 yolov8n；champion.json=当前冠军；.pt=指定权重（配对比较）")
     ap.add_argument("--out", required=True, help="coco_metrics.json 输出路径")
     ap.add_argument("--conf", type=float, default=0.001)
     ap.add_argument("--iou", type=float, default=0.6)
@@ -85,6 +86,28 @@ def main():
     device = "mps" if torch.backends.mps.is_available() else "cpu"
 
     weights = args.weights if args.weights and os.path.exists(args.weights) else ""
+    # 基线槽位（结果里 label 仍为 "pretrained" 以兼容历史读者；真实基线见 report["baseline"]）
+    baseline = {"kind": "pretrained", "label": "预训练 yolov8n", "weights": "yolov8n.pt"}
+    if args.baseline and os.path.isdir(args.baseline):
+        args.baseline = os.path.join(args.baseline, "champion.json")  # 输入是发布版本目录
+    if args.baseline:
+        if args.baseline.endswith(".json"):
+            ch = json.load(open(args.baseline, encoding="utf-8"))
+            # 优先用与 champion.json 同一快照里的 champion.pt（发布资产自带权重，不受后续发布覆盖）
+            sib = os.path.join(os.path.dirname(os.path.abspath(args.baseline)), "champion.pt")
+            cw = sib if os.path.isfile(sib) else ch.get("weights")
+            if not cw or not os.path.isfile(cw):
+                raise SystemExit(f"冠军记录里的权重不可用：{ch.get('weights')}")
+            baseline = {"kind": "champion", "label": f"当前冠军 {ch.get('weights_label') or ''}".strip(),
+                        "weights": cw, "champion": {k: ch.get(k) for k in ("promotedAt", "gate_run", "eval_run", "weights_label")}}
+        elif os.path.isfile(args.baseline):
+            baseline = {"kind": "weights", "label": "指定对照权重", "weights": args.baseline}
+        else:
+            raise SystemExit(f"基线不可用：{args.baseline}")
+    from _coco_shared import sha1_file as _sha
+
+    if weights and baseline["kind"] != "pretrained" and _sha(weights) == _sha(baseline["weights"]):
+        raise SystemExit("挑战者与基线是同一份权重（内容相同），比较没有意义：换一个权重版本，或把基线选为「不使用」（=预训练）")
     meta = load_train_meta(weights) if weights else {}
     imgsz = args.imgsz or meta.get("train_imgsz") or 640
     cache_dir = os.path.dirname(os.path.abspath(args.out))
@@ -126,11 +149,11 @@ def main():
         })
     elif args.weights:
         print(f"⚠ 微调权重不存在：{args.weights}，只评预训练基线")
-    print("评测预训练基线：yolov8n.pt")
-    preds_pt, sk_pt = get_preds("yolov8n.pt", "pretrained")
+    print(f"评测基线：{baseline['label']}（{baseline['weights']}）")
+    preds_pt, sk_pt = get_preds(baseline["weights"], "pretrained")
     evpt = eval_result(coco_gt, preds_pt)
     results.append({
-        "weights": "yolov8n.pt", "label": "pretrained", "classes": 80,
+        "weights": baseline["weights"], "label": "pretrained", "baseline_kind": baseline["kind"], "classes": 80,
         "num_predictions": len(preds_pt), "skipped_other_classes": sk_pt,
         "mAP50": evpt["mAP50"], "mAP50-95": evpt["mAP50-95"],
         "AP_small": evpt.get("AP_small"), "AP_medium": evpt.get("AP_medium"), "AP_large": evpt.get("AP_large"),
@@ -143,7 +166,7 @@ def main():
     delta_ci = None
     if base and fine:
         delta = {"mAP50": round(fine["mAP50"] - base["mAP50"], 4), "mAP50-95": round(fine["mAP50-95"] - base["mAP50-95"], 4)}
-        print(f"微调 vs 预训练：ΔmAP@0.5 = {delta['mAP50']:+.4f}，ΔmAP@0.5:0.95 = {delta['mAP50-95']:+.4f}")
+        print(f"微调 vs 基线（{baseline['label']}）：ΔmAP@0.5 = {delta['mAP50']:+.4f}，ΔmAP@0.5:0.95 = {delta['mAP50-95']:+.4f}")
         if args.boot and preds_ft:
             print(f"bootstrap CI（{args.boot} 轮，seed={args.seed}，按图像配对重抽样，快速精确实现）…")
             tb = time.time()
@@ -185,6 +208,7 @@ def main():
         "delta_ci": delta_ci,
         "per_class": per_class,
         "fine_tuned_meta": meta,
+        "baseline": baseline,
         "cache_keys": cache_keys,
         "inputs": {"run_id": os.environ.get("SDC_RUN_ID", ""), "weights": weights or "", "dataset_key": dkey},
         "cost": {"elapsedMs": int((time.time() - t0) * 1000), "images": len(imgs),

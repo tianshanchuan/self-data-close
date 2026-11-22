@@ -123,6 +123,10 @@ def main():
         except (OSError, ValueError):
             req = {}
     target = (req or {}).get("target_slice") or ""
+    shift_kind, shift_sev = None, None
+    if target.startswith("shift:"):
+        shift_kind = target.split(":", 1)[1]
+        shift_sev = int(((req or {}).get("degrade") or {}).get("severity") or 3)
     slice_to_rule = {"crowded": "rule-crowded", "low_light": "rule-lowlight", "kitchen": "rule-class", "traffic": "rule-class"}
     order = [("rule-crowded", rule_hits["crowded"]), ("rule-lowlight", rule_hits["lowlight"]),
              ("rule-class", rule_hits["class"]), ("uncertainty", uncertain)]
@@ -135,6 +139,30 @@ def main():
         area_hits = sorted((im["id"] for im in pool if any(lo <= a["area"] < hi for a in anns_by.get(im["id"], []))),
                            key=lambda i: -sum(1 for a in anns_by.get(i, []) if lo <= a["area"] < hi))
         order.insert(0, (f"rule-{target}", area_hits))
+    if shift_kind:
+        # 域偏移目标：在「退化后的候选图」上看模型不确定性（模型在该域里没把握的图优先），不足用随机补齐
+        from _shift import degrade
+        from PIL import Image
+
+        shift_scores = []
+        for k in range(0, len(items), bs):
+            chunk = items[k:k + bs]
+            ims = []
+            for iid, pth in chunk:
+                with Image.open(pth) as im0:
+                    ims.append(degrade(im0, shift_kind, shift_sev, os.path.basename(pth)))
+            try:
+                res = model.predict(ims, conf=0.2, iou=0.6, imgsz=640, verbose=False, device=dev, batch=len(ims))
+            except Exception:  # noqa: BLE001
+                continue
+            for (iid, _), r in zip(chunk, res or []):
+                n = len(r.boxes) if r is not None and r.boxes is not None else 0
+                maxc = float(r.boxes.conf.max().item()) if n else 0.0
+                gt = len(anns_by.get(iid, []))
+                # 漏得越多（GT 多、检出少）、置信越低，越难
+                shift_scores.append((iid, (gt - n) + (1.0 - maxc)))
+        shift_scores.sort(key=lambda x: -x[1])
+        order = [(f"shift-{shift_kind}", [i for i, _ in shift_scores])] + order
     picked, seen = [], set()
     for strategy, ids in order:
         for i in ids:
@@ -150,6 +178,9 @@ def main():
         if len(picked) >= args.add_n:
             break
     picked = picked[: args.add_n]
+    if shift_kind:
+        for x in picked:
+            x["degrade"] = {"kind": shift_kind, "severity": shift_sev}
     # 随机对照池：从未被难例策略选中的候选里随机抽同样数量
     rest = list(pool)  # 从全部候选独立抽样（允许与难例池重叠），避免对照组被系统性变简单
     random.Random(args.seed + 1).shuffle(rest)
@@ -157,6 +188,9 @@ def main():
         "image_id": int(im["id"]), "file_name": im["file_name"], "strategy": "random",
         "n_gt": len(anns_by.get(im["id"], [])),
     } for im in rest[: len(picked)]]
+    if shift_kind:
+        for x in control:
+            x["degrade"] = {"kind": shift_kind, "severity": shift_sev}  # 对照组施加同样退化：差别只在「选哪些图」
     overlap = len({x["image_id"] for x in picked} & {x["image_id"] for x in control})
     def dist(rows):
         ids = [r["image_id"] for r in rows]
