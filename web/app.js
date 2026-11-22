@@ -637,15 +637,47 @@ function flowChip(id, extraTitle, label) {
 }
 const WHEN_TEXT = { pass: "通过时", fail: "不通过时" };
 function jobFlowHTML(job) {
+  // 与「参数 / 配置」同款折叠：标题 + 数量 + 一行摘要 + 展开按钮；展开后列出每一项（状态圆点 + 名称 + 原因，点击跳转）
   const { up, down } = flowOf(job);
-  const cap = (arr, n, fn) => arr.slice(0, n).map(fn).join("") + (arr.length > n ? `<span class="flow-more" title="${esc(arr.slice(n).map((x) => (jobById(x.id) || {}).title || x.id).join("、"))}">+${arr.length - n}</span>` : "");
-  const upH = up.length
-    ? cap(up, 5, (u) => flowChip(u.id, u.kind === "optional" ? `可选输入：${u.why}` : u.kind === "flow" ? u.why : "必需", u.kind === "optional" ? `${(jobById(u.id) || {}).title}（可选）` : ""))
-    : `<span class="flow-none">起点（无上游）</span>`;
-  const downH = down.length
-    ? cap(down, 5, (d) => flowChip(d.id, [d.when ? WHEN_TEXT[d.when] : "", d.why].filter(Boolean).join("："), d.when ? `${(jobById(d.id) || {}).title}（${WHEN_TEXT[d.when]}）` : ""))
-    : `<span class="flow-none">链路终点</span>`;
-  return `<div class="job-flow"><div class="flow-row"><span class="flow-k">上一步</span><span class="flow-v">${upH}</span></div><div class="flow-row"><span class="flow-k">下一步</span><span class="flow-v">${downH}</span></div></div>`;
+  const name = (id) => (jobById(id) || {}).title || id;
+  const upItems = up.map((u) => ({
+    id: u.id,
+    tag: u.kind === "optional" ? "可选" : u.kind === "flow" ? "链路" : "必需",
+    why: u.kind === "optional" ? `可选输入：${u.why}` : u.why || "前置作业",
+  }));
+  const downItems = down.map((d) => ({
+    id: d.id,
+    tag: d.when ? WHEN_TEXT[d.when] : d.curated ? "推荐" : "使用产物",
+    why: d.why,
+  }));
+  const total = upItems.length + downItems.length;
+  const sumPart = (arr, emptyText) => (arr.length ? arr.slice(0, 2).map((x) => name(x.id)).join("、") + (arr.length > 2 ? ` 等 ${arr.length} 个` : "") : emptyText);
+  const summary = `← ${sumPart(upItems, "起点")}　→ ${sumPart(downItems, "终点")}`;
+  if (!total) {
+    return `<div class="job-params job-section is-empty" data-section="flow">
+      <div class="job-params-head">
+        <span class="job-params-title">链路 <span class="job-params-count">0</span></span>
+        <span class="job-params-summary">独立作业：没有上游，也没有下游</span>
+      </div>
+    </div>`;
+  }
+  const row = (x) =>
+    `<div class="flow-item">${flowChip(x.id, x.why)}<span class="flow-tag">${esc(x.tag)}</span><span class="next-why">${esc(x.why || "")}</span></div>`;
+  const group = (label, arr, emptyText) =>
+    `<div class="flow-group"><div class="flow-k">${label}</div>${arr.length ? arr.map(row).join("") : `<div class="flow-none">${emptyText}</div>`}</div>`;
+  const bodyId = `flow-${job.id.replace(/[^\w-]/g, "-")}`;
+  const open = Boolean(state.paramsOpen && state.paramsOpen[`${job.id}:flow`]);
+  return `<div class="job-params job-section job-flow${open ? " is-open" : ""}" data-params data-section="flow" data-params-job="${esc(job.id)}" data-params-kind="flow" data-flow-count="${total}">
+    <div class="job-params-head">
+      <span class="job-params-title">链路 <span class="job-params-count">${upItems.length}↑ ${downItems.length}↓</span></span>
+      <span class="job-params-summary" title="${esc(summary)}">${esc(summary)}</span>
+      <button class="job-params-toggle" type="button" data-params-toggle aria-expanded="${open}" aria-controls="${esc(bodyId)}">${open ? "收起" : `展开 ${total} 项`}</button>
+    </div>
+    <div class="job-params-body flow-body" data-params-body id="${esc(bodyId)}">
+      ${group("上一步", upItems, "起点（无上游）")}
+      ${group("下一步", downItems, "链路终点")}
+    </div>
+  </div>`;
 }
 // 本次运行的结果 → 推荐的下一步（按 when 过滤）
 function runOutcome(run, verdict) {
@@ -671,13 +703,17 @@ function nextStepsFor(jobId, outcome, nextActions) {
   }
   return out;
 }
-function focusJobCard() {
+function focusJobCard(tries = 0) {
   const id = state.focusJob;
   if (!id) return;
   const el = document.querySelector(`[data-job-card="${CSS.escape(id)}"]`);
-  if (!el) return;
+  if (!el) {
+    // 跨站跳转时卡片要等站点页渲染完才出现：最多重试约 3 秒
+    if (tries < 30) setTimeout(() => focusJobCard(tries + 1), 100);
+    return;
+  }
   state.focusJob = null;
-  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.scrollIntoView({ block: "start", behavior: "smooth" });
   el.classList.add("is-focus");
   setTimeout(() => el.classList.remove("is-focus"), 2600);
 }
@@ -800,10 +836,10 @@ function jobCardHTML(job) {
       ${JOB_KP[job.id] ? kpChip(JOB_KP[job.id]) : ""}
     </div>
     <p class="job-blurb" title="${esc(job.blurb)}">${esc(job.blurb)}</p>
-    ${jobFlowHTML(job)}
     <div class="job-meta">${job.timeout ? `<span class="chip chip-mono">上限 ${job.timeout}s</span>` : ""}</div>
     ${jobParamsHTML(job)}
     ${jobConfigHTML(job)}
+    ${jobFlowHTML(job)}
     ${actions}
     ${aux}
     <div class="job-last${last && last.status === "error" ? " err-text" : ""}" title="${esc(lastLine)}">${esc(lastLine)}</div>
@@ -3120,9 +3156,10 @@ function bindViewEvents() {
       if (!box) return;
       const open = box.classList.toggle("is-open");
       if (!state.paramsOpen) state.paramsOpen = {};
-      state.paramsOpen[box.dataset.paramsJob] = open;
+      state.paramsOpen[`${box.dataset.paramsJob}:${box.dataset.paramsKind || "params"}`] = open;
       b.setAttribute("aria-expanded", String(open));
-      b.textContent = open ? "收起" : `展开 ${box.querySelectorAll("[data-param], [data-input-key]").length} 项`;
+      const n = box.dataset.flowCount || box.querySelectorAll("[data-param], [data-input-key]").length;
+      b.textContent = open ? "收起" : `展开 ${n} 项`;
     })
   );
   main.querySelectorAll("[data-params]").forEach((box) => {

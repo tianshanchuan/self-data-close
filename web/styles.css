@@ -1772,10 +1772,13 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 .chip.chip-kind-demo{color:var(--warn);border-color:var(--warn)}
 
 /* ── 链路导航：上一步 / 下一步 ── */
-.job-flow { display: grid; gap: 4px; margin: 6px 0 2px; font-size: 12.5px; }
-.flow-row { display: flex; gap: 6px; align-items: baseline; }
-.flow-k { flex: none; width: 3.2em; color: var(--muted); font-size: 12px; }
-.flow-v { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.flow-body { flex-direction: column; align-items: stretch; gap: 8px; }
+.flow-group { display: grid; gap: 4px; }
+.flow-group .flow-k { font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--muted); }
+.flow-item { display: grid; grid-template-columns: minmax(0, max-content) auto 1fr; gap: 6px; align-items: center; font-size: 12px; }
+.flow-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
+.flow-item .next-why { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-k { color: var(--muted); font-size: 12px; }
 .flow-chip {
   border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-soft);
   border-radius: 999px; padding: 1px 9px; font-size: 12px; cursor: pointer; line-height: 1.6;
@@ -1793,3 +1796,5 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 .report-next { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; }
 .next-why { color: var(--muted); font-size: 12.5px; }
 .drawer-next { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: auto; }
+
+.job[data-job-card] { scroll-margin-top: 140px; }
