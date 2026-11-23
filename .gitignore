@@ -18,6 +18,8 @@ runs/
 # Python 缓存
 __pycache__/
 *.pyc
+# 脚本本地临时产物（ds 同步报告等）
+tmp/
 # dbt 编译产物与日志
 dbt/target/
 dbt/logs/

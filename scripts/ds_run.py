@@ -106,9 +106,13 @@ def main():
     probe()
     pipe = "mainline" if a.full else "smoke"
     b.say(f"2 同步工作流（{pipe}）")
+    # 同步报告是项目本地临时产物：写项目根的 tmp/（data/ 外迁后 data/tmp 指向项目外，工具链沙箱会拦 rename）
+    tmp_dir = os.path.join(b.ROOT, "tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    sync_out = os.path.join(tmp_dir, f"ds_sync_{pipe}.json")
     b.sh([sys.executable, os.path.join(b.ROOT, "scripts", "ds_sync.py"), "--out",
-          os.path.join(b.ROOT, "data", "tmp", f"ds_sync_{pipe}.json"), "--project-id", a.project, "--pipeline", pipe])
-    rep = json.load(open(os.path.join(b.ROOT, "data", "tmp", f"ds_sync_{pipe}.json"), encoding="utf-8"))
+          sync_out, "--project-id", a.project, "--pipeline", pipe])
+    rep = json.load(open(sync_out, encoding="utf-8"))
     ds = DSClient()
     ds.login()
     st, tis = run_wf(ds, rep["projectCode"], rep["workflowCode"], rep["workflow"])
