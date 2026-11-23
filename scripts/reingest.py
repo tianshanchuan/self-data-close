@@ -5,8 +5,10 @@
 """
 import argparse, json, os, subprocess, sys, time, urllib.request, urllib.error
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORK = os.environ.get("DATACLOSE_DIR", "../../dataclose")
+WORK = __import__("_common").dataclose_dir()
 API = "http://127.0.0.1:8400"
 TRINO = "http://127.0.0.1:8090"
 ENV = dict(os.environ, PATH="/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:" + os.environ.get("PATH", ""))

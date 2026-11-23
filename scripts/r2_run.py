@@ -55,7 +55,8 @@ def main():
     if S <= 2:
         base.run_job("lakehouse.ingest", P, {"ext": "latest"}, "2a 定向扩展集入湖")
         base.run_job("lakehouse.ingest", P, {"extrand": "latest"}, "2b 随机对照集入湖")
-        base.run_job("quality.dbt", P, {}, "2c dbt 质量门禁")
+        base.run_job("quality.dbt", P, {"ext": "latest"}, "2c dbt 质量门禁（定向扩展集）")
+        base.run_job("quality.dbt", P, {"extrand": "latest"}, "2c' dbt 质量门禁（随机对照集）")
         base.run_job("lakehouse.read", P, {"extrand": "latest"}, "2d 随机对照集湖仓导出")
         base.run_job("lakehouse.read", P, {"ext": "latest"}, "2e 定向扩展集湖仓导出")
     if S <= 3:

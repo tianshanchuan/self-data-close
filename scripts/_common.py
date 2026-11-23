@@ -26,6 +26,19 @@ def _load_dotenv():
 
 _load_dotenv()
 
+
+def dataclose_dir():
+    """dataclose 环境包目录：DATACLOSE_DIR（.env）→ 同级/上两级的 dataclose 目录。不写死某台机器的路径。"""
+    import os as _os
+    v = _os.environ.get("DATACLOSE_DIR")
+    if v:
+        return v
+    here = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    for c in (_os.path.join(here, "..", "dataclose"), _os.path.join(here, "..", "..", "dataclose")):
+        if _os.path.isfile(_os.path.join(c, "start.sh")):
+            return _os.path.abspath(c)
+    return _os.path.abspath(_os.path.join(here, "..", "dataclose"))
+
 # 切片 / 挖掘 / 需求单共用的规则阈值（只在这里定义，三处同口径）
 CROWDED_MIN_GT = 15   # 每图真值框 ≥ 该值 = 密集
 LOWLIGHT_MAX_V = 70   # HSV V 通道均值 < 该值 = 低光

@@ -1866,7 +1866,7 @@ function renderCodeBody(editMode) {
        <span class="wb-meta" id="code-save-msg"></span>
        <button class="btn btn-quiet" id="code-close2" type="button">关闭</button>`
     : `<button class="btn btn-primary" id="code-edit" type="button">编辑</button>
-       <span class="wb-meta">只读预览${entry.editable ? " · 可切到编辑（保存前语法检查+备份）" : " · 教学脚本/胶水代码/固定管道不开放编辑"}</span>
+       <span class="wb-meta">只读预览${entry.editable ? " · 可切到编辑（保存前语法检查+备份）" : " · 只读（网页编辑仅在开发模式开放：.env 设 SDC_DEV_MODE=1；生产脚本走 git 提交）"}</span>
        <button class="btn btn-quiet" id="code-close2" type="button">关闭</button>`;
   foot.querySelector("#code-close2").addEventListener("click", closeCodeDrawer);
   const editBtn = foot.querySelector("#code-edit");

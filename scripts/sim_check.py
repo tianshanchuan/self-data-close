@@ -4,10 +4,11 @@ import importlib
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INPUTS = os.path.join(PROJ, "data", "inputs")
-DATACLOSE = os.environ.get("DATACLOSE_DIR", "../../dataclose")
-
+DATACLOSE = __import__("_common").dataclose_dir()
 rows = []
 
 

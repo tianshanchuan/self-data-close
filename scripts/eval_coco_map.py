@@ -197,6 +197,40 @@ def main():
                          + "——换一个与该权重同源的数据集版本（训练用的那个版本的 test 切分）")
     if not leak["models"]:
         leak = {"checked": True, "overlap": 0, "models": [], "note": "只评预训练基线（COCO 预训练集不含 val2017）"}
+    # 数据集版本一致性（#2）：挑战者训练用的数据集与本次评测的数据集，test 切分必须是同一份（test_ids_hash 相同）。
+    # 定向/随机扩展只追加 train、固定 test/val，因此「在 v9 上训练、在 v9 的扩展集上评测」是合法的同源比较；
+    # 换了建集种子或抽样（test 不同）则拒绝评测——否则两次评测的数字不可比，也可能暗含泄漏。
+    def _ident(d):
+        try:
+            br = json.load(open(os.path.join(d, "build_report.json"), encoding="utf-8"))
+            return br.get("test_ids_hash"), br.get("val_ids_hash")
+        except (OSError, ValueError):
+            return None, None
+    eval_test, eval_val = _ident(args.dataset)
+    consistency = {"eval_test_ids_hash": eval_test, "models": []}
+    for lab, w in ([("challenger", weights)] if weights else []) + ([("baseline", baseline.get("source_weights") or baseline["weights"])] if baseline["kind"] != "pretrained" else []):
+        td = train_dir_of(w)
+        tr = {}
+        if td:
+            try:
+                tr = json.load(open(os.path.join(td, "train_report.json"), encoding="utf-8"))
+            except (OSError, ValueError):
+                tr = {}
+        idt = tr.get("dataset_identity") or {}
+        th = idt.get("test_ids_hash")
+        if not th and tr.get("dataset"):
+            th, _ = _ident(tr["dataset"])
+        consistency["models"].append({"label": lab, "train_dataset": tr.get("dataset"), "train_test_ids_hash": th,
+                                      "same": (th == eval_test) if (th and eval_test) else None})
+    consistency["checked"] = bool(eval_test) and all(m["same"] is not None for m in consistency["models"])
+    consistency["ok"] = all(m["same"] is not False for m in consistency["models"])
+    for m in consistency["models"]:
+        tag = "一致" if m["same"] else ("不一致" if m["same"] is False else "无法核对")
+        print(f"数据集版本一致性：{m['label']} 训练集的 test 切分 {m['train_test_ids_hash'] or '—'} vs 评测集 {eval_test or '—'} → {tag}")
+    if not consistency["ok"]:
+        bad = [m for m in consistency["models"] if m["same"] is False]
+        raise SystemExit("数据集版本不一致：" + "；".join(f"{m['label']} 训练用的数据集（{m['train_dataset']}）与本次评测的测试集不是同一份切分" for m in bad)
+                         + "——请用该权重训练时的数据集版本（或其定向/随机扩展集、湖仓导出）评测")
     meta = load_train_meta(weights) if weights else {}
     imgsz = args.imgsz or meta.get("train_imgsz") or 640
     cache_dir = os.path.dirname(os.path.abspath(args.out))
@@ -297,6 +331,7 @@ def main():
         "fine_tuned_meta": meta,
         "baseline": baseline,
         "leakage": leak,
+        "dataset_consistency": consistency,
         "cache_keys": cache_keys,
         "inputs": {"run_id": os.environ.get("SDC_RUN_ID", ""), "weights": weights or "", "dataset_key": dkey},
         "cost": {"elapsedMs": int((time.time() - t0) * 1000), "images": len(imgs),

@@ -63,6 +63,15 @@ def coco_to_yolo(coco_path, img_dir, out_dir, split, name_to_idx=None):
     return cats, n_img, dropped
 
 
+
+def _dataset_identity(ds_dir):
+    """数据集身份：建集报告里的 test/val 切分哈希（评测端据此确认测试集来自同一版本）。湖仓导出目录与原目录同构，带同一份 build_report。"""
+    try:
+        br = json.load(open(os.path.join(ds_dir, "build_report.json"), encoding="utf-8"))
+        return {"test_ids_hash": br.get("test_ids_hash"), "val_ids_hash": br.get("val_ids_hash"), "mode": br.get("mode"), "images": br.get("images")}
+    except (OSError, ValueError):
+        return None
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True, help="dataset.coco 产物目录（含 images/ 与 annotations/）")
@@ -223,6 +232,7 @@ def main():
         "task": "YOLOv8n 检测微调（MPS/CPU）",
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "dataset": os.path.abspath(args.dataset),
+        "dataset_identity": _dataset_identity(args.dataset),
         "device": device,
         "epochs": args.epochs,
         "epochs_requested": args.epochs,

@@ -11,7 +11,9 @@ import os
 import subprocess
 import sys
 
-DATACLOSE = os.environ.get("DATACLOSE_DIR") or "../../dataclose"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+DATACLOSE = __import__("_common").dataclose_dir()
 SCRIPT = os.path.join(DATACLOSE, "projects", "pyspark-special", "yolo_prelabel.py")
 
 

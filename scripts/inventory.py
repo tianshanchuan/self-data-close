@@ -3,8 +3,11 @@
 import argparse
 import json
 import os
+import sys
 
-DATACLOSE = os.environ.get("DATACLOSE_DIR", "../../dataclose")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+DATACLOSE = __import__("_common").dataclose_dir()
 
 
 def walk(path):

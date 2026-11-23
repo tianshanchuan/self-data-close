@@ -30,10 +30,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--project-dir", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--scope", choices=["version", "all"], default="version", help="version=只断言所选数据集版本（数据集表）+ 全部 marts；all=整个湖仓")
+    ap.add_argument("--dataset-dir", default="", help="scope=version 时：要断言的数据集版本目录（由平台的输入解析给出）")
     args = ap.parse_args()
 
     t0 = time.time()
     cmd = ["dbt", "test", "--project-dir", args.project_dir, "--profiles-dir", args.project_dir, "--no-version-check"]
+    scope = {"mode": "all"}
+    if args.scope == "version":
+        node, ver = None, None
+        if args.dataset_dir:
+            from _lake import dataset_identity
+
+            node, ver = dataset_identity(args.dataset_dir)
+        if node and node != "live" and ver:
+            cmd += ["--vars", json.dumps({"ds_node": node, "ds_version": int(ver)})]
+            scope = {"mode": "version", "node": node, "version": int(ver)}
+            print(f"门禁作用域：数据集表只断言 {node} v{ver}；marts 闭环表断言全部")
+        else:
+            print("门禁作用域：没有给出数据集版本，按整个湖仓断言")
     print("运行：", " ".join(cmd))
     proc = subprocess.run(cmd, capture_output=True, text=True)
     out = proc.stdout + proc.stderr
@@ -67,7 +82,7 @@ def main():
         "assertions": total,
         "failReasons": reasons,
         "exitCode": proc.returncode,
-        "scope": "lakehouse-global",
+        "scope": scope,
         "lakeVersions": lake_versions(),
         "elapsedMs": int((time.time() - t0) * 1000),
         "detail": tail,

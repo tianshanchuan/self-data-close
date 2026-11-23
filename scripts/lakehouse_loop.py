@@ -214,8 +214,51 @@ def main():
         n = trino_query(f"SELECT count(*) FROM iceberg.marts.{t}" + (f" WHERE {cond}" if cond else ""))[0][0]
         total = trino_query(f"SELECT count(*) FROM iceberg.marts.{t}")[0][0]
         verify.append({"table": f"iceberg.marts.{t}", "written": len(rows), "rows": int(n), "rowsTotal": int(total), "ok": int(n) == len(rows)})
+    # ── 对账（#3）：marts 里读回的关键数字 vs 报告（产物文件）里的数字，逐字段比对，不一致即失败 ──
+    recon = []
+
+    def _cmp(table, field, expect, got, tol=1e-6):
+        if expect is None and got is None:
+            ok = True
+        elif expect is None or got is None:
+            ok = False
+        elif isinstance(expect, bool) or isinstance(got, bool):
+            ok = bool(expect) == bool(got)
+        elif isinstance(expect, (int, float)) and isinstance(got, (int, float)):
+            ok = abs(float(expect) - float(got)) <= tol
+        else:
+            ok = str(expect) == str(got)
+        recon.append({"table": table, "field": field, "report": expect, "marts": got, "ok": ok})
+
+    er = tables["eval_runs"][0]
+    got = trino_query(f"SELECT map50_ft, map50_bl, delta, ci_lo, ci_hi, images FROM iceberg.marts.eval_runs WHERE metrics_sha1 = {sql_str(msha)}")
+    g = got[0] if got else [None] * 6
+    for k, v in zip(["map50_ft", "map50_bl", "delta", "ci_lo", "ci_hi", "images"], g):
+        _cmp("eval_runs", k, er.get(k), v)
+    gd = tables["gate_decisions"][0]
+    got = trino_query(f"SELECT passed, failed_rules, target_slice FROM iceberg.marts.gate_decisions WHERE gate_key = {sql_str(gate_key)}")
+    g = got[0] if got else [None] * 3
+    for k, v in zip(["passed", "failed_rules", "target_slice"], g):
+        _cmp("gate_decisions", k, gd.get(k), v)
+    if "eval_slices" in tables:
+        got = {r[0]: r[1:] for r in trino_query(f"SELECT slice, delta, ci_lo, ci_hi, n_img FROM iceberg.marts.eval_slices WHERE metrics_sha1 = {sql_str(msha)}")}
+        for r in tables["eval_slices"]:
+            gv = got.get(r["slice"], [None] * 4)
+            for k, v in zip(["delta", "ci_lo", "ci_hi", "n_img"], gv):
+                _cmp("eval_slices", f"{r['slice']}.{k}", r.get(k), v)
+    if "rounds" in tables and tables["rounds"]:
+        last = max(tables["rounds"], key=lambda r: r.get("round") or 0)
+        got = trino_query(f"SELECT delta, gate_passed, target_slice FROM iceberg.marts.rounds WHERE round = {int(last['round'])}")
+        g = got[0] if got else [None] * 3
+        for k, v in zip(["delta", "gate_passed", "target_slice"], g):
+            _cmp("rounds", f"round{last['round']}.{k}", last.get(k), v)
+    recon_bad = [x for x in recon if not x["ok"]]
+    print(f"  对账：{len(recon)} 个字段，{len(recon) - len(recon_bad)} 一致，{len(recon_bad)} 不一致")
+    for x in recon_bad[:10]:
+        print(f"    ✗ {x['table']}.{x['field']}：报告 {x['report']} vs marts {x['marts']}")
     bad = [v for v in verify if not v["ok"]]
     report = {"task": "闭环产物入湖（marts）", "generatedAt": now, "metrics_sha1": msha, "gate_key": gate_key,
+              "reconcile": {"fields": len(recon), "mismatches": recon_bad, "ok": not recon_bad},
               "inputs": {"ledger": ledger_file or None, "mining": mining_file or None, "rounds": rounds_file or None},
               "emptyInputs": empty, "legacyRoundsSkipped": legacy_rounds, "tables": verify, "elapsedMs": int((time.time() - t0) * 1000)}
     write_json_atomic(args.out, report)
@@ -225,6 +268,8 @@ def main():
         print(f"  {v['table']:34s} 写入 {v['written']:5d} · 回查 {v['rows']:5d}（全表 {v['rowsTotal']}）{'' if v['ok'] else '  ✗ 不一致'}")
     if bad:
         raise SystemExit(f"Trino 回查不一致：{', '.join(v['table'] for v in bad)}")
+    if recon_bad:
+        raise SystemExit(f"报告与 marts 对账不一致：{len(recon_bad)} 个字段（见上）")
     print(f"写入 {args.out}（{report['elapsedMs']}ms）")
 
 

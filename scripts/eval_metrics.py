@@ -5,10 +5,13 @@
 import argparse
 import json
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import random
 import time
 
-DATACLOSE = os.environ.get("DATACLOSE_DIR", "../../dataclose")
+DATACLOSE = __import__("_common").dataclose_dir()
 IOU_THRESHOLDS = [round(0.5 + 0.05 * i, 2) for i in range(10)]  # 0.5 .. 0.95
 
 

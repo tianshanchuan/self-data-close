@@ -35,7 +35,15 @@ const crypto = require("node:crypto");
 const PORT = Number(process.env.DASHBOARD_PORT || 8400);
 const HOST = process.env.DASHBOARD_HOST || "127.0.0.1";
 const ROOT = __dirname;
-const WORK = path.resolve(process.env.DATACLOSE_DIR || "../../dataclose");
+// dataclose 环境包：.env 的 DATACLOSE_DIR → 同级/上两级目录里名为 dataclose 的目录（不再写死某台机器的绝对路径）
+const WORK = (() => {
+  if (process.env.DATACLOSE_DIR) return path.resolve(process.env.DATACLOSE_DIR);
+  for (const c of [path.join(__dirname, "..", "dataclose"), path.join(__dirname, "..", "..", "dataclose")]) {
+    if (fs.existsSync(path.join(c, "start.sh"))) return path.resolve(c);
+  }
+  console.error("[self-data-close] 找不到 dataclose 环境包：请在 .env 里设置 DATACLOSE_DIR");
+  return path.resolve(__dirname, "..", "dataclose");
+})();
 const DATA = path.join(ROOT, "data");
 const RUNTMP = path.join(DATA, "tmp");
 fs.mkdirSync(RUNTMP, { recursive: true });
@@ -2130,7 +2138,11 @@ function codeLang(rel) {
       ".scala": "scala", ".gradle": "gradle", ".toml": "toml", ".css": "css", ".html": "html" }[ext] || "text"
   );
 }
+// #6：网页改代码只在开发模式开放（.env 里 SDC_DEV_MODE=1）。默认只读：生产脚本应走 git 提交，
+// 否则「代码可追溯」只能记录成未提交改动，结论降为部分可信
+const DEV_MODE = process.env.SDC_DEV_MODE === "1";
 function codeEditable(rel, jobIds) {
+  if (!DEV_MODE) return false;
   if (rel.startsWith("projects/")) return false;           // 教学脚本只读
   if (!/^(scripts|dbt|streaming)\//.test(rel)) return false; // 只开放这三类目录
   if (!CODE_EXT.test(rel)) return false;                    // 仅文本类文件
@@ -2362,6 +2374,22 @@ async function refreshLakeInventory() {
   bumpTrustGen();
   return LAKE_INV;
 }
+// dbt 运行的作用域：读该次运行快照里的 dbt_gate.json（旧运行没有 → 视为整个湖仓）
+const DBT_SCOPE_CACHE = new Map();
+function dbtScopeOf(r) {
+  if (DBT_SCOPE_CACHE.has(r.runId)) return DBT_SCOPE_CACHE.get(r.runId);
+  let sc = null;
+  try {
+    const a = readAssets(r.projectId || "default").find((x) => x.runId === r.runId && x.name === "dbt_gate.json");
+    const f = a ? path.join(ROOT, a.path) : "";
+    if (f && fs.existsSync(f)) sc = JSON.parse(fs.readFileSync(f, "utf8")).scope || null;
+    if (sc && typeof sc === "string") sc = { mode: "all" };
+  } catch {
+    sc = null;
+  }
+  if (r.status !== "running") DBT_SCOPE_CACHE.set(r.runId, sc);
+  return sc;
+}
 // 湖仓质量门禁：该数据集版本的最近一次入湖之后，全局最近一次 dbt（不论成败）必须通过
 function lakeGate(projectId, ds) {
   const tag = ds ? `${ds.node} v${ds.version}` : "该数据集";
@@ -2378,8 +2406,14 @@ function lakeGate(projectId, ds) {
     return { error: "前置条件未满足：dbt 质量门禁正在运行，等它结束再启动" };
   }
   // B3：dbt 检查的是整个湖仓（全部版本），湖仓不分项目——不再按项目过滤 dbt 运行
+  // #4：只认「作用域覆盖该版本」的 dbt（scope=all，或 scope=version 且就是这个版本）；其它版本的门禁结果不连坐
+  const covers = (x) => {
+    const sc = dbtScopeOf(x);
+    if (!sc || sc.mode !== "version") return true;
+    return !ds || (sc.node === ds.node && Number(sc.version) === Number(ds.version));
+  };
   const dbt = state.runs
-    .filter((x) => x.jobId === "quality.dbt" && x.status !== "running" && String(x.startedAt) > String(ingest.endedAt))
+    .filter((x) => x.jobId === "quality.dbt" && x.status !== "running" && String(x.startedAt) > String(ingest.endedAt) && covers(x))
     .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
   if (!dbt) return { error: `前置条件未满足：入湖 ${ingest.runId}（${tag}）之后还没有跑过 dbt 质量门禁，先运行「数据质量门禁（dbt tests）」` };
   const dv = dbt.status === "success" && dbt.conclusion && dbt.conclusion.verdict;
@@ -2465,7 +2499,7 @@ const METHOD_CAVEATS = {
 const DATA_CONSUMER_STAGES = new Set(["train", "eval", "sim", "clean", "quality"]);
 // 不声明版本输入、但读的东西本身就是固定版本或「整体」的作业：不算「未绑定」
 const PINNED_BY_NATURE = {
-  "quality.dbt": "检查的是运行时刻湖仓里的全部版本（门禁对象是整个湖仓，不针对单一数据集版本）",
+  "quality.dbt": "按所选数据集版本（或 all=整个湖仓）断言，作用域记录在门禁报告里",
 };
 const EXTERNAL_SOURCES = {
   "data.coco": "COCO val2017 官方发布",
@@ -2576,6 +2610,15 @@ function trustAudit(run, c) {
   } else {
     add("leakage", "训练/测试泄漏", "na", "链路中没有模型评测");
   }
+  // ⑨ 训练与评测同一数据集版本（#2）：评测的测试集必须与挑战者训练集同一份 test 切分
+  if (evals.length) {
+    const st = evals.map((r) => ({ r, cs: (runConclusionOf(r) || {}).checks && (runConclusionOf(r) || {}).checks.consistency }));
+    const bad = st.filter((x) => x.cs && x.cs.ok === false);
+    const unk = st.filter((x) => !x.cs || !x.cs.checked);
+    if (bad.length) add("dsver", "训练与评测同一数据集版本", "fail", `${bad.map((x) => nm(x.r)).join("、")} 的测试集与训练集不是同一份切分`);
+    else if (unk.length) add("dsver", "训练与评测同一数据集版本", "warn", `${unk.map((x) => nm(x.r)).join("、")} 没有核对数据集版本（早于该检查，或训练报告缺数据集身份）`);
+    else add("dsver", "训练与评测同一数据集版本", "ok", "评测测试集与训练集来自同一份 test 切分（test_ids_hash 一致）");
+  }
   // ⑤ 方法与数据真实性
   const jobsInChain = new Set(chain.map((r) => r.jobId));
   if (job && !(job.inputs || []).length) for (const n of needsClosure(job)) jobsInChain.add(n);
@@ -2590,6 +2633,17 @@ function trustAudit(run, c) {
     add("files", "可复现（输入文件仍在）", "fail", gone.slice(0, 3).map((x) => `${nm(x.r)} 的 ${x.miss.map((i) => `${i.key}=v${i.version}`).join("、")}`).join("；") + (gone.length > 3 ? ` 等 ${gone.length} 处` : "") + " 的文件已被清理——结论无法复现，需从备份恢复或重跑上游");
   } else {
     add("files", "可复现（输入文件仍在）", "ok", `链路上 ${chain.length} 次运行引用的输入文件都在`);
+  }
+  // ⑩ 结论可按本次运行的版本快照复核（#1）：没有快照的运行，结论可能在规则升级时被实时目录里别人的产物改写过
+  if (CONCLUSIONS.COVERED.includes(run.jobId)) {
+    const own = readAssets(run.projectId || "default").filter((a) => a.runId === run.runId && a.kind !== "table" && a.path && fs.existsSync(path.join(ROOT, a.path)));
+    if (!own.length) {
+      add("snapshot", "结论可按本次快照复核", "fail", "这次运行没有可用的版本快照（早于快照机制或已被清理）：结论无法按它自己的产物复核，历史上可能被后续运行的产物改写过——请重跑该作业");
+    } else if (c.rebuildSkipped) {
+      add("snapshot", "结论可按本次快照复核", "warn", c.rebuildSkipped);
+    } else {
+      add("snapshot", "结论可按本次快照复核", "ok", `本次运行的 ${own.length} 项快照仍在${c.source && c.source.kind === "snapshot" ? "，结论按快照生成" : ""}`);
+    }
   }
   // ⑧ 湖仓实体仍在（D4：湖仓被重置后，历史入湖链路不能再算可信）
   const lakeChain = chain.filter((r) => r.jobId === "lakehouse.ingest" || r.jobId === "lakehouse.read");
@@ -2614,6 +2668,15 @@ function trustAudit(run, c) {
         add("lake", "湖仓实体仍在", "ok", `链路引用的 ${lakeChain.length + loopChain.length} 次湖仓写入/读取，对应数据仍在湖里`);
       }
     }
+  }
+  // ⑪ 报告与 marts 对账（#3）
+  if (loopChain.length) {
+    const rcs = loopChain.map((r) => ({ r, rc: ((runConclusionOf(r) || {}).checks || {}).reconcile }));
+    const bad = rcs.filter((x) => x.rc && x.rc.ok === false);
+    const unk = rcs.filter((x) => !x.rc);
+    if (bad.length) add("reconcile", "报告与 marts 对账", "fail", `${bad.map((x) => nm(x.r)).join("、")} 写入 marts 的数字与报告不一致`);
+    else if (unk.length) add("reconcile", "报告与 marts 对账", "warn", `${unk.map((x) => nm(x.r)).join("、")} 没有对账（早于对账功能），重跑「闭环产物入湖」即可`);
+    else add("reconcile", "报告与 marts 对账", "ok", `${rcs.map((x) => `${x.rc.fields} 个字段`).join("、")} 与报告一致`);
   }
   // ⑥ 结论规则
   add("rule", "结论规则", "ok", `专属结论规则（${(c.engine && c.engine.version) || "—"}）`);
@@ -3303,6 +3366,7 @@ async function route(req, res) {
       dataclose: WORK,
       project: ROOT,
       store: STORE,
+      devMode: DEV_MODE,
       ds: { api: DS_API, ui: DS_UI, user: DS_USER },
       lakehouse: { trino: TRINO_URL, rest: REST_URL, jupyter: JUPYTER_URL },
     });
@@ -3533,6 +3597,7 @@ async function route(req, res) {
     }
   }
   if (req.method === "POST" && p === "/api/code/save") {
+    if (!DEV_MODE) return sendError(res, 403, "网页改代码只在开发模式开放：在 .env 里设 SDC_DEV_MODE=1 并重启服务；生产脚本请用 git 提交");
     let body = {};
     try {
       body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
@@ -3590,6 +3655,7 @@ async function route(req, res) {
     return sendJson(res, 200, { ok: true, backups: listBackups(rel).slice(0, 20) });
   }
   if (req.method === "POST" && p === "/api/code/restore") {
+    if (!DEV_MODE) return sendError(res, 403, "网页改代码只在开发模式开放：在 .env 里设 SDC_DEV_MODE=1 并重启服务；生产脚本请用 git 提交");
     let body = {};
     try {
       body = JSON.parse((await readBody(req)).toString("utf8") || "{}");

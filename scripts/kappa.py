@@ -4,12 +4,13 @@
 import argparse
 import json
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import random
 import time
 
-DATACLOSE = os.environ.get("DATACLOSE_DIR", "../../dataclose")
-
-
+DATACLOSE = __import__("_common").dataclose_dir()
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", default=os.path.join(DATACLOSE, "datasets", "data", "training", "label_2"))

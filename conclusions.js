@@ -579,7 +579,7 @@ BUILDERS["eval.coco-map"] = (art) => {
   return {
     verdict,
     // 供可信度检查使用：本次评测的训练/测试泄漏核对结果（旧评测没有这一项 → 视为未检查）
-    checks: { leakage: m.leakage || null },
+    checks: { leakage: m.leakage || null, consistency: m.dataset_consistency || null },
     cost: {
       images: m.images || 0,
       elapsedMs: (m.cost && m.cost.elapsedMs) || 0,
@@ -1188,10 +1188,14 @@ BUILDERS["lakehouse.loop"] = (art) => {
   if (!r) return null;
   const t = r.tables || [];
   const bad = t.filter((x) => !x.ok);
+  const rc = r.reconcile || null;
+  const rcBad = rc ? (rc.mismatches || []).length : 0;
   return {
-    verdict: bad.length ? "fail" : "pass",
+    verdict: bad.length || rcBad ? "fail" : "pass",
+    // 供可信度检查：marts 与报告对账结果（旧运行没有 → 视为未对账）
+    checks: { reconcile: rc ? { ok: rc.ok, fields: rc.fields, mismatches: rcBad } : null },
     headline: L(
-      `闭环产物入湖：${t.length} 张 marts 表（${t.map((x) => `${x.table.replace("iceberg.marts.", "")} ${x.written}`).join("、")}），Trino 回查${bad.length ? "不一致" : "一致"}`,
+      `闭环产物入湖：${t.length} 张 marts 表（${t.map((x) => `${x.table.replace("iceberg.marts.", "")} ${x.written}`).join("、")}），Trino 回查${bad.length ? "不一致" : "一致"}${rc ? `，报告对账 ${rc.fields} 字段${rcBad ? `有 ${rcBad} 处不一致` : "全部一致"}` : "，未对账（旧版本运行）"}`,
       `Loop artifacts ingested into ${t.length} marts tables; Trino verification ${bad.length ? "failed" : "passed"}`
     ),
     metrics: t.map((x) => metric(x.table.replace("iceberg.marts.", ""), x.table, x.written, { display: `${x.written} / 全表 ${x.rowsTotal}`, good: x.ok })),

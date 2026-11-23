@@ -3,4 +3,8 @@ version: "1.0"
 config-version: 2
 profile: selfdata
 model-paths: ["models"]
+macro-paths: ["macros"]
+vars:
+  ds_node: ""
+  ds_version: ""
 target-path: "target"
