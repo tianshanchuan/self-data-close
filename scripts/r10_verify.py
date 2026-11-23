@@ -46,9 +46,14 @@ def wait_report(inst, wf, limit):
     b.die(f"#{inst} {limit // 60} 分钟内没出报告")
 
 if a.skip_to <= 0:
+    b.say("0 单元 / 契约测试")
+    t = subprocess.run(["bash", "scripts/test_all.sh"], cwd=b.ROOT, capture_output=True, text=True)
+    print("\n".join(l for l in (t.stdout + t.stderr).splitlines() if l.strip().startswith(("ok", "not ok", "# pass", "# fail", "Ran", "OK", "FAILED", "全部通过")) )[-1500:], flush=True)
+    if t.returncode != 0:
+        print((t.stdout + t.stderr)[-3000:]); b.die("单元测试没通过，先修再提交")
     b.say("0 提交")
     b.sh(["git", "add", "-A"], cwd=b.ROOT, check=False)
-    b.sh(["git", "commit", "-m", "iter: 滑动优化 / 口径修复 / critical 接线 / 生产级认证 / 闭环主线 25 节点 / 配方对照 / 删除 5 张卡 / pipeline dbt 断言 / 版本归档"], cwd=b.ROOT, check=False)
+    b.sh(["git", "commit", "-m", "fix(trust): 冠军基线按生产级发布放行、探索级沿链传递、发布双重确认；实例内版本固定（pinned）；旁路降级；冻结运行时可信度；单元/契约测试；实验室分区；告警、报告补录、配方对照；列表分页与 ETag"], cwd=b.ROOT, check=False)
     b.say("1 重启控制台")
     b.sh("lsof -ti tcp:8400 | xargs kill 2>/dev/null; sleep 2", check=False)
     subprocess.Popen(["node", "server.js"], cwd=b.ROOT, env=b.ENV, stdout=open(os.path.join(b.ROOT, "data", "server.log"), "a"), stderr=subprocess.STDOUT, start_new_session=True)

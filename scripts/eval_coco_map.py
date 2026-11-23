@@ -227,6 +227,8 @@ def main():
     if unk_bl and os.environ.get("SDC_ALLOW_UNVERIFIED_BASELINE") != "1":
         raise SystemExit("基线（冠军）的训练数据集无法核对（训练快照已清理或缺少数据集身份）：无法确认它与本次测试集同源。"
                          "请恢复该冠军的训练快照，或把基线选为「不使用」（=预训练）；确需继续可设 SDC_ALLOW_UNVERIFIED_BASELINE=1")
+    if unk_bl:  # 走到这里只可能是设置了 SDC_ALLOW_UNVERIFIED_BASELINE=1：记入报告，可信度据此降级
+        consistency["bypass"] = "SDC_ALLOW_UNVERIFIED_BASELINE=1：冠军基线的训练数据集无法核对，仍强行评测"
     consistency["checked"] = bool(eval_test) and all(m["same"] is not None for m in consistency["models"])
     consistency["ok"] = all(m["same"] is not False for m in consistency["models"])
     for m in consistency["models"]:

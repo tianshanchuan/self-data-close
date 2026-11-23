@@ -467,6 +467,20 @@ def overview_charts(r):
                        "series": [{"name": "整体 Δ", "values": [h["delta"] for h in hist]},
                                   {"name": "目标切片 Δ", "values": [(h.get("target") or {}).get("delta") for h in hist], "color": "var(--chart-2)"}],
                        "digits": 4}
+    # 配方对照工作流：三组配方的 Δ（含 CI）并排 + 配方参数表
+    recs = []
+    for n in nodes:
+        m_ = re.match(r"^eval-([a-z])$", n.get("name") or "")
+        if not m_ or not n.get("runId"):
+            continue
+        d_, c_ = metric(n, "ΔmAP50"), metric(n, "Δ 95% CI")
+        ci_ = [float(x) for x in c_["value"].split("..")] if c_ and isinstance(c_.get("value"), str) and ".." in c_["value"] else None
+        tn = next((x for x in nodes if x.get("name") == f"train-{m_.group(1)}"), {})
+        recs.append({"tag": m_.group(1).upper(), "delta": d_ and d_.get("value"), "ci": ci_, "train": tn.get("headline"), "params": tn.get("params") or {}})
+    if recs:
+        r["recipes"] = recs
+        ch["recipes"] = {"id": "recipes", "kind": "forest", "title": "配方对照：各配方整体 ΔmAP50（相对预训练基线，含 95% CI）", "ref": 0,
+                         "rows": [{"name": f"配方 {x['tag']}", "v": x["delta"], "ci": x["ci"], "group": "配方"} for x in recs if x["delta"] is not None]}
     cmp = r.get("compare")
     if cmp:
         pairs = [x for x in cmp["rows"] if isinstance(x.get("prev"), (int, float)) and isinstance(x.get("cur"), (int, float))]
@@ -689,6 +703,12 @@ def to_md2(r):
                 L += ["注意：" + "；".join(n["caveats"]), ""]
             if n.get("trust_issues"):
                 L += ["可信度问题：" + "、".join(n["trust_issues"]), ""]
+    if r.get("recipes"):
+        L += ["## 配方对照", "", fig(r["overview"]["recipes"], "39_recipes"), "", "| 配方 | 冻结层 | 优化器 | lr0 | 预热 | ΔmAP50 | 95% CI |", "|---|---|---|---|---|---|---|"]
+        for x in r["recipes"]:
+            pz = x.get("params") or {}
+            L.append(f"| {x['tag']} | {pz.get('freeze', '—')} | {pz.get('optimizer', '—')} | {pz.get('lr0', '—')} | {pz.get('warmup', '—')} | {x['delta']} | {x['ci'] or '—'} |")
+        L.append("")
     L += ["## 四、跨节点汇总", ""]
     for key2, base in (("delta", "40_delta"), ("trend", "41_trend"), ("trust", "42_trust")):
         if r["overview"].get(key2):

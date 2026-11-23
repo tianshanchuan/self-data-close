@@ -22,13 +22,14 @@ TOKEN = os.environ.get("SDC_ORCH_TOKEN", "")
 WF_NAME = "sdc-mainline"
 
 # (节点名, 作业, 输入, 上游节点, fail 时是否继续)
-# 输入 "instance" = 取本实例里上游节点的产出（实例内版本链闭合）；"latest" 只用于跨实例的起点（基础数据集）
+# 输入 "instance" = 取本实例里上游节点的产出（实例内版本链闭合）；
+# "pinned" = 取本实例入湖节点用的数据集版本（latest 只在第一个入湖节点解析一次，整条实例沿用，消除版本漂移）
 I = "instance"
 PIPELINE = [
     # ── 第一段：基础轮（当前数据集 → 训练 → 评测 → 决策）──
     ("ingest", "lakehouse.ingest", {"dataset": "latest"}, [], False),
-    ("dbt-dataset", "quality.dbt", {}, ["ingest"], False),
-    ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
+    ("dbt-dataset", "quality.dbt", {"dataset": "pinned"}, ["ingest"], False),
+    ("export", "lakehouse.read", {"dataset": "pinned"}, ["dbt-dataset"], False),
     ("train", "train.yolo-ft", {"lakehouse": I}, ["export"], False),
     ("eval", "eval.coco-map", {"lakehouse": I, "weights": I}, ["train"], True),
     ("slices", "eval.slices", {"eval": I}, ["eval"], True),
@@ -37,8 +38,8 @@ PIPELINE = [
     ("requirement", "loop.requirement", {"slices": I, "shift": I, "ledger": I}, ["ledger", "shift"], True),
     ("gate", "eval.regression", {"metrics": I, "slices": I, "shift": I, "req": I}, ["requirement"], True),
     # ── 第二段：闭环（按需求单挖难例 → 扩展集 → 入湖 → 重训 → 再评测 → 再过门禁）──
-    ("mine", "mine.hard", {"dataset": "latest", "weights": I, "req": I}, ["gate"], True),
-    ("extend", "dataset.extend", {"base": "latest", "pool": I}, ["mine"], True),
+    ("mine", "mine.hard", {"dataset": "pinned", "weights": I, "req": I}, ["gate"], True),
+    ("extend", "dataset.extend", {"base": "pinned", "pool": I}, ["mine"], True),
     ("ingest-ext", "lakehouse.ingest", {"ext": I}, ["extend"], False),
     ("dbt-ext", "quality.dbt", {"ext": I}, ["ingest-ext"], False),
     ("export-ext", "lakehouse.read", {"ext": I}, ["dbt-ext"], False),
@@ -63,8 +64,8 @@ RECIPES = [
 ]
 RECIPE = [
     ("ingest", "lakehouse.ingest", {"dataset": "latest"}, [], False),
-    ("dbt-dataset", "quality.dbt", {}, ["ingest"], False),
-    ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
+    ("dbt-dataset", "quality.dbt", {"dataset": "pinned"}, ["ingest"], False),
+    ("export", "lakehouse.read", {"dataset": "pinned"}, ["dbt-dataset"], False),
 ]
 for _k, _p in RECIPES:
     # 三个训练节点串行（共用一张 GPU / MPS）：b 依赖 a、c 依赖 b
@@ -76,7 +77,7 @@ RECIPE.append(("report", "pipeline.report", {}, [f"eval-{RECIPES[-1][0]}"], True
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
     ("dbt-dataset", "quality.dbt", {"dataset": "latest"}, [], False),
-    ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
+    ("export", "lakehouse.read", {"dataset": "pinned"}, ["dbt-dataset"], False),
 ]
 
 

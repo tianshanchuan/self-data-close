@@ -1183,6 +1183,7 @@ function conclusionBrief(run) {
     generatedAt: c.generatedAt,
     trust: c.trust ? c.trust.level : null,
     grade: c.trust && c.trust.grade ? c.trust.grade.level : null,
+    gradeAtRun: run.trustAtRun ? run.trustAtRun.grade : null,
     llm: c.llm ? { status: c.llm.status, engine: c.llm.engine || "" } : { status: "pending" },
   };
 }
@@ -2485,6 +2486,12 @@ async function checkPreconditions(job, list, projectId) {
       c = r.conclusion;
     }
     const g = c && c.trust && c.trust.grade;
+    // 门禁之外，门禁所依据的评测也必须是生产级（双重确认，不只靠等级沿链传递）
+    const evalIn = r && effectiveInputs(r.inputs).find((x) => x.role === "eval" && x.runId);
+    const ge = evalIn ? gradeOfRun(runById(evalIn.runId)) : null;
+    if (g && g.level === "production" && evalIn && (!ge || ge.level !== "production")) {
+      return { error: `前置条件未满足：门禁依据的评测（运行 ${evalIn.runId}）是「${ge ? ge.label : "未认证"}」结论——${job.title}要求评测与门禁都是生产级` };
+    }
     if (!g || g.level !== "production") {
       return { error: `前置条件未满足：${key}=v${i.version} 是「${g ? g.label : "未认证"}」结论（${g ? g.reasons.join("；") : "没有可信度结果"}）——${job.title}只接受编排流水线产出的生产级结论` };
     }
@@ -2728,34 +2735,48 @@ function trustAudit(run, c) {
     else if (unk.length) add("reconcile", "报告与 marts 对账", "warn", `${unk.map((x) => nm(x.r)).join("、")} 没有对账（早于对账功能），重跑「闭环产物入湖」即可`);
     else add("reconcile", "报告与 marts 对账", "ok", `${rcs.map((x) => `${x.rc.fields} 个字段`).join("、")} 与报告一致`);
   }
+  // ⑫ 信任旁路：评测时设置了跳过基线核验的环境变量（结论照出，但不能算可信）
+  const bypass = chain.map((r) => {
+    if (r.jobId !== "eval.coco-map") return null;
+    try {
+      const a = readAssets(r.projectId || "default").find((x) => x.runId === r.runId && x.node === "eval.coco-map");
+      const j = a && JSON.parse(fs.readFileSync(path.join(ROOT, a.path, "coco_metrics.json"), "utf8"));
+      return j && j.dataset_consistency && j.dataset_consistency.bypass ? { r, why: j.dataset_consistency.bypass } : null;
+    } catch {
+      return null;
+    }
+  }).filter(Boolean);
+  if (bypass.length) add("bypass", "信任旁路", "warn", `${bypass.map((x) => nm(x.r)).join("、")}：${bypass[0].why}`);
+
   // ⑥ 结论规则
   add("rule", "结论规则", "ok", `专属结论规则（${(c.engine && c.engine.version) || "—"}）`);
   const level = checks.some((x) => x.status === "fail") ? "untrusted" : checks.some((x) => x.status === "warn") ? "partial" : "trusted";
-  return { level, label: TRUST_LABEL[level], checks, chainRuns: chain.length, checkedAt: now, grade: productionGrade(run, c, level, ups) };
+  return { level, label: TRUST_LABEL[level], checks, chainRuns: chain.length, checkedAt: now, grade: productionGrade(run, c, level) };
 }
 // 生产级认证：可信度之上的第二层——结论必须出自「可靠的生产链路」才算生产级，门禁 / 发布 / 总报告总判定只认生产级。
 // ① 在编排实例里运行；② 上游（同属流水线的作业）都来自同一实例；③ 代码干净；④ 可信度=可信 且有专属规则
-function productionGrade(run, c, level, ups) {
-  const reasons = [];
-  const inst = run.orch && run.orch.instance;
-  if (!inst) reasons.push("不在编排实例里运行（单卡手动运行）");
-  else {
-    // 只查直接输入（每个节点各自认证，逐级就覆盖了整条链）；「上一版」累积型输入（轮次 / 台账 / 发布历史）本来就来自以前的实例，不算
-    const foreign = effectiveInputs(run.inputs)
-      .filter((i) => i.runId && i.role !== "prev")
-      .map((i) => runById(i.runId))
-      .filter((u) => u && PIPELINE_JOBS.has(u.jobId) && u.jobId !== run.jobId && !(u.orch && String(u.orch.instance) === String(inst)));
-    if (foreign.length) reasons.push(`输入 ${foreign.slice(0, 3).map((u) => u.jobId).join("、")} 不是实例 #${inst} 产出的`);
+// 生产级认证见 lib/grade.js（纯函数 + 单元测试）；上游等级取其结论里冻结的 grade，没有时现算（带递归保护）
+const GRADE_LIB = require("./lib/grade.js");
+const PIPELINE_JOBS = GRADE_LIB.PIPELINE_JOBS;
+const GRADING = new Set();
+function gradeOfRun(u) {
+  if (!u) return null;
+  const cached = u.conclusion && u.conclusion.trust && u.conclusion.trust.grade;
+  if (cached) return cached;
+  if (GRADING.has(u.runId) || u.status !== "success") return null;
+  GRADING.add(u.runId);
+  try {
+    const c = ensureConclusion(u, { llm: false });
+    return c && c.trust && c.trust.grade ? c.trust.grade : null;
+  } catch {
+    return null;
+  } finally {
+    GRADING.delete(u.runId);
   }
-  if (!run.code || !run.code.available) reasons.push("没有代码版本记录");
-  else if (run.code.dirty) reasons.push("代码有未提交改动");
-  if (level !== "trusted") reasons.push(`可信度为「${TRUST_LABEL[level]}」`);
-  if (c.generic) reasons.push("没有专属结论规则");
-  return { level: reasons.length ? "exploratory" : "production", label: reasons.length ? "探索级" : "生产级", reasons, instance: inst || null };
 }
-// 流水线作业（版本链闭合检查的范围）：主线工作流里出现的作业
-const PIPELINE_JOBS = new Set(["lakehouse.ingest", "quality.dbt", "lakehouse.read", "train.yolo-ft", "eval.coco-map", "eval.slices", "eval.shift",
-  "loop.badcase-ledger", "loop.requirement", "eval.regression", "loop.rounds", "lakehouse.loop", "mine.hard", "dataset.extend", "release.promote"]);
+function productionGrade(run, c, level) {
+  return GRADE_LIB.productionGrade(run, c, level, { runById, gradeOf: gradeOfRun, effectiveInputs });
+}
 // B8：可信度缓存——运行开始/结束、湖仓盘点刷新时整体失效，避免列表接口每次全量重算
 let TRUST_GEN = 0;
 const TRUST_CACHE = new Map();
@@ -2764,9 +2785,17 @@ function bumpTrustGen() {
 }
 function withTrust(run, c) {
   if (!c) return c;
+  const freeze = () => {
+    if (c.trust && !run.trustAtRun && run.status !== "running") {
+      run.trustAtRun = { level: c.trust.level, grade: c.trust.grade ? c.trust.grade.level : null, reasons: c.trust.grade ? c.trust.grade.reasons : [],
+        at: new Date().toISOString(), engine: (c.engine && c.engine.version) || null };
+    }
+    c.trustAtRun = run.trustAtRun || null;
+  };
   const hit = TRUST_CACHE.get(run.runId);
   if (hit && hit.gen === TRUST_GEN && hit.c === c && Date.now() - hit.at < 60000) {
     c.trust = hit.trust;
+    freeze();
     return c;
   }
   try {
@@ -2775,6 +2804,7 @@ function withTrust(run, c) {
     c.trust = { level: "none", label: "检查失败", checks: [], error: e.message };
   }
   TRUST_CACHE.set(run.runId, { gen: TRUST_GEN, c, at: Date.now(), trust: c.trust });
+  freeze();
   return c;
 }
 
@@ -2901,7 +2931,16 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir, orchInst) {
       return pool[0];
     };
     let chosen = null;
-    if (requested === "instance") {
+    if (requested === "pinned") {
+      // 编排专用：取本实例「起点入湖节点」所用的数据集版本——整条实例只在入湖时解析一次 latest，之后全部沿用（消除版本漂移）
+      if (!orchInst) throw new Error(`输入 ${inp.key}=pinned 只能在编排实例里使用`);
+      const ing = state.runs.filter((r) => r.jobId === "lakehouse.ingest" && r.orch && String(r.orch.instance) === String(orchInst) && r.status === "success")
+        .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0];
+      const d = ing && effectiveInputs(ing.inputs).find((x) => x.node === inp.node && x.version != null);
+      if (!d) throw new Error(`输入 ${inp.key}=pinned：实例 #${orchInst} 的入湖节点没有用过 ${inp.node}（先跑入湖节点）`);
+      chosen = pickAsset(d.version);
+      if (!chosen) throw new Error(`输入 ${inp.key}=pinned：${inp.node} v${d.version} 的资产不存在`);
+    } else if (requested === "instance") {
       // 编排专用：取「本实例里上游节点产出」的版本——实例内版本链闭合，不会被期间的手动运行插队
       if (!orchInst) throw new Error(`输入 ${inp.key}=instance 只能在编排实例里使用`);
       const mineRuns = new Set(state.runs.filter((r) => r.orch && String(r.orch.instance) === String(orchInst) && r.status === "success").map((r) => r.runId));
@@ -3178,44 +3217,27 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
 const PIPE_JOB = "pipeline.report";
 const PIPE_CACHE = new Map(); // assetId -> 报告摘要（报告版本不可变）
 const ORCH_TERMINAL = /^(SUCCESS|FAILURE|STOP|KILL|PAUSE|NEED_FAULT_TOLERANCE)$/;
+const PIPE_LIB = require("./lib/pipeline.js");
 function pipelineReports(projectId) {
   const list = [];
   for (const a of readAssets(projectId).filter((x) => x.node === PIPE_JOB && x.name === "report")) {
     let s = PIPE_CACHE.get(a.id);
     if (!s) {
-      const r = (() => {
-        try {
-          return JSON.parse(fs.readFileSync(path.join(ROOT, a.path, "report.json"), "utf8"));
-        } catch {
-          return null;
-        }
-      })();
+      let r = null;
+      try {
+        r = JSON.parse(fs.readFileSync(path.join(ROOT, a.path, "report.json"), "utf8"));
+      } catch {
+        r = null;
+      }
       if (!r) continue;
-      s = {
-        version: a.version, assetId: a.id, runId: a.runId, instance: r.instance && r.instance.id, instanceState: r.instance && r.instance.state,
-        workflow: r.workflow, workflowCode: r.workflowCode, verdict: r.verdict, verdictZh: r.verdict_zh, headline: r.headline, generatedAt: r.generatedAt,
-        startTime: r.instance && r.instance.startTime, duration: r.duration_s, counts: r.counts, delta: r.key && r.key.delta, ci: r.key && r.key.ci,
-        gatePassed: r.key ? r.key.gate_passed : null, round: r.key && r.key.round, target: r.key && r.key.target ? r.key.target : null, schema: r.schema || 1, replica: r.key && r.key.replica, experiment: r.key && r.key.experiment_key,
-        warnings: (r.warnings || []).length, selfFail: (r.self_checks || []).filter((c) => c.status === "fail").length, lake: r.lake && r.lake.ok,
-      };
+      s = PIPE_LIB.summarize(a, r);
       PIPE_CACHE.set(a.id, s);
+      // 只对新近生成的报告告警（启动时读到的历史报告不补发）
+      if (Date.now() - Date.parse(a.createdAt || 0) < 30 * 60 * 1000) alertFromReport(projectId, s);
     }
-    list.push(s);
+    list.push(Object.assign({}, s));
   }
-  list.sort((a, b) => b.version - a.version);
-  // 同一实例重新生成过：最新版本为准，旧版本标为被取代（仍可打开）
-  const seen = new Map();
-  for (const s of list) {
-    const k = String(s.instance);
-    if (seen.has(k)) {
-      s.supersededBy = seen.get(k);
-      seen.get(k + ":host").regenerated = (seen.get(k + ":host").regenerated || 0) + 1;
-    } else {
-      seen.set(k, s.version);
-      seen.set(k + ":host", s);
-    }
-  }
-  return list.filter((s) => !s.supersededBy).concat(list.filter((s) => s.supersededBy));
+  return PIPE_LIB.orderWithSupersede(list);
 }
 function pipelineReportRunning(projectId, instanceId) {
   const r = state.runs.find((x) => x.jobId === PIPE_JOB && x.status === "running" && (x.projectId || "default") === projectId && x.orch && String(x.orch.instance) === String(instanceId));
@@ -3248,6 +3270,7 @@ async function buildPipelineManifest(projectId, instanceId) {
       // 节点报告的完整事实层（图表定义、解读、注意事项）：总报告直接复用，并随报告版本冻结
       jobTitle: c ? c.jobTitle : (JOB_MAP.get(t.jobId) || {}).title, charts: c ? c.charts || [] : [],
       critical: Boolean((JOB_MAP.get(t.jobId) || {}).critical),
+      params: run ? run.params || {} : {},
       interpretation: c && c.interpretation ? c.interpretation.zh || "" : "", caveats: c ? (c.caveats || []).map((x) => (x && x.zh) || x) : [],
       trustLevel: c && c.trust ? c.trust.level : null, trust: c && c.trust ? { level: c.trust.level, checks: c.trust.checks || [] } : null,
       grade: c && c.trust && c.trust.grade ? c.trust.grade : null,
@@ -3295,6 +3318,39 @@ async function launchPipelineReport(projectId, instanceId, source) {
   run.orch = Object.assign(run.orch || {}, { instance: String(instanceId), workflow: man.workflow.code, source });
   saveState();
   return run;
+}
+// ── 告警：流水线实例失败、总报告判失败、门禁未过时记一条；配置 SDC_ALERT_WEBHOOK 时同时 POST（JSON），页面顶部横幅展示未读 ──
+const ALERTS_FILE = path.join(DATA, "alerts.json");
+let ALERTS = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(ALERTS_FILE, "utf8"));
+  } catch {
+    return [];
+  }
+})();
+function raiseAlert(a) {
+  const key = a.key || `${a.kind}:${a.instance || a.runId || ""}`;
+  if (ALERTS.some((x) => x.key === key)) return;
+  const item = Object.assign({ key, at: new Date().toISOString(), read: false }, a);
+  ALERTS.push(item);
+  ALERTS = ALERTS.slice(-200);
+  try {
+    fs.writeFileSync(ALERTS_FILE, JSON.stringify(ALERTS, null, 1));
+  } catch {
+    /* 告警落盘失败不影响主流程 */
+  }
+  console.log(`[alert] ${item.title}`);
+  const hook = process.env.SDC_ALERT_WEBHOOK;
+  if (hook) {
+    fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `【self-data-close】${item.title}\n${item.detail || ""}`, alert: item }), signal: AbortSignal.timeout(8000) })
+      .catch((e) => console.error(`[alert] webhook 失败：${e.message}`));
+  }
+}
+// 总报告生成后：按报告结果发告警
+function alertFromReport(projectId, rep) {
+  if (!rep) return;
+  if (rep.verdict === "fail") raiseAlert({ kind: "pipeline-fail", level: "err", projectId, instance: rep.instance, title: `流水线实例 #${rep.instance} 失败`, detail: rep.headline, link: `#/pipeline/${projectId}/${rep.version}` });
+  else if (rep.gatePassed === false) raiseAlert({ kind: "gate-fail", level: "warn", projectId, instance: rep.instance, title: `实例 #${rep.instance} 门禁未通过`, detail: rep.headline, link: `#/pipeline/${projectId}/${rep.version}` });
 }
 // 失败兜底：调度器在节点失败时会结束整个实例，报告节点就跑不到。控制台每分钟查一次带标记运行所属的实例，
 // 已结束且还没有报告的（最近 24 小时内）自动补一份。
@@ -3466,13 +3522,27 @@ async function route(req, res) {
 
   // 运行列表
   if (req.method === "GET" && p === "/api/runs") {
-    const n = Number(url.searchParams.get("limit") || 80);
-    const limit = Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), 1), 300) : 80;
+    const n = Number(url.searchParams.get("limit") || 50);
+    const limit = Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), 1), 300) : 50;
     const project = url.searchParams.get("project");
-    const filtered = project
+    const before = url.searchParams.get("before"); // 游标：取这条运行之前的一页
+    let filtered = project
       ? state.runs.filter((r) => (r.projectId || "default") === project)
       : state.runs;
-    const runs = filtered.slice(-limit).reverse().map((r) => {
+    if (before) {
+      const k = filtered.findIndex((r) => r.runId === before);
+      if (k >= 0) filtered = filtered.slice(0, k);
+    }
+    // ETag：运行集合与最近一次结束时间不变就返回 304，省掉 15 秒轮询的整页传输
+    const lastR = filtered[filtered.length - 1];
+    const etag = `W/"runs-${filtered.length}-${lastR ? lastR.runId + (lastR.endedAt || "") + lastR.status : ""}-${TRUST_GEN}-${limit}"`;
+    if (req.headers["if-none-match"] === etag) {
+      res.writeHead(304, { ETag: etag });
+      return res.end();
+    }
+    res.setHeader("ETag", etag);
+    const page = filtered.slice(-limit);
+    const runs = page.reverse().map((r) => {
       if (r.conclusion) {
         try {
           ensureConclusion(r, { llm: false }); // 刷新可信度、重建旧口径通用结论
@@ -3480,9 +3550,12 @@ async function route(req, res) {
           /* 列表不因单条失败而失败 */
         }
       }
-      return Object.assign({}, r, { conclusion: conclusionBrief(r) });
+      // 列表只带摘要字段（完整记录走 /api/runs/:id）
+      const { inputs, params, resolvedCmd, preconditions, code, lineageFile, ...lite } = r;
+      return Object.assign(lite, { conclusion: conclusionBrief(r), inputs: (inputs || []).filter((i) => i.source !== "unused").map((i) => ({ key: i.key, node: i.node, version: i.version, runId: i.runId, role: i.role, source: i.source })),
+        params, code: code ? { commit: code.commit, dirty: code.dirty } : null });
     });
-    return sendJson(res, 200, { ok: true, runs });
+    return sendJson(res, 200, { ok: true, runs, hasMore: filtered.length > page.length, nextBefore: page.length ? page[0].runId : null });
   }
 
   // 运行详情
@@ -3720,6 +3793,13 @@ async function route(req, res) {
   // 作业目录
   if (req.method === "GET" && p === "/api/jobs") {
     const pid = url.searchParams.get("project") || "default";
+    const lastJ = state.runs[state.runs.length - 1];
+    const etag = `W/"jobs-${pid}-${state.runs.length}-${lastJ ? lastJ.runId + lastJ.status : ""}-${TRUST_GEN}"`;
+    if (req.headers["if-none-match"] === etag) {
+      res.writeHead(304, { ETag: etag });
+      return res.end();
+    }
+    res.setHeader("ETag", etag);
     return sendJson(res, 200, { ok: true, jobs: JOB_LIST.map((j) => jobSummary(j, pid)) });
   }
 
@@ -3946,6 +4026,20 @@ async function route(req, res) {
     return serveAssetFile(req, res, found.asset, url.searchParams.get("rel"));
   }
 
+
+  // 告警
+  if (req.method === "GET" && p === "/api/alerts") {
+    return sendJson(res, 200, { ok: true, alerts: ALERTS.slice().reverse().slice(0, 50), unread: ALERTS.filter((x) => !x.read).length, webhook: Boolean(process.env.SDC_ALERT_WEBHOOK) });
+  }
+  if (req.method === "POST" && p === "/api/alerts/read") {
+    for (const a of ALERTS) a.read = true;
+    try {
+      fs.writeFileSync(ALERTS_FILE, JSON.stringify(ALERTS, null, 1));
+    } catch {
+      /* 忽略 */
+    }
+    return sendJson(res, 200, { ok: true });
+  }
 
   // 流水线总报告：列表 / 单份（含 Markdown 下载地址）
   const prListMatch = p.match(/^\/api\/projects\/([\w-]+)\/pipeline-reports$/);

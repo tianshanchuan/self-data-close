@@ -514,3 +514,7 @@
 | N4 | 湖仓导出的 manifest / 数据卡片 / 建集报告从本地目录拷贝 | 入湖时写到 raw/<node>/v<N>/meta/；导出从湖读取，旧版本退回本地并在报告 metaSource 里标 local-fallback |
 
 未处理：DS 代理 CSRF、预标注模型参数化、定向 vs 随机直接配对、预标注接入建集、marts 看板、一键编排。
+
+## 附：已删除的作业卡（2026-11-23）
+
+上文提到的 `eval.metrics`、`eval.compare`、`spark.minhash`、`clean.yolo-smoke`、`loop.report` 已从作业目录删除：前两者为模拟预测演示，被 `eval.coco-map` / `eval.slices`（真实 mAP + 配对 bootstrap CI）取代；`spark.minhash` 与 `quality.minhash` 重复；`clean.yolo-smoke` 从未运行；`loop.report` 被流水线总报告（`pipeline.report`）取代。上文的历史记录保持原样，便于追溯。

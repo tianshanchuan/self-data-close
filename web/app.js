@@ -225,7 +225,11 @@ function trustSectionHTML(tr) {
   if (!tr) return "";
   const ST = { ok: "✓", warn: "!", fail: "✗", na: "—" };
   const g = tr.grade;
-  const gradeHTML = g ? `<div class="grade-line grade-${esc(g.level)}"><b>${esc(g.label)}</b>${g.level === "production" ? `　编排实例 #${esc(g.instance)} 产出 · 代码干净 · 全链可信，可作为生产结论（门禁 / 发布认这一级）` : `　${esc(g.reasons.join("；"))}——只能作为探索参考，发布不认`}</div>` : "";
+  const at = tr.atRun;
+  const atHTML = at && (at.grade !== (g && g.level) || at.level !== tr.level)
+    ? `<div class="grade-at">运行结束时（${esc(String(at.at || "").slice(5, 16).replace("T", " "))}，规则 ${esc(at.engine || "—")}）：${esc(TRUST_ZH[at.level] || at.level)} · ${at.grade === "production" ? "生产级" : "探索级"}；现在按当前代码与湖仓状态重算为：${esc(TRUST_ZH[tr.level] || tr.level)} · ${g && g.level === "production" ? "生产级" : "探索级"}</div>`
+    : "";
+  const gradeHTML = (g ? `<div class="grade-line grade-${esc(g.level)}"><b>${esc(g.label)}</b>${g.level === "production" ? `　编排实例 #${esc(g.instance)} 产出 · 代码干净 · 全链可信，可作为生产结论（门禁 / 发布认这一级）` : `　${esc(g.reasons.join("；"))}——只能作为探索参考，发布不认`}</div>` : "") + atHTML;
   return `<div class="trust-box trust-${esc(tr.level)}">${gradeHTML}<div class="trust-head">可信度：${esc(tr.label || (TRUST[tr.level] || {}).zh || tr.level)}<span class="trust-sub">链路 ${esc(tr.chainRuns || 1)} 次运行 · 每次打开报告重新核对</span></div><ul>${(tr.checks || []).map((k) => `<li class="ck-${esc(k.status)}"><b>${ST[k.status] || "?"} ${esc(k.label)}</b>　${esc(k.detail)}</li>`).join("")}</ul></div>`;
 }
 
@@ -308,10 +312,15 @@ function hhmmss(iso) {
   return sameDay ? t : `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${t}`;
 }
 
+const ETAG_CACHE = new Map(); // url -> { etag, body }：列表接口支持 304，轮询时只在变化时传整页
 async function getJSON(url) {
-  const resp = await fetch(url, { headers: { Accept: "application/json" } });
+  const hit = ETAG_CACHE.get(url);
+  const resp = await fetch(url, { headers: Object.assign({ Accept: "application/json" }, hit ? { "If-None-Match": hit.etag } : {}) });
+  if (resp.status === 304 && hit) return hit.body;
+  const tag = resp.headers.get("ETag");
   const body = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(body.error || `请求失败 ${resp.status}`);
+  if (tag) ETAG_CACHE.set(url, { etag: tag, body });
   return body;
 }
 
@@ -1128,10 +1137,11 @@ function viewStage(id) {
     <div class="section-head">
       <h2 class="section-title">运行作业</h2>
       <div class="track-filter">
-        ${[["all", "全部"], ["main", "主线"], ["real", "主线·真实链路"], ["ext", "扩展"]]
+        ${[["main", "主线"], ["real", "主线·真实链路"], ["ext", "实验室"], ["all", "全部"]]
           .map(([k, label]) => `<button class="btn btn-quiet btn-sm${(state.stageTrack || "all") === k ? " is-active" : ""}" data-track-filter="${k}" type="button">${label}</button>`)
           .join("")}
       </div>
+      ${(state.stageTrack || "main") === "ext" ? `<p class="lab-note">实验室：大模型数据、具身、流式与早期演示卡，用于学习路径练习，不进主线、结论默认为探索级。</p>` : ""}
       <span class="section-note">${running ? "有作业正在运行 · 日志在右侧抽屉" : "运行后日志实时输出，失败会标红并可直接定位"}</span>
     </div>
     <div class="job-grid">${jobs.length ? jobs.map(jobCardHTML).join("") : '<div class="empty"><b>本阶段的作业在别处</b>当前阶段没有独立脚本，能力通过编排调度与上下游作业体现。</div>'}</div>
@@ -1800,12 +1810,18 @@ function pipeHistoryHTML(wf) {
       <td>${r.gatePassed == null ? "—" : r.gatePassed ? "通过" : "不通过"}</td>
       <td>${r.round ? `第 ${esc(r.round)} 轮${r.replica ? "（复现）" : ""}` : "—"}</td>
       <td class="num">${esc(r.warnings)}</td>
-      <td>${r.lake ? "✓" : "—"}</td></tr>`)
+      <td>${r.lake ? "✓" : "—"}</td>
+      <td>${r.supersededBy ? "" : `<button class="btn btn-quiet btn-xs" type="button" data-pipe-gen="${esc(r.instance)}" title="按当前规则重新生成该实例的总报告（产出新版本，旧版本保留并标为已取代）">重新生成</button>`}</td></tr>`)
     .join("");
   return `<div class="pipe-hist" data-pipe-hist>
     <div class="pipe-hist-bar"><h3 class="pipe-hist-title">历次运行报告</h3><span class="muted">每个实例一份，带版本；勾两份可对比</span><span class="orch-spacer"></span>
+      ${(() => {
+        const has = new Set(list.map((r) => String(r.instance)));
+        const miss = ((state.orch.data && state.orch.data.instances) || []).filter((x) => (!wf || x.workflow === wf.code) && !has.has(String(x.id)) && !ORCH_RUNNING.test(String(x.state)));
+        return miss.length ? `<label class="orch-field">补录 <select data-pipe-backfill><option value="">选择没有报告的实例</option>${miss.map((x) => `<option value="${esc(x.id)}">#${esc(x.id)} · ${esc(ORCH_STATE_LABEL[x.state] || x.state)}</option>`).join("")}</select></label>` : "";
+      })()}
       <button class="btn btn-quiet btn-sm" type="button" data-pipe-cmp-go${cmp.length === 2 ? "" : " disabled"}>对比所选（${cmp.length}/2）</button></div>
-    <div class="table-wrap"><table class="table"><thead><tr><th></th><th>报告</th><th>实例</th><th>开始</th><th>判定</th><th class="num">节点</th><th class="num">Δ</th><th>门禁</th><th>轮次</th><th class="num">问题</th><th>入湖</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th></th><th>报告</th><th>实例</th><th>开始</th><th>判定</th><th class="num">节点</th><th class="num">Δ</th><th>门禁</th><th>轮次</th><th class="num">问题</th><th>入湖</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
   </div>`;
 }
 async function loadPipeReports(pid) {
@@ -1848,6 +1864,19 @@ function bindPipeEvents(root) {
     const [a, b] = state.pipeReports.compare.slice().sort((x, y) => x - y);
     location.hash = `#/pipeline/${state.orch.projectId}/${b}?vs=${a}`;
   });
+  root.querySelectorAll("[data-pipe-backfill]").forEach((sel) =>
+    sel.addEventListener("change", async () => {
+      if (!sel.value) return;
+      try {
+        await postJSON(`/api/jobs/pipeline.report/run`, { projectId: state.orch.projectId, instance: sel.value });
+        toast(`已开始补录实例 #${sel.value} 的总报告`, "ok");
+        setTimeout(() => loadPipeReports(state.orch.projectId), 8000);
+      } catch (e) {
+        toast("补录失败：" + e.message, "err");
+      }
+      sel.value = "";
+    })
+  );
   root.querySelectorAll("[data-pipe-gen]").forEach((b) =>
     b.addEventListener("click", async () => {
       b.disabled = true;
@@ -1954,6 +1983,9 @@ function viewPipelineReport(pid, version, vs) {
     <h2 class="section-title" id="pr-sec-1">一、执行摘要</h2><ul class="pr-summary">${summary}</ul>
     <h2 class="section-title" id="pr-sec-2">二、过程总览</h2><div class="pr-band">${band}</div>${chartBox(ov.timeline)}
     <h2 class="section-title" id="pr-sec-3">三、分阶段结论</h2>${stages}
+    ${r.recipes && r.recipes.length ? `<h2 class="section-title">配方对照</h2>${chartBox(ov.recipes)}
+      <div class="table-wrap"><table class="table"><thead><tr><th>配方</th><th>冻结层</th><th>优化器</th><th>lr0</th><th>预热</th><th class="num">ΔmAP50</th><th>95% CI</th><th>训练结论</th></tr></thead><tbody>${r.recipes.map((x) => `<tr><td><b>${esc(x.tag)}</b></td><td>${esc(x.params.freeze ?? "—")}</td><td>${esc(x.params.optimizer ?? "—")}</td><td>${esc(x.params.lr0 ?? "—")}</td><td>${esc(x.params.warmup ?? "—")}</td><td class="num">${esc(x.delta ?? "—")}</td><td>${x.ci ? esc(`[${x.ci[0]}, ${x.ci[1]}]`) : "—"}</td><td>${esc(x.train || "")}</td></tr>`).join("")}</tbody></table></div>
+      <p class="muted">同一份湖仓导出、同一训练种子；区间不重叠才说明配方之间差异显著。</p>` : ""}
     <h2 class="section-title" id="pr-sec-4">四、跨节点汇总</h2>
       ${ov.delta ? `<p class="muted">整体、各切片、各退化域的 Δ 放在同一坐标上：区间整体在 0 左侧 = 显著变差；浅色带 = 门禁非劣性容忍区。</p>${chartBox(ov.delta)}` : ""}
       ${ov.trend ? chartBox(ov.trend) : `<p class="muted">历次运行趋势：至少两份有评测结果的报告后显示。</p>`}
@@ -3487,7 +3519,7 @@ async function refreshAll(manual) {
     const [health, jobs, runs, inventory, artifacts, codeList] = await Promise.all([
       getJSON("/api/health" + (manual ? "?fresh=1" : "")),
       getJSON("/api/jobs?project=" + encodeURIComponent(pid)),
-      getJSON("/api/runs?limit=120&project=" + encodeURIComponent(pid)),
+      getJSON("/api/runs?limit=80&project=" + encodeURIComponent(pid)),
       getJSON("/api/inventory"),
       getJSON("/api/artifacts"),
       getJSON("/api/code/list").catch(() => ({ entries: [] })),
@@ -3504,6 +3536,7 @@ async function refreshAll(manual) {
     state.code.byJob = byJob;
     renderProbes();
     renderRail(currentHash());
+    loadAlerts();
     // 用户正在输入或有弹窗时只做静默更新，避免打断操作
     const active = document.activeElement;
     const typing = (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName) && document.getElementById("main").contains(active)) ||
@@ -3516,6 +3549,31 @@ async function refreshAll(manual) {
       lastRefreshErrorAt = now;
       toast("刷新失败：" + e.message, "err");
     }
+  }
+}
+
+// 告警横幅：流水线失败 / 门禁未过（未读时显示，点「知道了」全部标记已读）
+async function loadAlerts() {
+  try {
+    const d = await getJSON("/api/alerts");
+    const bar = document.getElementById("alert-bar");
+    if (!bar) return;
+    const unread = (d.alerts || []).filter((a) => !a.read);
+    if (!unread.length) {
+      bar.hidden = true;
+      return;
+    }
+    const a = unread[0];
+    bar.className = `alert-bar is-${a.level === "err" ? "err" : "warn"}`;
+    bar.innerHTML = `<b>${esc(a.title)}</b><span>${esc(a.detail || "")}</span>${unread.length > 1 ? `<span class="muted">另有 ${unread.length - 1} 条</span>` : ""}
+      ${a.link ? `<a class="btn btn-quiet btn-sm" href="${esc(a.link)}">查看报告</a>` : ""}<button class="btn btn-quiet btn-sm" type="button" data-alert-read>知道了</button>`;
+    bar.hidden = false;
+    bar.querySelector("[data-alert-read]").onclick = async () => {
+      await postJSON("/api/alerts/read", {});
+      bar.hidden = true;
+    };
+  } catch {
+    /* 告警读取失败不打扰 */
   }
 }
 
@@ -3662,7 +3720,7 @@ function viewRunReport(runId) {
     </div>
     ${c.gate ? `<p class="report-gate">判定规则：${esc(labelZh(c.gate))}<span class="en">${esc(labelEn(c.gate))}</span></p>` : ""}
     </div>
-    ${trustSectionHTML(c.trust)}
+    ${trustSectionHTML(c.trust && Object.assign({}, c.trust, { atRun: c.trustAtRun }))}
     <h2 class="section-title">结论 / Conclusion</h2>
     <p class="conclusion-headline">${esc(labelZh(c.headline))}<span class="en">${esc(labelEn(c.headline))}</span></p>
     ${kpis ? `<div class="report-kpis">${kpis}</div>` : ""}

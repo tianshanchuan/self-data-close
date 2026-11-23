@@ -1922,3 +1922,14 @@ a.orch-strip:hover { text-decoration: underline; }
 .grade-line b { color: var(--warn); } .grade-line.grade-production b { color: var(--ok); }
 .grade-chip { font: 600 var(--fs-micro)/1.6 var(--font-sans); padding: 0 8px; border-radius: 999px; border: 1px dashed var(--warn); color: var(--warn); }
 .grade-chip.is-prod { border-style: solid; border-color: var(--ok); color: var(--ok); }
+
+.lab-note { width: 100%; font-size: var(--fs-label); color: var(--muted); margin: var(--sp-1) 0 0; }
+
+.grade-at { font-size: var(--fs-micro); color: var(--muted); margin: -4px 0 8px; padding-left: 10px; border-left: 2px solid var(--line-strong); }
+
+.alert-bar { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-2) var(--sp-5); border-bottom: 1px solid var(--line-strong); background: var(--surface); font-size: var(--fs-label); }
+.alert-bar[hidden] { display: none; }
+.alert-bar.is-err { border-left: 4px solid var(--err); } .alert-bar.is-err b { color: var(--err); }
+.alert-bar.is-warn { border-left: 4px solid var(--warn); } .alert-bar.is-warn b { color: var(--warn); }
+.alert-bar span { color: var(--ink-soft); flex: 1 1 300px; }
+.btn-xs { padding: 0 8px; font-size: var(--fs-micro); line-height: 22px; }

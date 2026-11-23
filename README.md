@@ -57,8 +57,7 @@ cd ../../dataclose
 
 | 区块 | 作业 | 说明 |
 |---|---|---|
-| 指标 | `eval.metrics` | KITTI 真值 + 模拟预测，逐类 AP@0.5 / AP@0.5:0.95 / mean IoU |
-| 对照实验 | `eval.compare` | 含重复 vs 去重数据集，bootstrap 95% 置信区间 + 污染检查 |
+| 真实评测 | `eval.coco-map` / `eval.slices` / `eval.shift` | pycocotools 真实 mAP、按图配对 bootstrap 95% CI、切片与域偏移 |
 | 污染扫描 | `eval.contamination` | 训练语料 × 评测集 MinHash 近重复，给出污染率与处置 |
 | 回归门禁 | `eval.regression` | 固定评测集 vs 基线，掉点超阈值即失败（首次运行建基线） |
 
@@ -184,7 +183,7 @@ cd ../../dataclose
 | 三级去重 | `quality.semantic` | TF-IDF 语义近似去重（MinHash 之后） |
 | 配比 | `dataset.sampling` | 加权采样 + 固定种子 + 结果哈希（可复现） |
 | 训练格式 | `dataset.hfpack` | HF datasets + webdataset + tokenize/packing（HF 镜像与字符级回退） |
-| PySpark 专项 | `spark.binary` / `spark.minhash` / `spark.tokenize` | binaryFile 解码、MinHashLSH、分区内分词打包 |
+| PySpark 专项 | `spark.binary` / `spark.tokenize` | binaryFile 解码、分区内分词打包 |
 | 标注质检 | `clean.kappa` | 双人标注 Cohen's kappa 与仲裁流程 |
 | 流式 | `stream.up/produce/consume/spark` | Kafka 主题 → 生产者/消费者 → Structured Streaming 窗口聚合 |
 
@@ -334,7 +333,7 @@ self-data-close/
 要点：
 - **统计口径**：100 张测试图测不出 +0.005 的差异（CI 半宽约 ±0.03）；默认把 test 扩到 300 张，短小切片（n_gt<20）标记 insufficient 不参与硬门禁；
 - **口径对账**：训练 val 与评测 test 是不同集合（manifest split 可 SQL 验证），旧版本数据集标注「val=test，口径旧」；
-- **作业卡标签**：每张卡带轨道 chip（主线/大模型数据/具身/基础设施），站点页支持「全部/主线/扩展」筛选；`eval.metrics`/`eval.compare` 标注「方法演示（模拟预测）」。
+- **作业卡标签**：每张卡带轨道 chip（主线/大模型数据/具身/基础设施），站点页支持「主线 / 主线·真实链路 / 实验室 / 全部」筛选，默认只显示主线；大模型数据、具身、流式与演示卡归入实验室，结论默认探索级。
 - 业务上下文见 `docs/business.md`（车队规模、预算、OKR、验收标准）；
 - 分层实验教程见 `docs/labs/coco-experiments-tutorial.html`（L1 配置探针 → L2 配置确认 → L3 定向 vs 随机 → L4 扩规模，含操作步骤、判定规则、日志模板与纪律）；
 - 训练报告新增 `epochs_requested / epochs_ran / best_epoch / early_stopped / patience / lr0`（A1 修复，2026-11-22）：轮数上限默认 50 + 早停 10，结论卡直接显示「实际 X/Y 轮、最优第 N 轮」。
@@ -369,3 +368,12 @@ dataset.coco / dataset.extend ─▶ lakehouse.ingest（版本化） ─▶ qual
 | `lakehouse.ingest` / `read` | 02 | 版本化入湖与按版本读取，支持扩展集 |
 | `eval.regression` | 07 | 以评测/切片/域偏移/需求单版本为输入，校验同源后判定 |
 | `mine.hard` | 03 | 需求单驱动；域偏移目标在退化候选图上挖不确定样本；随机对照独立抽样 |
+
+## 2026-11-23 迭代：闭环主线与结论分级
+
+- **闭环主线 `sdc-mainline`（25 节点）**：基础轮（入湖 → dbt → 导出 → 训练 → 评测 / 切片 / 域偏移 → 台账 → 需求单 → 门禁）→ 闭环（按需求单挖难例 → 扩展建集 → 入湖 → dbt → 导出 → 重训 → 再评测 → 再门禁）→ 轮次 → 发布（门禁未过或非生产级时跳过）→ marts → dbt → 流水线总报告。实例内输入用 `instance`（本实例上游产出）与 `pinned`（本实例入湖时解析一次的数据集版本），不会漂移、不会被手动运行插队。
+- **配方对照 `sdc-recipe`**：同数据同种子，三组训练配方串行对比，出一份总报告。
+- **流水线总报告**：每个实例一份带版本的报告（执行摘要、甘特时间轴、分阶段结论复用节点图表、Δ 分解、可信度矩阵、历次趋势、行动项），可下载 Markdown + 图表 zip，并写入 `iceberg.marts.pipeline_runs / pipeline_nodes`（有 dbt 断言）。
+- **结论分级**：可信度 12 项检查 → 可信 / 部分可信 / 不可作结论；之上再做生产级认证（编排实例 + 同实例上游 + 上游都是生产级 + 代码干净 + 可信 + 专属规则，见 `lib/grade.js`）。门禁、发布、总报告总判定只认生产级；其余为探索级。
+- **已删除的卡**：`eval.metrics`、`eval.compare`（模拟预测演示，已被真实评测取代）、`spark.minhash`（与 `quality.minhash` 重复）、`clean.yolo-smoke`、`loop.report`（被流水线总报告取代）。
+- **测试**：`scripts/test_all.sh`（语法检查 + `tests/` 单元 / 契约测试）。端到端：`scripts/r10_verify.py`；历史轮次验证脚本归档在 `scripts/dev/`。
