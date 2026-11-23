@@ -1593,7 +1593,7 @@ const TRUST_ZH = { trusted: "可信", partial: "部分可信", untrusted: "不�
 function orchStripHTML(code) {
   const o = state.orch;
   const n = o.data && o.data.nodes ? o.data.nodes[code] : null;
-  if (!o.data || !o.data.instance) return `<div class="orch-strip is-idle" data-orch-strip="${esc(code)}">未选实例 · 显示该作业最近一次运行</div>`;
+  if (!o.data || !o.data.instance || (o.workflow && o.data.instance.workflow !== o.workflow)) return `<div class="orch-strip is-idle" data-orch-strip="${esc(code)}">未叠加实例 · 卡片显示该作业最近一次运行</div>`;
   if (!n) return `<div class="orch-strip is-idle" data-orch-strip="${esc(code)}">实例 #${esc(o.data.instance.id)}：未执行</div>`;
   const bits = [ORCH_STATE_LABEL[n.state] || n.state];
   if (n.retries > 0) bits.push(`重跑 ${n.retries} 次`);
@@ -1613,7 +1613,7 @@ function orchPipelineHTML() {
   const d = o.data;
   if (d.reachable === false) return head(`<div class="empty"><b>调度器不可达</b>${esc(d.error || "")}<br>在 dataclose 目录运行 <code>./start.sh scheduler</code>，起来后刷新本页。</div>`);
   if (!d.workflows || !d.workflows.length) return head(`<div class="empty"><b>本项目在调度器里还没有工作流</b>${esc(d.note || "")}<br>在「09 监控回流」站运行「同步主线到 DolphinScheduler」即可生成。</div>`);
-  const wf = d.workflows.find((w) => w.code === o.workflow) || d.workflows[0];
+  const wf = d.workflows.find((w) => w.code === (o.workflow || d.workflow)) || d.workflows[0];
   const insts = (d.instances || []).filter((x) => x.workflow === wf.code);
   const sel = d.instance && d.instance.workflow === wf.code ? d.instance : null;
   const running = insts.some((x) => ORCH_RUNNING.test(String(x.state)));
@@ -1665,14 +1665,15 @@ async function loadOrchestration(pid, opts = {}) {
   o.loading = true;
   if (!o.data) renderView();
   try {
-    const q = o.instance ? `?instance=${encodeURIComponent(o.instance)}` : "";
+    const qs = new URLSearchParams();
+    if (o.workflow) qs.set("workflow", o.workflow);
+    if (o.instance) qs.set("instance", o.instance);
+    else if (o.instance === "") qs.set("instance", "none");
+    const q = qs.toString() ? "?" + qs : "";
     const d = await getJSON(`/api/projects/${encodeURIComponent(pid)}/orchestration${q}`);
     if (req !== orchReq || state.orch.projectId !== pid) return;
     o.data = d;
-    if (o.instance === "") {
-      o.data.instance = null;
-      o.data.nodes = null;
-    }
+    if (!o.workflow && d.workflow) o.workflow = d.workflow; // 服务端按「最近实例所属 / 节点最多」选的默认工作流
   } catch (e) {
     if (req !== orchReq) return;
     o.data = { reachable: false, error: e.message };
@@ -1700,7 +1701,7 @@ function patchOrchestration() {
   const meta = sec.querySelector("[data-orch-meta]");
   if (meta) meta.textContent = sel ? `实例 #${sel.id} · ${ORCH_STATE_LABEL[sel.state] || sel.state} · 开始 ${String(sel.startTime || "").slice(5, 19)}${sel.endTime ? " · 结束 " + String(sel.endTime).slice(11, 19) : ""}` : "未叠加实例";
   const btn = sec.querySelector("[data-orch-run]");
-  const wf = (d.workflows || []).find((w) => w.code === (state.orch.workflow || (d.workflows[0] || {}).code));
+  const wf = (d.workflows || []).find((w) => w.code === (state.orch.workflow || d.workflow));
   const running = (d.instances || []).some((x) => wf && x.workflow === wf.code && ORCH_RUNNING.test(String(x.state)));
   if (btn) btn.disabled = running || !wf || wf.release !== "ONLINE";
   return ok;

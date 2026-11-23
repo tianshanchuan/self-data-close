@@ -2993,7 +2993,7 @@ function parseOrchScript(raw) {
   }
   return { jobId: m[2], projectId: body.projectId || "default", inputs: body.inputs || {} };
 }
-async function orchestrationOf(projectId, instanceId) {
+async function orchestrationOf(projectId, instanceId, workflowCode) {
   const projs = await dsJson(`/projects?pageSize=100&pageNo=1&searchVal=${encodeURIComponent(DS_PROJECT_NAME)}`);
   const proj = ((projs && projs.totalList) || []).find((x) => x.name === DS_PROJECT_NAME);
   if (!proj) return { reachable: true, workflows: [], note: `调度器里还没有项目「${DS_PROJECT_NAME}」：先运行「同步主线到 DolphinScheduler」` };
@@ -3031,7 +3031,11 @@ async function orchestrationOf(projectId, instanceId) {
   const instList = (((await dsJson(`/projects/${pc}/process-instances?pageSize=20&pageNo=1`)) || {}).totalList || [])
     .filter((x) => wfCodes.has(String(x.processDefinitionCode)))
     .map((x) => ({ id: x.id, name: x.name, workflow: String(x.processDefinitionCode), state: x.state, startTime: x.startTime, endTime: x.endTime }));
-  const pick = instanceId ? instList.find((x) => String(x.id) === String(instanceId)) : instList[0];
+  // 当前工作流：显式选择 > 最近一次实例所属的工作流 > 节点最多的工作流
+  const byNodes = workflows.slice().sort((a, b) => b.tasks.length - a.tasks.length)[0];
+  const curWf = workflows.find((w) => w.code === String(workflowCode || "")) || workflows.find((w) => instList[0] && w.code === instList[0].workflow) || byNodes;
+  const mine = curWf ? instList.filter((x) => x.workflow === curWf.code) : [];
+  const pick = instanceId === "none" ? null : instanceId ? mine.find((x) => String(x.id) === String(instanceId)) : mine[0];
   let nodes = null;
   if (pick) {
     const tis = (((await dsJson(`/projects/${pc}/task-instances?processInstanceId=${pick.id}&pageNo=1&pageSize=50`)) || {}).totalList || []);
@@ -3073,7 +3077,7 @@ async function orchestrationOf(projectId, instanceId) {
       };
     }
   }
-  return { reachable: true, dsProjectCode: String(pc), ui: DS_UI, workflows, instances: instList, instance: pick || null, nodes };
+  return { reachable: true, dsProjectCode: String(pc), ui: DS_UI, workflows, workflow: curWf ? curWf.code : null, instances: instList, instance: pick || null, nodes };
 }
 async function route(req, res) {
   const url = new URL(req.url, "http://localhost");
@@ -3666,7 +3670,7 @@ async function route(req, res) {
   if (req.method === "GET" && orchMatch) {
     if (!getProject(orchMatch[1])) return sendError(res, 404, "项目不存在");
     try {
-      return sendJson(res, 200, { ok: true, ...(await orchestrationOf(orchMatch[1], url.searchParams.get("instance"))) });
+      return sendJson(res, 200, { ok: true, ...(await orchestrationOf(orchMatch[1], url.searchParams.get("instance"), url.searchParams.get("workflow"))) });
     } catch (e) {
       return sendJson(res, 200, { ok: true, reachable: false, error: e.message, workflows: [], instances: [] });
     }
