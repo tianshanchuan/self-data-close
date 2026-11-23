@@ -3536,6 +3536,8 @@ async function dbtCasesApi(req, res, url, p) {
     if (req.method === "POST" && p === "/api/dbt/cases") {
       if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      const pidB = body.projectId || pid;
+      if (!getProject(pidB)) return sendError(res, 404, "项目不存在");
       const name = String(body.name || "").trim();
       const sql = String(body.sql || "");
       const v = DBT_LIB.validateCustomCase(name, sql, dbtCatalog().cases.map((x) => x.id));
@@ -3546,19 +3548,19 @@ async function dbtCasesApi(req, res, url, p) {
       fs.writeFileSync(file, sql.endsWith("\n") ? sql : sql + "\n");
       DBT_CAT_CACHE.sig = "";
       const job = JOB_MAP.get("quality.dbt-case");
-      if (isBusy(job, pid)) {
+      if (isBusy(job, pidB)) {
         fs.unlinkSync(file);
         return sendError(res, 409, "湖仓作业正在运行，等它结束再试跑");
       }
       const inputs = body.instance ? { dataset: "pinned" } : {};
       let resolved;
       try {
-        resolved = resolveRunInputs(job, pid, inputs, projectArtifacts(pid), body.instance || null);
+        resolved = resolveRunInputs(job, pidB, inputs, projectArtifacts(pidB), body.instance || null);
       } catch (e) {
         fs.unlinkSync(file);
         return sendError(res, 400, e.message);
       }
-      const run = startJob(job, { projectId: pid, CASE: name, SCOPE: "version", ...resolved.env }, { case: name, scope: "version" }, resolved.list, ["新增用例试跑"], []);
+      const run = startJob(job, { projectId: pidB, CASE: name, SCOPE: "version", ...resolved.env }, { case: name, scope: "version" }, resolved.list, ["新增用例试跑"], []);
       run.dryRunCase = { name, file: path.relative(ROOT, file) };
       dbtAudit("add-dryrun", { case: name, runId: run.runId });
       if (body.instance) run.orch = { instance: String(body.instance), task: null, source: "用例管理" };

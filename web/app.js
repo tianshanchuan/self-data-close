@@ -1905,7 +1905,7 @@ async function newDbtCase() {
   const name = document.getElementById("case-name") ? document.getElementById("case-name").value : "";
   const sql = document.getElementById("case-sql") ? document.getElementById("case-sql").value : "";
   try {
-    const r = await postJSON(`/api/dbt/cases`, { name: name.trim(), sql, instance: st.instance });
+    const r = await postJSON(`/api/dbt/cases`, { projectId: st.pid, name: name.trim(), sql, instance: st.instance });
     if (!r.ok) return toast("校验没通过：" + (r.errors || []).join("；"), "err");
     toast("已开始试跑：完成后自动保存（出错会撤回）", "ok");
     const poll = setInterval(async () => {
