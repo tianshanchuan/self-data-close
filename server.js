@@ -721,6 +721,12 @@ function referencedVersions(projectId, node) {
       if (i && i.node === node && i.version != null && i.source !== "unused") keep.add(Number(i.version));
     }
   }
+  // 编排流水线里的运行产出的版本也永不清理：流水线总报告要按各节点自己的快照复核结论
+  // （之前只保护「被当作输入」的版本，dbt 这类不被下游引用的节点，快照会被后续运行清掉，旧实例的报告就判成不可作结论）
+  const orchRuns = new Set(state.runs.filter((r) => r.orch && r.orch.instance && (r.projectId || "default") === projectId).map((r) => r.runId));
+  if (orchRuns.size) {
+    for (const a of readAssets(projectId)) if (a.node === node && orchRuns.has(a.runId)) keep.add(Number(a.version));
+  }
   return keep;
 }
 // 运行引用的输入资产在磁盘上是否还在（可信度检查用：「可信」必须仍可复现）
