@@ -3451,11 +3451,18 @@ async function dbtCasesApi(req, res, url, p) {
       const cat = dbtCatalog();
       const inst = url.searchParams.get("instance");
       let names = {};
+      let gateNodes = [];
       if (inst) {
         try {
           const o = await orchestrationOf(pid, inst);
           const wf = (o.workflows || []).find((w) => w.code === o.workflow);
           for (const [code, n] of Object.entries(o.nodes || {})) if (n.runId) names[n.runId] = ((wf && wf.tasks.find((t) => t.code === code)) || {}).name;
+          gateNodes = ((wf && wf.tasks) || []).filter((t) => t.jobId === "quality.dbt").sort((a, b) => a.level - b.level).map((t) => {
+            const n = (o.nodes || {})[t.code] || {};
+            const r = n.runId ? runById(n.runId) : null;
+            const rep = r ? dbtReportOf(r) : null;
+            return { name: t.name, runId: n.runId || null, state: n.state || null, perCase: Boolean(rep && Array.isArray(rep.cases)), suiteVersion: rep && rep.suiteVersion };
+          });
         } catch {
           names = {};
         }
@@ -3468,7 +3475,7 @@ async function dbtCasesApi(req, res, url, p) {
       const byCase = DBT_LIB.casesByInstance(runs);
       const cases = cat.cases.map((c) => ({ id: c.id, kind: c.kind, origin: c.origin, targets: c.targets, scoped: c.scoped, doc: c.doc, version: c.version, enabled: c.enabled,
         disabled: c.disabled, test: c.test || null, runs: byCase[c.id] || [], stale: (byCase[c.id] || []).some((x) => x.version && x.version !== c.version) }));
-      return sendJson(res, 200, { ok: true, instance: inst || null, suiteVersion: cat.suiteVersion, cases, devMode: DEV_MODE, template: DBT_LIB.TEMPLATE,
+      return sendJson(res, 200, { ok: true, instance: inst || null, suiteVersion: cat.suiteVersion, cases, devMode: DEV_MODE, gateNodes, template: DBT_LIB.TEMPLATE,
         runningCase: (state.runs.find((r) => r.jobId === "quality.dbt-case" && r.status === "running") || {}).runId || null });
     }
     const one = p.match(/^\/api\/dbt\/cases\/([\w.]+)(\/toggle)?$/);
@@ -3659,7 +3666,7 @@ async function route(req, res) {
       instance: String(extra.orch.instance),
       task: /^\d+$/.test(String(extra.orch.task || "")) ? String(extra.orch.task) : null,
       workflow: /^\d+$/.test(String(extra.orch.workflow || "")) ? String(extra.orch.workflow) : null,
-      source: "调度器节点",
+      source: extra.orch && extra.orch.source === "用例管理" ? "用例管理" : "调度器节点",
     } : null;
     if (job.id === PIPE_JOB) {
       const inst = (orchTag && orchTag.instance) || (String(extraParams.instance || "") !== "latest" ? extraParams.instance : null);

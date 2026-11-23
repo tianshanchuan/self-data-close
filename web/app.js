@@ -852,7 +852,7 @@ function jobCardHTML(job, opts = {}) {
   const aux = `<div class="job-actions job-actions-aux">
       ${codeEntry ? `<button class="btn btn-quiet btn-sm" data-code-job="${esc(job.id)}" type="button">查看代码</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="该作业没有可查看的代码">无代码</button>`}
       ${hasConclusion ? `<button class="btn btn-quiet btn-sm" data-conclusion-run="${esc(last.runId)}" data-conclusion-job="${esc(job.id)}" type="button">本轮结论</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="运行后自动生成结论">暂无结论</button>`}
-      ${job.id === "quality.dbt" ? `<a class="btn btn-quiet btn-sm" href="#/dbt/${esc(state.currentProjectId)}${orchOverlay() ? `?instance=${esc(orchOverlay().instance.id)}` : ""}" title="查看 / 新增 / 停用 dbt 用例，单独执行并查看用例在实例里的结果">用例管理</a>` : ""}
+      ${job.id === "quality.dbt" ? `<a class="btn btn-quiet btn-sm" href="#/dbt/${esc((orchOverlay() && state.orch.projectId) || state.currentProjectId)}${orchOverlay() ? `?instance=${esc(orchOverlay().instance.id)}` : ""}" title="查看 / 新增 / 停用 dbt 用例，单独执行并查看用例在实例里的结果">用例管理</a>` : ""}
     </div>`;
   const warn = job.warn ? `<span class="chip chip-run" title="${esc(job.warn)}">注意</span>` : "";
   const needs = needsTitles.length ? `前置：${esc(needsTitles.join("、"))}` : "";
@@ -1736,7 +1736,9 @@ function viewDbtCases(pid, instance) {
   if (!st || st.loading) return `<div class="report">${back}<h1 class="page-title">dbt 用例管理</h1><p class="empty-hint">正在读取用例目录…</p></div>`;
   if (st.error) return `<div class="report">${back}<h1 class="page-title">dbt 用例管理</h1><div class="error-board"><p>${esc(st.error)}</p></div></div>`;
   const d = st.data;
-  const nodes = [...new Set(d.cases.flatMap((c) => c.runs.filter((r) => r.mode === "gate").map((r) => r.node)))];
+  // 门禁列：实例视图列出该实例的全部 dbt 门禁节点（旧格式报告没有逐条结果时整列标注）；不限实例时按出现过的节点
+  const gateNodes = d.gateNodes && d.gateNodes.length ? d.gateNodes : [...new Set(d.cases.flatMap((c) => c.runs.filter((r) => r.mode === "gate").map((r) => r.node)))].map((n) => ({ name: n, perCase: true }));
+  const nodes = gateNodes.map((g) => g.name);
   const f = st.filter || "all";
   const shown = d.cases.filter((c) => f === "all" || (f === "fail" ? c.runs[0] && /fail|error/.test(c.runs[0].status) : f === "custom" ? c.origin === "custom" : f === "singular" ? c.kind === "singular" : f === "generic" ? c.kind === "generic" : f === "disabled" ? !c.enabled : true));
   const instOpts = [`<option value="">不限实例（最近 6 次门禁 / 执行）</option>`].concat((st.instances || []).map((x) => `<option value="${esc(x.id)}"${String(x.id) === String(instance) ? " selected" : ""}>#${esc(x.id)} · ${esc(ORCH_STATE_LABEL[x.state] || x.state)} · ${esc(String(x.startTime || "").slice(5, 16))}</option>`)).join("");
@@ -1750,7 +1752,7 @@ function viewDbtCases(pid, instance) {
       <td class="case-targets">${esc((c.targets || []).join("、"))}</td>
       <td>${c.scoped === null ? `<span class="muted" title="闭环 marts 表没有数据集版本列，按业务键整表断言">不适用</span>` : c.scoped ? "按版本" : `<span class="warn-text" title="检查的是带版本的表，但没有限定版本：会检查所有版本">全量</span>`}</td>
       <td>${c.enabled ? "启用" : `<span class="err-text" title="${esc(`${(c.disabled || {}).reason || ""} · ${(c.disabled || {}).by || ""} · ${fmtDateTime((c.disabled || {}).at)}`)}">停用</span>`}</td>
-      ${nodes.map((n) => `<td class="num">${gate(n)}</td>`).join("")}
+      ${gateNodes.map((g) => `<td class="num">${g.perCase === false ? `<span class="muted" title="该节点运行时门禁还没有逐条记录（升级前的版本），只有汇总结果">汇总</span>` : gate(g.name)}</td>`).join("")}
       <td class="num">${caseStatusChip(single)}</td>
       <td><code class="muted" title="用例定义的 sha1">${esc(c.version)}</code>${c.stale ? ` <span class="warn-text" title="本实例的执行记录用的是旧版本用例">已变更</span>` : ""}</td>
       <td class="case-ops">
@@ -1772,7 +1774,7 @@ function viewDbtCases(pid, instance) {
     </div>
     ${d.runningCase ? `<p class="callout">有一条用例正在执行（<a href="#/run/${esc(d.runningCase)}">查看</a>），完成后结果自动出现在表里。</p>` : ""}
     <div class="table-wrap"><table class="table case-table"><thead><tr><th>用例</th><th>类型</th><th>检查对象</th><th>作用域</th><th>状态</th>
-      ${nodes.map((n) => `<th class="num">${esc(n)}</th>`).join("")}<th class="num">单独执行</th><th>用例版本</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="9" class="muted">没有符合筛选的用例</td></tr>`}</tbody></table></div>
+      ${gateNodes.map((g) => `<th class="num" title="${esc(g.runId ? `运行 ${g.runId}${g.suiteVersion ? ` · 用例集 ${g.suiteVersion}` : ""}` : "该节点在本实例里没有运行")}">${esc(g.name)}</th>`).join("")}<th class="num">单独执行</th><th>用例版本</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="9" class="muted">没有符合筛选的用例</td></tr>`}</tbody></table></div>
     ${st.open ? `<div class="case-panel" data-case-panel>正在读取 ${esc(st.open)}…</div>` : ""}
     <p class="muted" style="margin-top:var(--sp-4)">规则：内置用例只能看、不能停；自定义用例停用必须写原因，记录在 <code>dbt/case_state.json</code>（随 git 提交），门禁报告逐条列出停用项。单独执行固定为探索级，不替代门禁、不改变实例总判定。新增用例写入 <code>dbt/tests/custom/</code>，保存前强制试跑，未提交 git 前跑出的门禁为探索级。</p>
   </div>`;
@@ -1800,7 +1802,7 @@ async function runDbtCase(id) {
   const inputs = st.instance ? { dataset: "pinned" } : {};
   try {
     const body = { projectId: st.pid, case: id, scope: "version", inputs };
-    if (st.instance) body.orch = { instance: st.instance };
+    if (st.instance) body.orch = { instance: st.instance, source: "用例管理" };
     const r = await postJSON(`/api/jobs/quality.dbt-case/run`, body);
     toast(`已开始执行 ${id}${st.instance ? `（实例 #${st.instance} 的数据版本）` : ""}`, "ok");
     const poll = setInterval(async () => {
