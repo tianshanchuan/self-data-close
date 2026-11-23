@@ -20,3 +20,6 @@ __pycache__/
 dbt/target/
 dbt/logs/
 dbt/.user.yml
+
+# 其他 AI 工具的本地记忆，不入库
+.workbuddy-ai/

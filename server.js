@@ -2964,6 +2964,117 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
   return out;
 }
 
+
+// ── 编排视图：把 DS 工作流（节点 + 依赖）与实例状态映射回控制台作业卡片 ─────────────
+// GET  /api/projects/:id/orchestration?instance=<id>  只读：工作流定义、最近实例、所选实例的节点状态与对应运行
+// POST /api/projects/:id/orchestration/run           通过 DS 启动整条工作流（前置条件 / 门禁仍由控制台在每个节点强制）
+const DS_PROJECT_NAME = process.env.DS_PROJECT || "self-data-close";
+const ORCH_CACHE = new Map(); // `${instanceId}:${taskInstanceId}` -> runId（日志里的 run id 不会再变）
+async function dsJson(pathname, opts) {
+  const { resp, text } = await dsFetch(pathname, Object.assign({ timeout: 12000 }, opts || {}));
+  let j = null;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    throw new Error(`DS 返回非 JSON（HTTP ${resp.status}）`);
+  }
+  if (j.code !== 0) throw new Error(`DS ${pathname}：${j.msg || j.code}`);
+  return j.data;
+}
+function parseOrchScript(raw) {
+  const s = String(raw || "");
+  const m = s.match(/-d '(\{[^']*\})' "\$API\/api\/jobs\/([\w.\-]+)\/run"/);
+  if (!m) return null;
+  let body = {};
+  try {
+    body = JSON.parse(m[1]);
+  } catch {
+    body = {};
+  }
+  return { jobId: m[2], projectId: body.projectId || "default", inputs: body.inputs || {} };
+}
+async function orchestrationOf(projectId, instanceId) {
+  const projs = await dsJson(`/projects?pageSize=100&pageNo=1&searchVal=${encodeURIComponent(DS_PROJECT_NAME)}`);
+  const proj = ((projs && projs.totalList) || []).find((x) => x.name === DS_PROJECT_NAME);
+  if (!proj) return { reachable: true, workflows: [], note: `调度器里还没有项目「${DS_PROJECT_NAME}」：先运行「同步主线到 DolphinScheduler」` };
+  const pc = proj.code;
+  const defs = ((await dsJson(`/projects/${pc}/process-definition?pageSize=50&pageNo=1`)) || {}).totalList || [];
+  const workflows = [];
+  for (const d of defs) {
+    const full = await dsJson(`/projects/${pc}/process-definition/${d.code}`);
+    const tasks = (full.taskDefinitionList || []).map((t) => {
+      const params = typeof t.taskParams === "string" ? JSON.parse(t.taskParams || "{}") : t.taskParams || {};
+      const meta = parseOrchScript(params.rawScript);
+      return { code: String(t.code), name: t.name, jobId: meta && meta.jobId, projectId: meta && meta.projectId, inputs: (meta && meta.inputs) || {} };
+    });
+    // 只展示「节点都调用本项目作业」的工作流；探测/非控制台工作流不进视图
+    if (!tasks.length || tasks.some((t) => !t.jobId || t.projectId !== projectId)) continue;
+    const edges = (full.processTaskRelationList || [])
+      .filter((r) => String(r.preTaskCode) !== "0")
+      .map((r) => ({ from: String(r.preTaskCode), to: String(r.postTaskCode) }));
+    // 列（层级）= 到起点的最长路径，按依赖自左向右排
+    const pre = {};
+    for (const t of tasks) pre[t.code] = [];
+    for (const e of edges) (pre[e.to] = pre[e.to] || []).push(e.from);
+    const level = {};
+    const lv = (c, seen = new Set()) => {
+      if (level[c] != null) return level[c];
+      if (seen.has(c)) return 0;
+      seen.add(c);
+      level[c] = (pre[c] || []).length ? Math.max(...pre[c].map((x) => lv(x, seen))) + 1 : 0;
+      return level[c];
+    };
+    tasks.forEach((t) => (t.level = lv(t.code)));
+    workflows.push({ code: String(d.code), name: d.name, description: d.description || "", release: d.releaseState, tasks, edges });
+  }
+  const wfCodes = new Set(workflows.map((w) => w.code));
+  const instList = (((await dsJson(`/projects/${pc}/process-instances?pageSize=20&pageNo=1`)) || {}).totalList || [])
+    .filter((x) => wfCodes.has(String(x.processDefinitionCode)))
+    .map((x) => ({ id: x.id, name: x.name, workflow: String(x.processDefinitionCode), state: x.state, startTime: x.startTime, endTime: x.endTime }));
+  const pick = instanceId ? instList.find((x) => String(x.id) === String(instanceId)) : instList[0];
+  let nodes = null;
+  if (pick) {
+    const tis = (((await dsJson(`/projects/${pc}/task-instances?processInstanceId=${pick.id}&pageNo=1&pageSize=50`)) || {}).totalList || []);
+    // 同一节点可能因容错重跑出现多条：取最新一条
+    const latest = {};
+    for (const t of tis) {
+      const k = String(t.taskCode);
+      if (!latest[k] || String(t.startTime) > String(latest[k].startTime)) latest[k] = t;
+    }
+    nodes = {};
+    for (const [code, t] of Object.entries(latest)) {
+      const key = `${pick.id}:${t.id}`;
+      let runId = ORCH_CACHE.get(key) || null;
+      if (!runId && t.state !== "SUBMITTED_SUCCESS") {
+        try {
+          const lg = await dsJson(`/log/detail?taskInstanceId=${t.id}&skipLineNum=0&limit=200`);
+          const msg = String((lg && (lg.message || lg)) || "");
+          const m = msg.match(/run ([\w\-]+) 已启动/);
+          if (m) {
+            runId = m[1];
+            ORCH_CACHE.set(key, runId);
+          }
+        } catch {
+          /* 日志暂不可读：下次刷新再取 */
+        }
+      }
+      const run = runId ? runById(runId) : null;
+      const brief = run ? conclusionBrief(run) : null;
+      nodes[code] = {
+        state: t.state,
+        startTime: t.startTime,
+        endTime: t.endTime,
+        retries: tis.filter((x) => String(x.taskCode) === code).length - 1,
+        runId,
+        runStatus: run ? run.status : null,
+        verdict: brief ? brief.verdict : null,
+        trust: brief ? brief.trust : null,
+        headline: brief && brief.headline ? brief.headline.zh : null,
+      };
+    }
+  }
+  return { reachable: true, dsProjectCode: String(pc), ui: DS_UI, workflows, instances: instList, instance: pick || null, nodes };
+}
 async function route(req, res) {
   const url = new URL(req.url, "http://localhost");
   const p = url.pathname;
@@ -3549,6 +3660,46 @@ async function route(req, res) {
     return serveAssetFile(req, res, found.asset, url.searchParams.get("rel"));
   }
 
+
+  // 编排视图（只读）与整条工作流启动
+  const orchMatch = p.match(/^\/api\/projects\/([\w-]+)\/orchestration$/);
+  if (req.method === "GET" && orchMatch) {
+    if (!getProject(orchMatch[1])) return sendError(res, 404, "项目不存在");
+    try {
+      return sendJson(res, 200, { ok: true, ...(await orchestrationOf(orchMatch[1], url.searchParams.get("instance"))) });
+    } catch (e) {
+      return sendJson(res, 200, { ok: true, reachable: false, error: e.message, workflows: [], instances: [] });
+    }
+  }
+  const orchRunMatch = p.match(/^\/api\/projects\/([\w-]+)\/orchestration\/run$/);
+  if (req.method === "POST" && orchRunMatch) {
+    if (!getProject(orchRunMatch[1])) return sendError(res, 404, "项目不存在");
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      /* 空请求体 */
+    }
+    try {
+      const o = await orchestrationOf(orchRunMatch[1]);
+      const wf = (o.workflows || []).find((w) => w.code === String(body.workflow || "")) || (o.workflows || [])[0];
+      if (!wf) return sendError(res, 400, o.note || "本项目在调度器里没有可运行的工作流");
+      if (wf.release !== "ONLINE") return sendError(res, 400, `工作流「${wf.name}」未上线（${wf.release}）`);
+      const busy = (o.instances || []).find((x) => x.workflow === wf.code && /RUNNING|SUBMITTED|READY|SERIAL_WAIT|DELAY/.test(String(x.state)));
+      if (busy) return sendError(res, 409, `工作流「${wf.name}」已有实例 #${busy.id} 在运行（${busy.state}），等它结束再启动`);
+      const form = new URLSearchParams({
+        processDefinitionCode: wf.code, scheduleTime: "", failureStrategy: "END", warningType: "NONE", warningGroupId: "0",
+        execType: "START_PROCESS", taskDependType: "TASK_POST", runMode: "RUN_MODE_SERIAL", processInstancePriority: "MEDIUM",
+        workerGroup: "default", dryRun: "0", testFlag: "0",
+      }).toString();
+      await dsJson(`/projects/${o.dsProjectCode}/executors/start-process-instance`, {
+        method: "POST", body: form, headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      });
+      return sendJson(res, 200, { ok: true, workflow: wf.name });
+    } catch (e) {
+      return sendError(res, 502, `调度器启动失败：${e.message}`);
+    }
+  }
   // DS 会话状态
   if (req.method === "GET" && p === "/api/ds/session") {
     try {

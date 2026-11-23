@@ -1798,3 +1798,39 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 .drawer-next { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: auto; }
 
 .job[data-job-card] { scroll-margin-top: 140px; }
+
+
+/* ── 编排流水线：紧凑作业卡片按依赖串联 ───────────────────────────── */
+.orch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-3); }
+.orch-field { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-label); color: var(--muted); }
+.orch-field select { font: inherit; font-size: var(--fs-ui); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 4px 8px; max-width: 280px; }
+.orch-meta { font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--muted); }
+.orch-spacer { flex: 1; }
+.orch-flow { display: flex; align-items: flex-start; gap: var(--sp-2); overflow-x: auto; padding: var(--sp-2) 2px var(--sp-4); scroll-snap-type: x proximity; }
+.orch-col { display: flex; flex-direction: column; gap: var(--sp-2); flex: 0 0 auto; scroll-snap-align: start; }
+.orch-arrow { flex: 0 0 auto; align-self: center; color: var(--muted); font-size: 16px; padding: 0 2px; user-select: none; }
+.job.job-compact { width: 220px; padding: var(--sp-3); gap: 6px; font-size: 12px; }
+.job.job-compact .job-title { font-size: var(--fs-ui); min-height: calc(1.5em * 2); }
+.job.job-compact .job-blurb { -webkit-line-clamp: 1; min-height: 1.65em; font-size: var(--fs-micro); }
+.job.job-compact .job-meta,
+.job.job-compact .chip-kp,
+.job.job-compact .kp-chip { display: none; }
+.job.job-compact .btn { font-size: 12px; padding: 3px 8px; }
+.job.job-compact .job-actions-aux .btn { padding: 2px 6px; }
+.job.job-compact .job-last { font-size: var(--fs-micro); }
+.job.job-compact .flow-body,
+.job.job-compact .flow-item .next-why { font-size: 11px; }
+.job.job-compact.is-missing { color: var(--err); font-size: var(--fs-label); }
+.orch-strip { display: block; margin: calc(-1 * var(--sp-3)) calc(-1 * var(--sp-3)) 4px; padding: 4px var(--sp-3); font-size: var(--fs-micro); font-family: var(--font-mono); border-bottom: 1px solid var(--line); border-radius: var(--r-panel) var(--r-panel) 0 0; color: var(--muted); background: var(--paper); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+a.orch-strip:hover { text-decoration: underline; }
+.orch-strip.is-ok { color: var(--ok); }
+.orch-strip.is-err { color: var(--err); }
+.orch-strip.is-warn { color: var(--warn); }
+.orch-strip.is-stop { color: var(--ink-soft); }
+.orch-strip.is-live { color: var(--signal); }
+.job.job-compact:has(.orch-strip.is-ok) { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.job.job-compact:has(.orch-strip.is-err) { border-color: var(--err); }
+.job.job-compact:has(.orch-strip.is-warn) { border-color: var(--warn); }
+.job.job-compact:has(.orch-strip.is-live) { border-color: var(--signal); animation: orch-pulse 1.6s ease-in-out infinite; }
+@keyframes orch-pulse { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .job.job-compact:has(.orch-strip.is-live) { animation: none; } }
