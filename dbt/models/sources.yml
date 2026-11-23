@@ -106,3 +106,19 @@ sources:
         columns:
           - name: round
             tests: [unique]
+      - name: pipeline_runs
+        description: "流水线总报告：每个调度器实例一行"
+        columns:
+          - name: instance_id
+            tests: [unique, not_null]
+          - name: verdict
+            tests:
+              - accepted_values:
+                  values: ["pass", "warn", "fail"]
+      - name: pipeline_nodes
+        description: "流水线总报告：每个实例的节点明细"
+        columns:
+          - name: instance_id
+            tests: [not_null]
+          - name: node
+            tests: [not_null]

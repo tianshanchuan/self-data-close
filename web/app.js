@@ -224,7 +224,9 @@ function trustBadge(level) {
 function trustSectionHTML(tr) {
   if (!tr) return "";
   const ST = { ok: "✓", warn: "!", fail: "✗", na: "—" };
-  return `<div class="trust-box trust-${esc(tr.level)}"><div class="trust-head">可信度：${esc(tr.label || (TRUST[tr.level] || {}).zh || tr.level)}<span class="trust-sub">链路 ${esc(tr.chainRuns || 1)} 次运行 · 每次打开报告重新核对</span></div><ul>${(tr.checks || []).map((k) => `<li class="ck-${esc(k.status)}"><b>${ST[k.status] || "?"} ${esc(k.label)}</b>　${esc(k.detail)}</li>`).join("")}</ul></div>`;
+  const g = tr.grade;
+  const gradeHTML = g ? `<div class="grade-line grade-${esc(g.level)}"><b>${esc(g.label)}</b>${g.level === "production" ? `　编排实例 #${esc(g.instance)} 产出 · 代码干净 · 全链可信，可作为生产结论（门禁 / 发布认这一级）` : `　${esc(g.reasons.join("；"))}——只能作为探索参考，发布不认`}</div>` : "";
+  return `<div class="trust-box trust-${esc(tr.level)}">${gradeHTML}<div class="trust-head">可信度：${esc(tr.label || (TRUST[tr.level] || {}).zh || tr.level)}<span class="trust-sub">链路 ${esc(tr.chainRuns || 1)} 次运行 · 每次打开报告重新核对</span></div><ul>${(tr.checks || []).map((k) => `<li class="ck-${esc(k.status)}"><b>${ST[k.status] || "?"} ${esc(k.label)}</b>　${esc(k.detail)}</li>`).join("")}</ul></div>`;
 }
 
 // 输入的统一展示：未使用的可选输入不显示；经取代型输入生效的标注来源
@@ -537,7 +539,7 @@ async function loadCodeEntries() {
 }
 
 const TRACK_LABEL = { ad: "主线", llm: "大模型数据", robot: "具身", infra: "基础设施" };
-const DEMO_JOBS = new Set(["eval.metrics", "eval.compare"]);
+const DEMO_JOBS = new Set([]);
 // 卡片性质（jobs.js 的 kind）：模拟/演示的结论不代表真实质量；环境检查与运维动作不是数据链路的一环
 const KIND_LABEL = {
   demo: { zh: "模拟/演示", tip: "用合成或模拟数据讲流程，结论不代表真实数据质量" },
@@ -1684,9 +1686,76 @@ function orchPipelineHTML() {
       })()}
       ${dsLink ? `<a class="btn btn-quiet btn-sm" href="${dsLink}" target="_blank" rel="noreferrer">在调度器里打开 ↗</a>` : ""}
     </div>
-    <div class="orch-flow" role="list" aria-label="${esc(wf.name)} 节点">${colHTML}</div>
+    ${orchStageNavHTML(wf)}
+    <div class="orch-scroller" data-orch-scroller>
+      <button class="orch-nav orch-nav-l" type="button" data-orch-step="-1" aria-label="向左滚动一屏">‹</button>
+      <div class="orch-flow" role="list" aria-label="${esc(wf.name)} 节点" data-orch-flow>${colHTML}</div>
+      <button class="orch-nav orch-nav-r" type="button" data-orch-step="1" aria-label="向右滚动一屏">›</button>
+    </div>
     ${pipeSummaryHTML(sel, d)}
     ${pipeHistoryHTML(wf)}`);
+}
+// 阶段导航：按节点作业归类，点击滚到该阶段第一张卡片
+const ORCH_STAGES = [
+  ["数据准备", ["lakehouse.ingest", "quality.dbt", "lakehouse.read", "mine.hard", "dataset.extend", "dataset.extend-rand"]],
+  ["训练", ["train.yolo-ft"]],
+  ["评测", ["eval.coco-map", "eval.slices", "eval.shift"]],
+  ["闭环决策", ["loop.badcase-ledger", "loop.requirement", "eval.regression", "loop.rounds", "release.promote"]],
+  ["入湖与报告", ["lakehouse.loop", "pipeline.report"]],
+];
+function orchStageNavHTML(wf) {
+  const byLevel = wf.tasks.slice().sort((a, b) => a.level - b.level);
+  const seen = new Set();
+  const items = [];
+  for (const [title, jobs] of ORCH_STAGES) {
+    // quality.dbt 出现两次：第一次归数据准备，之后的归入湖
+    const t = byLevel.find((x) => jobs.includes(x.jobId) && !seen.has(x.code));
+    if (!t) continue;
+    byLevel.filter((x) => jobs.includes(x.jobId) && (x.jobId !== "quality.dbt" || title === "数据准备")).forEach((x) => seen.add(x.code));
+    items.push(`<button type="button" class="orch-stage-btn" data-orch-goto-node="${esc(t.code)}">${esc(title)}</button>`);
+  }
+  return items.length ? `<div class="orch-stage-nav" role="tablist" aria-label="按阶段跳转">${items.join('<span aria-hidden="true">›</span>')}</div>` : "";
+}
+// 触控板横向滑动：滚到尽头后继续往外的横向手势不能交给浏览器（否则触发前进 / 后退）
+function bindOrchScroller(root) {
+  root.querySelectorAll("[data-orch-scroller]").forEach((box) => {
+    const flow = box.querySelector("[data-orch-flow]");
+    if (!flow || flow.dataset.bound) return;
+    flow.dataset.bound = "1";
+    const sync = () => {
+      const max = flow.scrollWidth - flow.clientWidth - 1;
+      box.classList.toggle("at-start", flow.scrollLeft <= 1);
+      box.classList.toggle("at-end", flow.scrollLeft >= max);
+      box.classList.toggle("no-overflow", max <= 0);
+    };
+    flow.addEventListener("scroll", sync, { passive: true });
+    // Safari 对 overscroll-behavior 支持不完整：在边界处吃掉继续往外的横向滚动
+    flow.addEventListener(
+      "wheel",
+      (e) => {
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return; // 竖向滚动照常交给页面
+        const max = flow.scrollWidth - flow.clientWidth;
+        if ((e.deltaX < 0 && flow.scrollLeft <= 0) || (e.deltaX > 0 && flow.scrollLeft >= max - 1)) e.preventDefault();
+      },
+      { passive: false }
+    );
+    box.querySelectorAll("[data-orch-step]").forEach((b) =>
+      b.addEventListener("click", () => flow.scrollBy({ left: Number(b.dataset.orchStep) * flow.clientWidth * 0.85, behavior: "smooth" }))
+    );
+    sync();
+    requestAnimationFrame(sync);
+  });
+  root.querySelectorAll("[data-orch-goto-node]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const card = root.querySelector(`[data-orch-node="${b.dataset.orchGotoNode}"]`);
+      const flow = card && card.closest("[data-orch-flow]");
+      if (!card || !flow) return;
+      const col = card.closest(".orch-col") || card;
+      flow.scrollTo({ left: col.offsetLeft - flow.offsetLeft - 8, behavior: "smooth" });
+      card.classList.add("is-flash");
+      setTimeout(() => card.classList.remove("is-flash"), 1200);
+    })
+  );
 }
 const PIPE_VERDICT = { pass: { cls: "is-ok", zh: "通过" }, warn: { cls: "is-warn", zh: "完成·需关注" }, fail: { cls: "is-err", zh: "失败" } };
 function pipeVerdictHTML(v) {
@@ -1835,6 +1904,7 @@ function viewPipelineReport(pid, version, vs) {
         <header><span class="pipe-verdict ${vcls(n.verdict)}">${esc(V2[n.verdict] || n.verdict || "—")}</span>
           <h4>${esc(n.name)} · ${esc(n.jobTitle)}</h4>
           <span class="muted">${esc(TRUST_ZH[n.trustLevel] || n.trustLevel || "—")} · ${esc(pfmt(n.duration_s))}</span>
+          ${n.grade ? `<span class="grade-chip ${n.grade === "生产级" ? "is-prod" : ""}" title="${esc((n.grade_reasons || []).join("；") || "编排实例产出 · 代码干净 · 全链可信")}">${esc(n.grade)}</span>` : ""}
           ${n.runId ? `<a class="btn btn-quiet btn-sm" href="#/run/${esc(n.runId)}">节点报告</a>` : ""}</header>
         <p class="pr-head">${esc(n.headline || (n.state ? "" : "未执行"))}</p>
         ${n.metrics.length ? `<div class="pr-metrics">${n.metrics.map((m) => `<div class="${m.good === true ? "good" : m.good === false ? "bad" : ""}"><b>${esc(m.display)}</b><span>${esc(m.label)}</span></div>`).join("")}</div>` : ""}
@@ -2921,8 +2991,8 @@ async function loadEvalData() {
     out.sim = null;
   }
   try {
-    out.metrics = (await readLatest("eval.metrics", [["metrics.json", ""], ["eval", "metrics.json"]])).v;
-    out.compare = (await readLatest("eval.compare", [["compare.json", ""], ["eval", "compare.json"]])).v;
+    out.metrics = null; // 手算 mAP / 对照实验演示卡已删除：真实指标与 CI 见 COCO 真实 mAP 评测
+    out.compare = null;
     out.contamination = (await readLatest("eval.contamination", [["contamination.json", ""], ["eval", "contamination.json"]])).v;
     out.regression = (await readLatest("eval.regression", [["gate", "regression.json"], ["eval", "regression.json"]])).v;
     const coco = await readLatest("eval.coco-map", [["coco", "coco_metrics.json"], ["eval", "coco_metrics.json"]]);
@@ -3801,6 +3871,7 @@ function bindViewEvents() {
   );
   main.querySelectorAll("[data-orch-run]").forEach((b) => b.addEventListener("click", () => runOrchestration(b.dataset.orchRun, b.dataset.orchName)));
   bindPipeEvents(main);
+  bindOrchScroller(main);
   main.querySelectorAll("[data-pr-jump]").forEach((a) =>
     a.addEventListener("click", () => {
       const el = document.getElementById(a.dataset.prJump);

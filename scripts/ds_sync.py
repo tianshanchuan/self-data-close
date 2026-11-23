@@ -22,23 +22,56 @@ TOKEN = os.environ.get("SDC_ORCH_TOKEN", "")
 WF_NAME = "sdc-mainline"
 
 # (节点名, 作业, 输入, 上游节点, fail 时是否继续)
+# 输入 "instance" = 取本实例里上游节点的产出（实例内版本链闭合）；"latest" 只用于跨实例的起点（基础数据集）
+I = "instance"
 PIPELINE = [
+    # ── 第一段：基础轮（当前数据集 → 训练 → 评测 → 决策）──
     ("ingest", "lakehouse.ingest", {"dataset": "latest"}, [], False),
     ("dbt-dataset", "quality.dbt", {}, ["ingest"], False),
     ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
-    ("train", "train.yolo-ft", {"lakehouse": "latest"}, ["export"], False),
-    ("eval", "eval.coco-map", {"lakehouse": "latest"}, ["train"], True),
-    ("slices", "eval.slices", {}, ["eval"], True),
-    ("shift", "eval.shift", {}, ["eval"], True),
-    ("ledger", "loop.badcase-ledger", {}, ["slices"], True),
-    ("requirement", "loop.requirement", {}, ["ledger", "shift"], True),
-    ("gate", "eval.regression", {}, ["requirement"], True),
-    ("rounds", "loop.rounds", {}, ["gate"], True),
-    ("marts", "lakehouse.loop", {}, ["rounds"], False),
+    ("train", "train.yolo-ft", {"lakehouse": I}, ["export"], False),
+    ("eval", "eval.coco-map", {"lakehouse": I, "weights": I}, ["train"], True),
+    ("slices", "eval.slices", {"eval": I}, ["eval"], True),
+    ("shift", "eval.shift", {"eval": I}, ["eval"], True),
+    ("ledger", "loop.badcase-ledger", {"slices": I}, ["slices"], True),
+    ("requirement", "loop.requirement", {"slices": I, "shift": I, "ledger": I}, ["ledger", "shift"], True),
+    ("gate", "eval.regression", {"metrics": I, "slices": I, "shift": I, "req": I}, ["requirement"], True),
+    # ── 第二段：闭环（按需求单挖难例 → 扩展集 → 入湖 → 重训 → 再评测 → 再过门禁）──
+    ("mine", "mine.hard", {"dataset": "latest", "weights": I, "req": I}, ["gate"], True),
+    ("extend", "dataset.extend", {"base": "latest", "pool": I}, ["mine"], True),
+    ("ingest-ext", "lakehouse.ingest", {"ext": I}, ["extend"], False),
+    ("dbt-ext", "quality.dbt", {}, ["ingest-ext"], False),
+    ("export-ext", "lakehouse.read", {"ext": I}, ["dbt-ext"], False),
+    ("train-ext", "train.yolo-ft", {"lakehouse": I}, ["export-ext"], False),
+    ("eval-ext", "eval.coco-map", {"lakehouse": I, "weights": I}, ["train-ext"], True),
+    ("slices-ext", "eval.slices", {"eval": I}, ["eval-ext"], True),
+    ("shift-ext", "eval.shift", {"eval": I}, ["eval-ext"], True),
+    ("gate-ext", "eval.regression", {"metrics": I, "slices": I, "shift": I, "req": I}, ["slices-ext", "shift-ext"], True),
+    ("rounds", "loop.rounds", {"gate": I}, ["gate-ext"], True),
+    ("release", "release.promote", {"gate": I}, ["rounds"], True),
+    ("marts", "lakehouse.loop", {"gate": I, "ledger": I, "mining": I, "rounds": I}, ["release"], False),
     ("dbt-marts", "quality.dbt", {}, ["marts"], False),
-    # 流水线总报告：汇总本实例所有节点的报告（中途失败时调度器会结束实例、跑不到这里，由控制台在实例结束后自动补报告）
+    # 流水线总报告：汇总本实例所有节点（中途失败时由控制台在实例结束后自动补报告）
     ("report", "pipeline.report", {}, ["dbt-marts"], True),
 ]
+
+# 配方对照：同一份湖仓导出、同种子，三组配方并行训练 + 评测，最后汇总成一份总报告（不过门禁、不发布）
+RECIPES = [
+    ("a", {"freeze": 10, "optimizer": "auto"}),                       # 现行配方（对照基线）
+    ("b", {"freeze": 20, "optimizer": "SGD", "lr0": 0.001, "warmup": 1}),  # 冻结更多 + 小学习率
+    ("c", {"freeze": 0, "optimizer": "AdamW", "lr0": 0.0002, "warmup": 1}), # 全量微调 + AdamW 小学习率
+]
+RECIPE = [
+    ("ingest", "lakehouse.ingest", {"dataset": "latest"}, [], False),
+    ("dbt-dataset", "quality.dbt", {}, ["ingest"], False),
+    ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
+]
+for _k, _p in RECIPES:
+    # 三个训练节点串行（共用一张 GPU / MPS）：b 依赖 a、c 依赖 b
+    _up = ["export"] if _k == "a" else [f"eval-{RECIPES[[x for x, _ in RECIPES].index(_k) - 1][0]}"]
+    RECIPE.append((f"train-{_k}", "train.yolo-ft", {"lakehouse": "instance"}, _up, False, _p))
+    RECIPE.append((f"eval-{_k}", "eval.coco-map", {"lakehouse": "instance", "weights": "instance"}, [f"train-{_k}"], True))
+RECIPE.append(("report", "pipeline.report", {}, [f"eval-{RECIPES[-1][0]}"], True))
 
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
@@ -80,18 +113,22 @@ class DSClient:
         self.cookie = d["sessionId"]
 
 
-def shell_for(job, inputs, project, allow_fail):
+def shell_for(job, inputs, project, allow_fail, params=None):
     # 实例号 / 节点编码由调度器在执行前替换（内置参数），控制台据此把运行绑定到本次实例
-    body = json.dumps({"projectId": project, "inputs": inputs,
+    body = json.dumps({"projectId": project, "inputs": inputs, **(params or {}),
                        "orch": {"instance": "${system.workflow.instance.id}", "task": "${system.task.definition.code}",
                                 "workflow": "${system.workflow.definition.code}"}}, ensure_ascii=False)
     ok_set = "pass|warn|fail" if allow_fail else "pass|warn"
     return f"""set -u
-API='{API_FOR_DS}'; TOK='{TOKEN}'
+API='{API_FOR_DS}'
+# 令牌来自工作流全局参数 SDC_TOKEN（同步时写入，节点脚本里不再出现明文）
+TOK='${{SDC_TOKEN}}'
+[ -n "$TOK" ] && [ "$TOK" != '${{SDC_TOKEN}}' ] || {{ echo "工作流全局参数 SDC_TOKEN 未设置：重新运行「同步主线到 DolphinScheduler」"; exit 1; }}
 H="X-SDC-Token: $TOK"
 command -v curl >/dev/null 2>&1 || {{ echo "调度器容器里没有 curl（运行 scripts/ds_run.py 会自动安装）"; exit 1; }}
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   R=$(curl -s -X POST -H "$H" -H 'Content-Type: application/json' -d '{body}' "$API/api/jobs/{job}/run")
+  echo "$R" | grep -q '"skipped":true' && {{ echo "本实例跳过 {job}：$(echo "$R" | grep -o '"reason":"[^"]*"')"; exit 0; }}
   echo "$R" | grep -q '"ok":true' && break
   echo "启动 {job} 失败或忙：$R"; echo "$R" | grep -q '409\\|正在运行' || exit 1; sleep 30
 done
@@ -114,11 +151,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--project-id", default=os.environ.get("projectId", "default"))
-    ap.add_argument("--pipeline", choices=["mainline", "smoke"], default="mainline")
+    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe"], default="mainline")
     args = ap.parse_args()
     global PIPELINE, WF_NAME
     if args.pipeline == "smoke":
         PIPELINE, WF_NAME = SMOKE, "sdc-smoke"
+    elif args.pipeline == "recipe":
+        PIPELINE, WF_NAME = RECIPE, "sdc-recipe"
     report = {"task": "同步主线到 DolphinScheduler", "workflow": WF_NAME, "pipeline": args.pipeline, "ok": False}
     try:
         if not TOKEN:
@@ -155,9 +194,11 @@ def main():
         report["newTasks"] = need
         def build(variant):
             tasks, rels, locs = [], [], []
-            for k, (name, job, inputs, ups, allow_fail) in enumerate(PIPELINE):
+            for k, node in enumerate(PIPELINE):
+                name, job, inputs, ups, allow_fail = node[:5]
+                jp = node[5] if len(node) > 5 else None
                 c = code_of[name]
-                params = {"localParams": [], "rawScript": shell_for(job, inputs, args.project_id, allow_fail), "resourceList": []}
+                params = {"localParams": [], "rawScript": shell_for(job, inputs, args.project_id, allow_fail, jp), "resourceList": []}
                 t = {
                     "code": c, "name": name, "description": f"sdc job {job}", "taskType": "SHELL",
                     "taskParams": json.dumps(params, ensure_ascii=False) if variant == "params-str" else params,
@@ -180,7 +221,7 @@ def main():
             tasks, rels, locs = build(variant)
             form = {
                 "name": WF_NAME, "description": "sdc mainline (generated by console)",
-                "globalParams": "[]", "locations": json.dumps(locs), "timeout": 0, "executionType": "PARALLEL",
+                "globalParams": json.dumps([{"prop": "SDC_TOKEN", "direct": "IN", "type": "VARCHAR", "value": TOKEN}]), "locations": json.dumps(locs), "timeout": 0, "executionType": "PARALLEL",
                 "taskRelationJson": json.dumps(rels), "taskDefinitionJson": json.dumps(tasks, ensure_ascii=False)}
             try:
                 if existing:

@@ -179,6 +179,7 @@ const JOBS = [
 
   {
     id: "lakehouse.ingest",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "storage",
     title: "数据集入湖（版本化 · Spark → Iceberg → Trino）",
     blurb: "把所选数据集版本（含定向/随机扩展集）写入 Iceberg raw/staging/marts，对象按节点与版本隔离在 MinIO；同版本重复入湖幂等，并打 Iceberg tag。",
@@ -199,6 +200,7 @@ const JOBS = [
 
   {
     id: "lakehouse.read",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "storage",
     title: "湖仓并行读取与导出（PySpark · 按版本）",
     blurb: "PySpark 只读所选数据集版本的分区与对象前缀，pyarrow 多线程直读 MinIO 逐字节校验，并行物化导出目录，供训练/评测钉选消费。",
@@ -216,6 +218,7 @@ const JOBS = [
 
   {
     id: "quality.dbt",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "storage",
     title: "数据质量门禁（dbt tests）",
     blurb: "对版本化的湖仓表与闭环 marts 表跑 dbt 断言：列级 not_null/unique/accepted_values + 版本内唯一、表与对象一致、test 不泄漏进 train、Δ 点估计落在 CI 内。",
@@ -354,17 +357,6 @@ const JOBS = [
     timeout: 600,
     produces: ["${ARTIFACTS}/spark_phash/"],
   },
-  {
-    id: "spark.minhash",
-    stage: "quality",
-    title: "Spark MinHashLSH 去重",
-    blurb: "PySpark 场景四：Spark 内置 MinHashLSH 找近似重复对（与 Python 版对照）。",
-    cmd: 'python3 "${PROJ}/scripts/spark_minhash.py" --input "${INPUTS}/corpus.jsonl" --threshold "${THRESHOLD:-0.8}"',
-    cwd: "project",
-    needs: ["quality.inputs"],
-    params: [{'key': 'threshold', 'label': 'MinHash 相似度阈值', 'default': 0.8, 'min': 0.5, 'max': 1, 'hint': '≥ 阈值视为重复', 'type': null}],
-    timeout: 600,
-  },
 
   {
     id: "quality.minhash",
@@ -417,20 +409,6 @@ const JOBS = [
       { key: "secdelete", label: "删一框（秒）", default: 1.5, min: 0.1, max: 30, hint: "删除一个误检框" },
     ],
     note: "本平台用 COCO 真值充当「审核后的标注」；真实业务中换成标注员修正后的导出即可，脚本不变。工时参数按团队实测值改。",
-  },
-  {
-    id: "clean.yolo-smoke",
-    stage: "clean",
-    title: "YOLO 预标注（冒烟 / 管道自检）",
-    blurb: "不加载模型的占位框（label=smoke），只验证 Spark 预标注管道能跑通，不用于验收。",
-    cmd: 'python3 "${PROJ}/scripts/prelabel.py" --out "${ARTIFACTS}/prelabels_smoke.jsonl" --smoke --limit "${LIMIT:-0}" --images-dir "${IN_LAKEHOUSE:-${IN_DATASET:-${ARTIFACTS}/coco_dataset}}/images" --images-dir "${ARTIFACTS}/frames"',
-    cwd: "dataclose",
-    needs: ["dataset.coco"],
-    inputs: [{ key: "dataset", label: "数据集版本", node: "dataset.coco", fallback: "coco_dataset", role: "dataset" }, { key: "lakehouse", label: "湖仓导出数据集（可选，选中即取代数据集版本）", node: "lakehouse.read", fallback: "lakehouse/export/coco_dataset", asset: "coco_dataset", optional: true, role: "dataset" }],
-    timeout: 900,
-    produces: ["${ARTIFACTS}/prelabels_smoke.jsonl"],
-    params: [{ key: "limit", label: "图片数", default: 0, min: 0, max: 6000, hint: "0 或留空 = 全量" }],
-    note: "占位框仅用于管道自检；真实框请跑「YOLO 预标注（真实模型）」。",
   },
 
   {
@@ -520,6 +498,7 @@ const JOBS = [
   // ── 06 训练 ──────────────────────────────────────────────────
   {
     id: "train.yolo-ft",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "train",
     title: "YOLOv8n 检测微调（MPS）",
     blurb: "COCO 建集产物 → YOLO 格式 → 在 Apple GPU（MPS）上微调 YOLOv8n → 报告 mAP。",
@@ -575,6 +554,7 @@ const JOBS = [
   },
   {
     id: "eval.coco-map",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "eval",
     title: "COCO 真实 mAP 评测",
     blurb: "pycocotools 在真实 GT 上算 mAP@0.5 / mAP@0.5:0.95；有微调权重时同时评预训练基线并给出差值。",
@@ -646,30 +626,6 @@ const JOBS = [
     note: "与定向扩展唯一的差别是 pool 换成 random_pool.jsonl。",
   },
   {
-    id: "eval.metrics",
-    stage: "eval",
-    title: "手算 mAP / IoU",
-    blurb: "用 KITTI 真值 + 扰动模拟预测，逐类算 AP@0.5 与 AP@0.5:0.95，输出指标报告。",
-    cmd: 'python3 "${PROJ}/scripts/eval_metrics.py" --out "${ARTIFACTS}/eval/metrics.json" --limit "${LIMIT:-200}" --seed "${SEED:-42}"',
-    cwd: "project",
-    needs: ["collect.kitti"],
-    timeout: 600,
-    params: [{'key': 'limit', 'label': '图像数', 'default': 200, 'min': 1, 'max': 2000, 'hint': '', 'type': null}, {'key': 'seed', 'label': '随机种子', 'default': 42, 'min': 0, 'max': 999999, 'hint': '', 'type': null}],
-    produces: ["${ARTIFACTS}/eval/metrics.json", "${ARTIFACTS}/eval/METRICS_REPORT.md"],
-  },
-  {
-    id: "eval.compare",
-    stage: "eval",
-    title: "对照实验 + 置信区间",
-    blurb: "同一模型同一评测器，在含重复与去重后数据集上对比 mAP，bootstrap 95% CI 与污染检查。",
-    cmd: 'python3 "${PROJ}/scripts/eval_compare.py" --out "${ARTIFACTS}/eval/compare.json" --limit "${LIMIT:-150}" --dup "${DUP:-40}"',
-    cwd: "project",
-    needs: ["collect.kitti"],
-    timeout: 600,
-    params: [{'key': 'limit', 'label': '图像数', 'default': 150, 'min': 10, 'max': 2000, 'hint': '', 'type': null}, {'key': 'dup', 'label': '重复图数', 'default': 40, 'min': 0, 'max': 2000, 'hint': '注入多少重复图对照', 'type': null}],
-    produces: ["${ARTIFACTS}/eval/compare.json", "${ARTIFACTS}/eval/COMPARE_REPORT.md"],
-  },
-  {
     id: "eval.contamination",
     stage: "eval",
     title: "评测集污染扫描",
@@ -683,6 +639,7 @@ const JOBS = [
   },
   {
     id: "eval.regression",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "eval",
     title: "发布门禁（真实模型）",
     blurb: "读 COCO 评测 + 切片评测，按「整体非劣性 + 目标切片显著提升 + 其它切片不退化」三条规则判定能否放量；失败即阻断。",
@@ -809,16 +766,6 @@ const JOBS = [
     produces: ["${ARTIFACTS}/pipeline/report/"],
     note: "一般不用手动跑：主线最后一个节点会调用它；实例中途失败时控制台会在实例结束后自动补一份。同一实例重新生成会产出新版本，旧版本标为被取代。",
   },
-  {
-    id: "loop.report",
-    stage: "loop",
-    title: "生成回流监控报告",
-    blurb: "按当前项目汇总九站最近一次结论（判定 + 可信度）与主线闭环缺口（入湖→dbt→导出→训练→评测→门禁→发布→marts）。",
-    cmd: 'SDC_ARTIFACTS="${ARTIFACTS}" python3 "${PROJ}/scripts/monitor_report.py"',
-    cwd: "project",
-    timeout: 300,
-    produces: ["${ARTIFACTS}/monitor-report.json"],
-  },
   // ── 真实回流 + 人工标注闭环 ─────────────────────────────────────
   {
     id: "field.ingest",
@@ -868,7 +815,8 @@ const JOBS = [
     stage: "loop",
     title: "同步主线到 DolphinScheduler",
     blurb: "把主线链路（入湖 → dbt → 导出 → 训练 → 评测 → 切片 / 域偏移 → 门禁 → 轮次 → 闭环入湖 → dbt）生成为 DolphinScheduler 工作流并上线；每个节点调用控制台作业接口，前置条件与门禁仍由控制台强制。",
-    cmd: 'python3 "${PROJ}/scripts/ds_sync.py" --out "${ARTIFACTS}/orchestrate/ds_sync.json"',
+    cmd: 'python3 "${PROJ}/scripts/ds_sync.py" --pipeline "${PIPELINE}" --out "${ARTIFACTS}/orchestrate/ds_sync_${PIPELINE}.json"',
+    params: [{ key: "pipeline", label: "工作流", default: "mainline", type: "choice", options: ["mainline", "recipe", "smoke"], hint: "mainline=闭环主线（基础轮 → 补数重训 → 门禁 → 发布）；recipe=配方对照（3 组配方同数据同种子）；smoke=冒烟" }],
     cwd: "project",
     needs: [],
     timeout: 300,
@@ -900,12 +848,15 @@ const JOBS = [
     needs: ["eval.regression"],
     inputs: [{ key: "gate", label: "门禁版本（必须判定为通过）", node: "eval.regression", fallback: "eval/gate", asset: "gate", role: "gate" }, { key: "prev", label: "上一版发布（发布历史累积，默认最新）", node: "release.promote", fallback: "release", asset: "release", optional: true, defaultLatest: true, role: "prev" }],
     requiresPass: ["gate"],
+    requiresProduction: ["gate"], // 只发布编排流水线产出、代码干净、全链可信的门禁结论
+    skipInOrchWhenBlocked: true, // 编排里门禁没过 / 不是生产级时跳过发布，不让实例失败
     timeout: 300,
     produces: ["${ARTIFACTS}/release/"],
     note: "冠军权重随发布资产一起快照（champion.pt），上游训练产物被清理后仍可复现。",
   },
   {
     id: "lakehouse.loop",
+    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "storage",
     title: "闭环产物入湖（marts）",
     blurb: "把一次门禁判定的评测、切片/域偏移、门禁结论，以及坏例台账、难例池、需求单、轮次看板写成 Iceberg marts 表，按业务键幂等写入，Trino 回查。",
@@ -929,7 +880,7 @@ const JOBS = [
 // ── 作业轨道标签（C1）：ad=自动驾驶主线 / llm=大模型数据 / robot=具身 / infra=基础设施 ──
 const TRACK_OF = {
   "data.fineweb": "llm", "quality.inputs": "llm", "quality.pii": "llm", "quality.semantic": "llm",
-  "quality.minhash": "llm", "spark.minhash": "llm", "spark.tokenize": "llm", "dataset.build": "llm",
+  "quality.minhash": "llm", "spark.tokenize": "llm", "dataset.build": "llm",
   "dataset.sampling": "llm", "dataset.hfpack": "llm", "dataset.inspect": "llm", "train.eval-dry": "llm", "train.eval-qwen": "llm",
   "eval.harness": "llm", "eval.contamination": "llm",
   "sim.arm": "robot", "sim.bc_arm": "robot",
@@ -942,20 +893,19 @@ Object.assign(TRACK_OF, {
   // 驾驶仿真：无下游、无结论规则、坏例不进台账——不属于检测主线
   "sim.drive": "robot",
   "collect.nuscenes-normalize": "infra", "quality.nuscenes-phash": "infra", "collect.pointcloud": "infra",
-  "collect.kitti": "infra", "eval.metrics": "infra", "eval.compare": "infra", "clean.kappa": "infra",
+  "collect.kitti": "infra", "clean.kappa": "infra",
   "stream.up": "infra", "stream.down": "infra", "stream.produce": "infra", "stream.consume": "infra", "stream.spark": "infra", "stream.flink": "infra",
   "collect.synth-video": "infra", "collect.extract-frames": "infra", "collect.normalize": "infra", "quality.phash": "infra", "spark.binary": "infra", "storage.seed": "infra",
 });
 for (const j of JOBS) j.track = TRACK_OF[j.id] || "ad";
 
 // ── 卡片性质（kind）：real=真实链路 / demo=模拟或演示（结论不代表真实质量）/ env=环境检查 / ops=运维动作 ──
-const KIND_OF = {
-  "eval.metrics": "demo", "eval.compare": "demo", "clean.kappa": "demo", "clean.yolo-smoke": "demo", "storage.seed": "demo",
+const KIND_OF = { "clean.kappa": "demo", "storage.seed": "demo",
   "collect.synth-video": "demo", "collect.extract-frames": "demo", "collect.normalize": "demo", "quality.phash": "demo", "spark.binary": "demo",
   "stream.produce": "demo", "stream.consume": "demo", "stream.spark": "demo", "stream.flink": "demo",
   // make_inputs.py 生成的演示语料（模板句 + 注入重复）；下游 LLM 卡读它时，可信度检查会沿依赖判为「不可作结论」
   "quality.inputs": "demo",
-  "clean.cvat": "env", "sim.check": "env", "collect.inventory": "env", "loop.report": "env",
+  "clean.cvat": "env", "sim.check": "env", "collect.inventory": "env",
   // D9：只统计空输出/长度，不是质量评测；KITTI 教学卡（无真实预测）同属方法演示
   "train.eval-qwen": "demo", "train.eval-dry": "demo",
   "orchestrate.ds-sync": "ops",
@@ -1022,12 +972,6 @@ const NEXT_OF = {
     { id: "train.yolo-ft", why: "在「配置」里选对照集训练（与定向组同配方、同种子）" },
   ],
   "storage.up": [{ id: "lakehouse.ingest", why: "湖仓栈起来后，把数据集入湖" }],
-  "clean.yolo-smoke": [{ id: "clean.yolo", why: "管道确认能跑通后，用真实模型生成预标注（冒烟框是占位框，不能往下游送）" }],
-  "clean.yolo": [{ id: "clean.prelabel-qa", why: "和审核后的标注比对，量化预标注质量与能省多少人工" }],
-  "clean.prelabel-qa": [
-    { id: "dataset.coco", why: "质检通过：审核后的标注进入建集（本平台的建集直接用审核后的真值）", when: "pass" },
-    { id: "clean.yolo", why: "质检不通过：换更强的预标注模型或调高置信度阈值后重跑", when: "fail" },
-  ],
 };
 for (const j of JOBS) j.next = NEXT_OF[j.id] || [];
 module.exports = JOBS;

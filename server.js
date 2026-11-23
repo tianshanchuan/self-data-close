@@ -723,7 +723,12 @@ function referencedVersions(projectId, node) {
   }
   // 编排流水线里的运行产出的版本也永不清理：流水线总报告要按各节点自己的快照复核结论
   // （之前只保护「被当作输入」的版本，dbt 这类不被下游引用的节点，快照会被后续运行清掉，旧实例的报告就判成不可作结论）
-  const orchRuns = new Set(state.runs.filter((r) => r.orch && r.orch.instance && (r.projectId || "default") === projectId).map((r) => r.runId));
+  const KEEP_INST = Number(process.env.SDC_KEEP_INSTANCES || 20);
+  const pinned = new Set(String(process.env.SDC_PIN_INSTANCES || "").split(",").map((x) => x.trim()).filter(Boolean));
+  const insts = [...new Set(state.runs.filter((r) => r.orch && r.orch.instance && (r.projectId || "default") === projectId).map((r) => String(r.orch.instance)))]
+    .sort((a, b) => Number(b) - Number(a));
+  const keepInst = new Set(insts.slice(0, KEEP_INST).concat([...pinned]));
+  const orchRuns = new Set(state.runs.filter((r) => r.orch && keepInst.has(String(r.orch.instance)) && (r.projectId || "default") === projectId).map((r) => r.runId));
   if (orchRuns.size) {
     for (const a of readAssets(projectId)) if (a.node === node && orchRuns.has(a.runId)) keep.add(Number(a.version));
   }
@@ -866,6 +871,19 @@ async function snapshotAssets(live, run, job) {
       const removed = [];
       for (const oldV of vers.slice(0, Math.max(0, vers.length - KEEP_VERSIONS))) {
         if (keep.has(Number(oldV.slice(1)))) continue;
+        // 编排实例产出的旧版本（已超出保留的实例数）先打包归档再删，报告仍可从归档复核
+        const prod = readAssets(project.id).find((a) => a.node === job.id && a.version === Number(oldV.slice(1)));
+        const orun = prod && runById(prod.runId);
+        if (orun && orun.orch && orun.orch.instance) {
+          try {
+            const arc = path.join(projectDir(project.id), "archive", job.id);
+            fs.mkdirSync(arc, { recursive: true });
+            require("child_process").execFileSync("tar", ["-czf", path.join(arc, `${oldV}-instance-${orun.orch.instance}.tar.gz`), "-C", nodeRoot, oldV], { timeout: 120000 });
+          } catch (e) {
+            appendLog(live, `[web] 版本 ${oldV} 归档失败（${e.message}），保留不删\n`);
+            continue;
+          }
+        }
         fs.rmSync(path.join(nodeRoot, oldV), { recursive: true, force: true });
         removed.push(oldV);
       }
@@ -886,8 +904,8 @@ function backfillLegacy() {
     frames: ["collect", "collect.extract-frames", "视频抽帧"],
     dataset: ["dataset", "dataset.build", "构建训练集"],
     "prelabels.jsonl": ["clean", "clean.yolo", "YOLO 预标注"],
-    "monitor-report.json": ["loop", "loop.report", "回流监控报告"],
-    "monitor-history": ["loop", "loop.report", "回流监控报告"],
+    "monitor-report.json": ["loop", "回流监控报告"],
+    "monitor-history": ["loop", "回流监控报告"],
     "inventory.json": ["collect", "collect.inventory", "数据源盘点"],
     "demo.mp4": ["collect", "collect.synth-video", "合成测试视频"],
     "corpus.jsonl": ["quality", "quality.inputs", "演示语料"],
@@ -1164,6 +1182,7 @@ function conclusionBrief(run) {
     headline: c.headline,
     generatedAt: c.generatedAt,
     trust: c.trust ? c.trust.level : null,
+    grade: c.trust && c.trust.grade ? c.trust.grade.level : null,
     llm: c.llm ? { status: c.llm.status, engine: c.llm.engine || "" } : { status: "pending" },
   };
 }
@@ -2100,16 +2119,16 @@ const CODE_EXT = /\.(py|sh|ya?ml|sql|md|txt|json|toml|cfg|conf|gradle|java|scala
 const T1_JOBS = new Set([
   "data.fineweb", "collect.extract-frames", "collect.normalize", "collect.pointcloud",
   "quality.phash", "quality.nuscenes-phash", "quality.minhash", "quality.semantic",
-  "spark.binary", "spark.minhash", "clean.yolo", "clean.yolo-smoke",
+  "spark.binary", "clean.yolo",
   "dataset.build", "dataset.coco", "dataset.sampling", "dataset.hfpack", "spark.tokenize",
   "train.yolo-ft", "train.eval-qwen", "train.eval-dry",
-  "eval.coco-map", "eval.metrics", "eval.compare", "eval.contamination", "eval.regression",
+  "eval.coco-map", "eval.contamination", "eval.regression",
   "sim.drive", "sim.arm", "sim.bc_arm", "stream.spark", "stream.flink",
   "quality.dbt",
 ]);
 const T2_JOBS = new Set([
   "clean.kappa", "dataset.inspect", "clean.cvat", "eval.harness",
-  "sim.check", "loop.report", "stream.produce", "stream.consume",
+  "sim.check", "stream.produce", "stream.consume",
 ]);
 const EXTRA_CODE = [
   { path: "dbt/models/sources.yml", label: "dbt 数据质量断言", lang: "yaml", jobs: ["quality.dbt"] },
@@ -2455,6 +2474,21 @@ async function checkPreconditions(job, list, projectId) {
       return { error: `前置条件未满足：依赖作业 ${missing.map((n) => `「${(JOB_MAP.get(n) || {}).title || n}」`).join("、")} 在本项目还没有成功运行过，先运行它们（确需跳过可用 SDC_SKIP_NEEDS=1 启动服务）` };
     }
   }
+  for (const key of job.requiresProduction || []) {
+    const i = (list || []).find((x) => x.key === key && x.source !== "unused");
+    const r = i && i.runId ? runById(i.runId) : null;
+    if (!r) continue; // 缺输入由 requiresPass 报
+    let c = null;
+    try {
+      c = ensureConclusion(r, { llm: false });
+    } catch {
+      c = r.conclusion;
+    }
+    const g = c && c.trust && c.trust.grade;
+    if (!g || g.level !== "production") {
+      return { error: `前置条件未满足：${key}=v${i.version} 是「${g ? g.label : "未认证"}」结论（${g ? g.reasons.join("；") : "没有可信度结果"}）——${job.title}只接受编排流水线产出的生产级结论` };
+    }
+  }
   for (const key of job.requiresPass || []) {
     const i = (list || []).find((x) => x.key === key && x.source !== "unused");
     if (!i || !i.runId) return { error: `前置条件：需要选择 ${key} 的一个版本` };
@@ -2697,8 +2731,31 @@ function trustAudit(run, c) {
   // ⑥ 结论规则
   add("rule", "结论规则", "ok", `专属结论规则（${(c.engine && c.engine.version) || "—"}）`);
   const level = checks.some((x) => x.status === "fail") ? "untrusted" : checks.some((x) => x.status === "warn") ? "partial" : "trusted";
-  return { level, label: TRUST_LABEL[level], checks, chainRuns: chain.length, checkedAt: now };
+  return { level, label: TRUST_LABEL[level], checks, chainRuns: chain.length, checkedAt: now, grade: productionGrade(run, c, level, ups) };
 }
+// 生产级认证：可信度之上的第二层——结论必须出自「可靠的生产链路」才算生产级，门禁 / 发布 / 总报告总判定只认生产级。
+// ① 在编排实例里运行；② 上游（同属流水线的作业）都来自同一实例；③ 代码干净；④ 可信度=可信 且有专属规则
+function productionGrade(run, c, level, ups) {
+  const reasons = [];
+  const inst = run.orch && run.orch.instance;
+  if (!inst) reasons.push("不在编排实例里运行（单卡手动运行）");
+  else {
+    // 只查直接输入（每个节点各自认证，逐级就覆盖了整条链）；「上一版」累积型输入（轮次 / 台账 / 发布历史）本来就来自以前的实例，不算
+    const foreign = effectiveInputs(run.inputs)
+      .filter((i) => i.runId && i.role !== "prev")
+      .map((i) => runById(i.runId))
+      .filter((u) => u && PIPELINE_JOBS.has(u.jobId) && u.jobId !== run.jobId && !(u.orch && String(u.orch.instance) === String(inst)));
+    if (foreign.length) reasons.push(`输入 ${foreign.slice(0, 3).map((u) => u.jobId).join("、")} 不是实例 #${inst} 产出的`);
+  }
+  if (!run.code || !run.code.available) reasons.push("没有代码版本记录");
+  else if (run.code.dirty) reasons.push("代码有未提交改动");
+  if (level !== "trusted") reasons.push(`可信度为「${TRUST_LABEL[level]}」`);
+  if (c.generic) reasons.push("没有专属结论规则");
+  return { level: reasons.length ? "exploratory" : "production", label: reasons.length ? "探索级" : "生产级", reasons, instance: inst || null };
+}
+// 流水线作业（版本链闭合检查的范围）：主线工作流里出现的作业
+const PIPELINE_JOBS = new Set(["lakehouse.ingest", "quality.dbt", "lakehouse.read", "train.yolo-ft", "eval.coco-map", "eval.slices", "eval.shift",
+  "loop.badcase-ledger", "loop.requirement", "eval.regression", "loop.rounds", "lakehouse.loop", "mine.hard", "dataset.extend", "release.promote"]);
 // B8：可信度缓存——运行开始/结束、湖仓盘点刷新时整体失效，避免列表接口每次全量重算
 let TRUST_GEN = 0;
 const TRUST_CACHE = new Map();
@@ -2820,7 +2877,7 @@ function effectiveInputs(list) {
 // 可选输入（optional）默认「不使用」，必须显式选择版本才生效，避免静默覆盖主输入；
 // 声明了 supersedes 的输入（如 lakehouse 导出取代 dataset）生效时，会把被取代输入改写为其上游真实版本，
 // 并在显式版本冲突时直接拒绝（400），保证「报告写的输入 = 实际用的数据」。
-function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
+function resolveRunInputs(job, projectId, reqInputs, artifactsDir, orchInst) {
   const out = { env: {}, list: [] };
   for (const inp of job.inputs || []) {
     const assets = readAssets(projectId).filter((a) => a.node === inp.node);
@@ -2844,7 +2901,21 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
       return pool[0];
     };
     let chosen = null;
-    if (requested === "latest") {
+    if (requested === "instance") {
+      // 编排专用：取「本实例里上游节点产出」的版本——实例内版本链闭合，不会被期间的手动运行插队
+      if (!orchInst) throw new Error(`输入 ${inp.key}=instance 只能在编排实例里使用`);
+      const mineRuns = new Set(state.runs.filter((r) => r.orch && String(r.orch.instance) === String(orchInst) && r.status === "success").map((r) => r.runId));
+      const own = assets.filter((a) => mineRuns.has(a.runId)).sort((a, b) => (b.version || 1) - (a.version || 1));
+      chosen = own.length ? pickAsset(own[0].version || 1) : null;
+      if (!chosen) {
+        if (inp.optional) {
+          out.env[`IN_${inp.key.toUpperCase()}`] = "";
+          out.list.push({ key: inp.key, label: inp.label || inp.key, node: inp.node, role: inp.role || null, optional: true, version: null, assetId: null, requested: "instance", source: "unused", path: "" });
+          continue;
+        }
+        throw new Error(`输入 ${inp.key}：实例 #${orchInst} 里还没有 ${inp.node} 的产出（上游节点没跑或失败）`);
+      }
+    } else if (requested === "latest") {
       chosen = pickAsset(versions[0] || 0);
     } else {
       const v = Number(String(requested).replace(/^v/i, ""));
@@ -3043,7 +3114,9 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
   const instWf = instanceId && instanceId !== "none" ? (instList.find((x) => String(x.id) === String(instanceId)) || {}).workflow : null;
   const curWf = workflows.find((w) => w.code === String(workflowCode || "")) || workflows.find((w) => w.code === instWf) || workflows.find((w) => instList[0] && w.code === instList[0].workflow) || byNodes;
   const mine = curWf ? instList.filter((x) => x.workflow === curWf.code) : [];
-  const pick = instanceId === "none" ? null : instanceId ? mine.find((x) => String(x.id) === String(instanceId)) : mine[0];
+  // 默认实例：正在运行的 > 最近一次完整跑完的 > 最近一个（被中断 / 失败的实例只在显式选择时展示）
+  const pick = instanceId === "none" ? null : instanceId ? mine.find((x) => String(x.id) === String(instanceId))
+    : mine.find((x) => /RUNNING|SUBMITTED|READY|DISPATCH|DELAY|SERIAL_WAIT/.test(String(x.state))) || mine.find((x) => x.state === "SUCCESS") || mine[0];
   let nodes = null;
   if (pick) {
     const tis = (((await dsJson(`/projects/${pc}/task-instances?processInstanceId=${pick.id}&pageNo=1&pageSize=50`)) || {}).totalList || []);
@@ -3174,8 +3247,10 @@ async function buildPipelineManifest(projectId, instanceId) {
       verdict: c ? c.verdict : null, headline: c && c.headline ? c.headline.zh : null, metrics: c ? c.metrics || [] : [],
       // 节点报告的完整事实层（图表定义、解读、注意事项）：总报告直接复用，并随报告版本冻结
       jobTitle: c ? c.jobTitle : (JOB_MAP.get(t.jobId) || {}).title, charts: c ? c.charts || [] : [],
+      critical: Boolean((JOB_MAP.get(t.jobId) || {}).critical),
       interpretation: c && c.interpretation ? c.interpretation.zh || "" : "", caveats: c ? (c.caveats || []).map((x) => (x && x.zh) || x) : [],
       trustLevel: c && c.trust ? c.trust.level : null, trust: c && c.trust ? { level: c.trust.level, checks: c.trust.checks || [] } : null,
+      grade: c && c.trust && c.trust.grade ? c.trust.grade : null,
       codeVersion: run ? run.code || null : null,
       inputs: run ? effectiveInputs(run.inputs).map((i) => ({ key: i.key, node: i.node, role: i.role || null, version: i.version, runId: i.runId || null, producedBy: (runById(i.runId) || {}).jobId || null })) : [],
       assets: run ? assets.filter((a) => a.runId === run.runId).map((a) => ({ node: a.node, version: a.version, name: a.name, path: a.path })) : [],
@@ -3371,12 +3446,16 @@ async function route(req, res) {
     }
     let resolvedInputs = { env: {}, list: [] };
     try {
-      resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId));
+      resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId), orchTag && orchTag.instance);
     } catch (e) {
       return sendError(res, 400, e.message);
     }
     const pre = await checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
-    if (pre.error) return sendError(res, 400, pre.error);
+    if (pre.error) {
+      // 编排里的条件节点（如发布）：前置条件不满足 = 本实例不该执行，记为「跳过」而不是让整个实例失败
+      if (orchTag && job.skipInOrchWhenBlocked) return sendJson(res, 200, { ok: true, skipped: true, reason: pre.error });
+      return sendError(res, 400, pre.error);
+    }
     const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes, defaulted);
     if (orchTag) {
       run.orch = orchTag;

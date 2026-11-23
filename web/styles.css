@@ -1899,3 +1899,26 @@ a.orch-strip:hover { text-decoration: underline; }
 .pr2 .pr-todo { list-style: none; padding: 0; } .pr2 .pr-todo li { padding: var(--sp-2) 0; border-bottom: 1px solid var(--line); }
 .pr2 .pr-p { display: inline-block; font: 600 var(--fs-micro)/1.6 var(--font-mono); padding: 0 6px; border-radius: 3px; margin-right: var(--sp-2); color: var(--surface); background: var(--muted); }
 .pr2 .pr-p.p1 { background: var(--err); } .pr2 .pr-p.p2 { background: var(--warn); }
+
+/* ── 编排流水线横向滑动 ── */
+.orch-flow { overscroll-behavior-x: contain; scrollbar-width: thin; scroll-behavior: smooth; }
+.orch-scroller { position: relative; }
+.orch-scroller::before, .orch-scroller::after { content: ""; position: absolute; top: 0; bottom: var(--sp-4); width: 40px; pointer-events: none; z-index: 2; transition: opacity .2s; }
+.orch-scroller::before { left: 0; background: linear-gradient(to right, var(--paper), transparent); }
+.orch-scroller::after { right: 0; background: linear-gradient(to left, var(--paper), transparent); }
+.orch-scroller.at-start::before, .orch-scroller.at-end::after, .orch-scroller.no-overflow::before, .orch-scroller.no-overflow::after { opacity: 0; }
+.orch-nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 3; width: 30px; height: 56px; border: 1px solid var(--line-strong); border-radius: var(--r-ctl); background: var(--surface); color: var(--ink); font-size: 22px; line-height: 1; cursor: pointer; box-shadow: 0 1px 0 var(--line); transition: opacity .2s; }
+.orch-nav:hover { border-color: var(--ink-soft); }
+.orch-nav-l { left: 2px; } .orch-nav-r { right: 2px; }
+.orch-scroller.at-start .orch-nav-l, .orch-scroller.at-end .orch-nav-r, .orch-scroller.no-overflow .orch-nav { opacity: 0; pointer-events: none; }
+.orch-stage-nav { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin: var(--sp-2) 0; font-size: var(--fs-label); color: var(--muted); }
+.orch-stage-btn { border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 2px 12px; font-size: var(--fs-label); cursor: pointer; }
+.orch-stage-btn:hover { border-color: var(--signal); color: var(--signal); }
+.job.is-flash { outline: 2px solid var(--signal); outline-offset: 2px; transition: outline-color .3s; }
+
+/* 生产级 / 探索级 */
+.grade-line { padding: 6px 10px; margin: -2px 0 8px; border-radius: var(--r-ctl); font-size: var(--fs-label); background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--ink-soft); }
+.grade-line.grade-production { background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.grade-line b { color: var(--warn); } .grade-line.grade-production b { color: var(--ok); }
+.grade-chip { font: 600 var(--fs-micro)/1.6 var(--font-sans); padding: 0 8px; border-radius: 999px; border: 1px dashed var(--warn); color: var(--warn); }
+.grade-chip.is-prod { border-style: solid; border-color: var(--ok); color: var(--ok); }

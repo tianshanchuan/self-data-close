@@ -323,7 +323,8 @@
     var series = spec.series || [];
     var xvals = spec.x || [];
     var xs = xvals.length ? xvals : series.map(function (s) { return (s.values || []).map(function (_, i) { return i; }); })[0] || [];
-    var allY = [].concat.apply([], series.map(function (s) { return s.values || []; }));
+    var allY = [].concat.apply([], series.map(function (s) { return s.values || []; })).filter(function (v) { return v != null && isFinite(v); });
+    if (!allY.length) allY = [0, 1];
     var y0 = spec.y0 != null ? spec.y0 : Math.min.apply(null, allY);
     var y1 = spec.y1 != null ? spec.y1 : Math.max.apply(null, allY);
     var scale = niceTicks(y0, y1, 5);
@@ -339,18 +340,22 @@
     axisX(f, xTicks, function (i) { return scaleX(xTicks[i]); }, 60);
     series.forEach(function (s, j) {
       var color = s.color || PALETTE[j % PALETTE.length];
+      // 缺失值（null）断线，不画成 0
       var pts = (s.values || []).map(function (v, i) {
-        return [scaleX(spec.x && spec.x[i] != null ? spec.x[i] : xs[i] || i), scaleY(v)];
+        return v == null || !isFinite(v) ? null : [scaleX(spec.x && spec.x[i] != null ? spec.x[i] : xs[i] || i), scaleY(v)];
       });
-      if (!pts.length) return;
-      var d = pts.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
+      if (!pts.some(Boolean)) return;
+      var pen = false;
+      var d = pts.map(function (p) { if (!p) { pen = false; return ""; } var c = (pen ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); pen = true; return c; }).filter(Boolean).join(" ");
       if (spec.fill) {
-        var area = d + " L" + pts[pts.length - 1][0].toFixed(1) + " " + y0p + " L" + pts[0][0].toFixed(1) + " " + y0p + " Z";
+        var real = pts.filter(Boolean);
+        var area = d + " L" + real[real.length - 1][0].toFixed(1) + " " + y0p + " L" + real[0][0].toFixed(1) + " " + y0p + " Z";
         out.push('<path d="' + area + '" fill="' + color + '" fill-opacity="0.10" stroke="none"/>');
       }
       out.push('<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>');
       (s.values || []).forEach(function (v, i) {
         var p = pts[i];
+        if (!p) return;
         out.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="2.6" fill="' + SURFACE + '" stroke="' + color + '" stroke-width="1.6">' + tip("", pick(s.name, lang) + " · x=" + fmtNum(spec.x && spec.x[i] != null ? spec.x[i] : xs[i], 0) + "：" + fmtNum(v, spec.digits)) + "</circle>");
       });
     });

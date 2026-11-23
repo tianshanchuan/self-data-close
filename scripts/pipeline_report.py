@@ -69,7 +69,8 @@ def key_chain(nodes, assets_root):
     first = lambda j: (by_job.get(j) or [None])[0]
     last = lambda j: (by_job.get(j) or [None])[-1]
     k = {}
-    ev = first("eval.coco-map")
+    by_name = {n.get("name"): n for n in nodes}
+    ev = by_name.get("eval") or first("eval.coco-map")
     if ev:
         d = metric(ev, "ΔmAP50")
         ci = metric(ev, "Δ 95% CI")
@@ -79,10 +80,10 @@ def key_chain(nodes, assets_root):
             k["ci"] = [lo, hi]
         ft, pt = metric(ev, "微调 mAP50"), metric(ev, "预训练 mAP50")
         k["map50_ft"], k["map50_bl"] = ft and ft.get("value"), pt and pt.get("value")
-    g = first("eval.regression")
+    g = by_name.get("gate") or first("eval.regression")
     if g:
         k["gate_verdict"] = g.get("verdict")
-        k["gate_passed"] = g.get("verdict") == "pass"
+        k["gate_passed"] = None if g.get("verdict") in (None, "pending", "insufficient") or not g.get("runId") else g.get("verdict") == "pass"
         k["gate_headline"] = g.get("headline")
         for a in g.get("assets") or []:
             j = load(os.path.join(assets_root, a["path"], "regression.json")) if a.get("path") else None
@@ -92,7 +93,7 @@ def key_chain(nodes, assets_root):
                 if fails:
                     k["gate_headline"] = f"发布门禁未通过：{len(fails)} 条规则失败——" + "；".join(f"{RULE_ZH.get(x.get('rule'), x.get('rule'))}（{x.get('detail')}）" for x in fails)
                 break
-    sl = first("eval.slices")
+    sl = by_name.get("slices") or first("eval.slices")
     if sl:
         for a in sl.get("assets") or []:
             j = load(os.path.join(assets_root, a["path"], "slices.json")) if a.get("path") else None
@@ -103,7 +104,7 @@ def key_chain(nodes, assets_root):
                     w = min(rows, key=lambda x: x["delta"])
                     k["target"] = {"slice": w["slice"], "delta": w["delta"], "ci": w.get("delta_ci")}
                 break
-    sh = first("eval.shift")
+    sh = by_name.get("shift") or first("eval.shift")
     if sh:
         for a in sh.get("assets") or []:
             j = load(os.path.join(assets_root, a["path"], "shift.json")) if a.get("path") else None
@@ -131,7 +132,33 @@ def key_chain(nodes, assets_root):
         n = first(job) if job != "quality.dbt" else first(job)
         if n:
             k[lab + "_headline"] = n.get("headline")
-    dm = last("quality.dbt")
+    # 闭环第二段：扩展集重训后的评测 / 切片 / 门禁
+    e2n, g2n, s2n = by_name.get("eval-ext"), by_name.get("gate-ext"), by_name.get("slices-ext")
+    if e2n and e2n.get("runId"):
+        e2 = {}
+        d2, c2 = metric(e2n, "ΔmAP50"), metric(e2n, "Δ 95% CI")
+        e2["delta"] = d2 and d2.get("value")
+        if c2 and isinstance(c2.get("value"), str) and ".." in c2["value"]:
+            e2["ci"] = [float(x) for x in c2["value"].split("..")]
+        if s2n:
+            for a in s2n.get("assets") or []:
+                j = load(os.path.join(assets_root, a["path"], "slices.json")) if a.get("path") else None
+                if j and j.get("slices"):
+                    tgt = (k.get("target") or {}).get("slice")
+                    row = next((x for x in j["slices"] if x.get("slice") == tgt), None)
+                    if row:
+                        e2["target"] = {"slice": tgt, "delta": row.get("delta"), "ci": row.get("delta_ci")}
+                    break
+        if g2n:
+            e2["gate_passed_ext"] = None if not g2n.get("runId") or g2n.get("verdict") in (None, "pending", "insufficient") else g2n.get("verdict") == "pass"
+            e2["gate_headline"] = g2n.get("headline")
+        k["ext"] = e2
+        if e2.get("delta") is not None and k.get("delta") is not None:
+            k["base_vs_ext"] = round(e2["delta"] - k["delta"], 4)
+    rl = by_name.get("release")
+    if rl:
+        k["released"] = bool(rl.get("runId") and rl.get("runStatus") == "success")
+    dm = by_name.get("dbt-marts") or last("quality.dbt")
     if dm and dm is not first("quality.dbt"):
         k["dbt_marts_headline"] = dm.get("headline")
     return k
@@ -141,7 +168,7 @@ def self_checks(man, nodes):
     checks = []
     defined = man.get("tasks") or []
     ran = [n for n in nodes if n.get("runId")]
-    missing = [n["name"] for n in nodes if not n.get("runId")]
+    missing = [n["name"] for n in nodes if not n.get("runId") and not n.get("skipped")]
     checks.append({"id": "complete", "label": "节点齐全", "status": "ok" if not missing else ("fail" if man.get("terminal") else "warn"),
                    "detail": f"{len(ran)}/{len(defined)} 个节点有运行记录" + (f"；未执行：{'、'.join(missing)}" if missing else "")})
     inst = str(man.get("instance", {}).get("id"))
@@ -197,8 +224,8 @@ def compare(cur, prev):
     for f, lab in (("delta", "整体 ΔmAP50"), ("map50_ft", "微调 mAP50"), ("map50_bl", "基线 mAP50")):
         a, b = pk.get(f), ck.get(f)
         rows.append({"field": lab, "prev": a, "cur": b, "change": (round(b - a, 4) if isinstance(a, (int, float)) and isinstance(b, (int, float)) else None)})
-    rows.append({"field": "门禁", "prev": "通过" if pk.get("gate_passed") else "不通过" if "gate_passed" in pk else "—",
-                 "cur": "通过" if ck.get("gate_passed") else "不通过" if "gate_passed" in ck else "—", "change": None})
+    gz = lambda v: "—" if v is None else "通过" if v else "不通过"  # None = 没跑门禁 / 无结论，不能显示成「不通过」
+    rows.append({"field": "门禁", "prev": gz(pk.get("gate_passed")), "cur": gz(ck.get("gate_passed")), "change": None})
     pw = {w["label"] for w in prev.get("warnings") or []}
     cw = {w["label"] for w in cur["warnings"]}
     same_exp = bool(ck.get("experiment_key") and ck.get("experiment_key") == pk.get("experiment_key"))
@@ -248,11 +275,14 @@ def findings(r):
 
 
 STAGES = [
-    ("data", "数据准备", ["lakehouse.ingest", "quality.dbt@1", "lakehouse.read"]),
-    ("train", "训练", ["train.yolo-ft"]),
-    ("eval", "评测", ["eval.coco-map", "eval.slices", "eval.shift"]),
-    ("decide", "闭环决策", ["loop.badcase-ledger", "loop.requirement", "eval.regression", "loop.rounds"]),
-    ("store", "入湖与质量", ["lakehouse.loop", "quality.dbt@2"]),
+    ("data", "数据准备", ["ingest", "dbt-dataset", "export"]),
+    ("train", "训练", ["train"]),
+    ("eval", "评测", ["eval", "slices", "shift"]),
+    ("decide", "决策", ["ledger", "requirement", "gate"]),
+    ("loop", "闭环：补数与重训", ["mine", "extend", "ingest-ext", "dbt-ext", "export-ext", "train-ext"]),
+    ("loop-eval", "闭环：再评测与门禁", ["eval-ext", "slices-ext", "shift-ext", "gate-ext"]),
+    ("release", "轮次与发布", ["rounds", "release"]),
+    ("store", "入湖与质量", ["marts", "dbt-marts"]),
 ]
 TRUST_COLS = [("pinned", "输入版本绑定"), ("code", "代码可追溯"), ("quality", "数据质量门禁"), ("leakage", "训练/测试泄漏"), ("dsver", "同一数据集版本"),
               ("method", "方法与数据真实性"), ("files", "输入文件仍在"), ("snapshot", "快照可复核"), ("lake", "湖仓实体仍在"), ("rule", "结论规则"), ("recon", "报告与 marts 对账")]
@@ -268,18 +298,20 @@ def sentences(txt, n=2):
 def stage_of(nodes):
     """按作业把节点归入阶段（quality.dbt 出现两次：第一个归数据准备，第二个归入湖与质量）。"""
     seen, out = {}, []
-    for sid, title, jobs in STAGES:
-        mem = []
-        for j in jobs:
-            job, _, nth = j.partition("@")
-            nth = int(nth or 1)
-            hits = [n for n in nodes if n.get("jobId") == job]
-            if len(hits) >= nth:
-                mem.append(hits[nth - 1])
+    by_name = {n.get("name"): n for n in nodes}
+    for sid, title, names in STAGES:
+        mem = [by_name[x] for x in names if x in by_name]
         if mem:
             out.append((sid, title, mem))
             for m in mem:
                 seen[id(m)] = sid
+    # 配方对照工作流：train-a/eval-a … 每组一个阶段
+    for tag in sorted({n["name"].split("-", 1)[1] for n in nodes if re.match(r"^(train|eval)-[a-z]$", n.get("name") or "")}):
+        mem = [n for n in nodes if n.get("name") in (f"train-{tag}", f"eval-{tag}")]
+        if mem:
+            out.append((f"recipe-{tag}", f"配方 {tag.upper()}", mem))
+            for m in mem:
+                seen[id(m)] = f"recipe-{tag}"
     rest = [n for n in nodes if id(n) not in seen]
     if rest:
         out.append(("other", "其它", rest))
@@ -323,6 +355,31 @@ def stage_summary(sid, mem, k):
         if k.get("round"):
             bits.append(f"轮次第 {k['round']} 轮" + ("，是已有实验的复现" if k.get("replica") else ""))
         txt = "；".join(bits) + "。"
+    elif sid == "loop":
+        names = {n["name"]: n for n in mem}
+        bits = [(names[x].get("headline") or "") for x in ("mine", "extend", "train-ext") if x in names and names[x].get("headline")]
+        txt = "；".join(bits) + "。" if bits else "闭环段没有执行。"
+    elif sid == "loop-eval":
+        e2 = k.get("ext") or {}
+        ci = e2.get("ci") or [None, None]
+        txt = f"扩展集重训后整体 Δ={e2.get('delta')}（95% CI [{ci[0]}, {ci[1]}]）"
+        if e2.get("target"):
+            txt += f"；目标切片 {e2['target'].get('slice')} Δ={e2['target'].get('delta')}"
+        if k.get("base_vs_ext") is not None:
+            txt += f"；相对基础轮 {'+' if k['base_vs_ext'] >= 0 else ''}{k['base_vs_ext']}"
+        if "gate_passed_ext" in e2:
+            txt += "；门禁" + ("通过" if e2["gate_passed_ext"] else "未通过" if e2["gate_passed_ext"] is False else "无结论")
+        txt += "。"
+    elif sid == "release":
+        names = {n["name"]: n for n in mem}
+        bits = [(names[x].get("headline") or "") for x in ("rounds", "release") if x in names and names[x].get("headline")]
+        if "release" in names and not names["release"].get("runId"):
+            bits.append("发布节点跳过（门禁未通过或结论不是生产级）")
+        txt = "；".join(bits) + "。"
+    elif sid.startswith("recipe-"):
+        t = next((n for n in mem if n["name"].startswith("train-")), None)
+        e = next((n for n in mem if n["name"].startswith("eval-")), None)
+        txt = "；".join(x for x in [t and t.get("headline"), e and e.get("headline")] if x) + "。"
     elif sid == "store":
         txt = "；".join(x for x in [k.get("marts_headline"), k.get("dbt_marts_headline") and "marts 写入后 dbt " + k["dbt_marts_headline"].split("：", 1)[-1]] if x) + "。"
     else:
@@ -339,6 +396,7 @@ def build_stages(r):
             cards.append({
                 "name": n["name"], "jobId": n["jobId"], "jobTitle": n.get("jobTitle") or n["jobId"], "runId": n.get("runId"), "state": n.get("state"),
                 "verdict": n.get("verdict"), "trustLevel": n.get("trustLevel"), "duration_s": n.get("duration_s"), "headline": n.get("headline"),
+                "grade": (n.get("grade") or {}).get("label"), "grade_reasons": (n.get("grade") or {}).get("reasons") or [],
                 "metrics": [{"label": zh(m.get("label")), "display": m.get("display") if m.get("display") is not None else m.get("value"), "good": m.get("good")}
                             for m in (n.get("metrics") or [])[:4]],
                 "summary": sentences(n.get("interpretation"), 2), "interpretation": n.get("interpretation") or "",
@@ -381,6 +439,11 @@ def overview_charts(r):
         rows.append(dict(x, group="切片"))
     for x in k.get("shift_rows") or []:
         rows.append(dict(x, group="域偏移"))
+    e2 = k.get("ext") or {}
+    if e2.get("delta") is not None:
+        rows.append({"name": "整体 Δ（闭环重训）", "v": e2["delta"], "ci": e2.get("ci"), "group": "闭环"})
+        if e2.get("target"):
+            rows.append({"name": f"{e2['target']['slice']}（闭环重训）", "v": e2["target"]["delta"], "ci": e2["target"].get("ci"), "group": "闭环"})
     if rows:
         ch["delta"] = {"id": "delta", "kind": "forest", "title": "Δ 分解：整体 / 切片 / 域偏移（点 = Δ，横线 = 95% CI，红 = 显著变差）",
                        "rows": rows, "ref": 0, "band": [-0.01, 0] if k.get("gate_rules") else None}
@@ -402,7 +465,7 @@ def overview_charts(r):
         ch["trend"] = {"id": "trend", "kind": "line", "title": "历次运行：整体 Δ 与目标切片 Δ（横轴 = 实例号）",
                        "x": list(range(len(hist))), "xTicks": [f"#{h['instance']}{'·复现' if h.get('replica') else ''}{'·门禁✓' if h.get('gatePassed') else ''}" for h in hist],
                        "series": [{"name": "整体 Δ", "values": [h["delta"] for h in hist]},
-                                  {"name": "目标切片 Δ", "values": [((h.get("target") or {}).get("delta") or 0) for h in hist], "color": "var(--chart-2)"}],
+                                  {"name": "目标切片 Δ", "values": [(h.get("target") or {}).get("delta") for h in hist], "color": "var(--chart-2)"}],
                        "digits": 4}
     cmp = r.get("compare")
     if cmp:
@@ -416,12 +479,20 @@ def overview_charts(r):
     return ch
 
 
+def dbt_state(r):
+    """dbt 门禁结果取节点结构化判定（不依赖结论文案）。"""
+    n = next((x for x in r["nodes_full"] if x.get("jobId") == "quality.dbt"), None)
+    if not n or not n.get("runId"):
+        return "未执行"
+    return {"pass": "通过", "warn": "有警告", "fail": "未通过"}.get(n.get("verdict"), "结论缺失")
+
+
 def summary_text(r):
     """执行摘要：4–6 句，每句标注来源节点。"""
     k, out = r["key"], []
     nm = lambda job: next((n["name"] for n in r["nodes_full"] if n.get("jobId") == job), job)
     if k.get("ingest_headline"):
-        out.append({"text": f"数据：{k['ingest_headline'].split('：')[0]}，dbt 质量门禁{'通过' if 'ERROR 0' in (k.get('dbt_headline') or '') else '有失败'}，按版本导出后用于训练。",
+        out.append({"text": f"数据：{k['ingest_headline'].split('：')[0]}，dbt 质量门禁{dbt_state(r)}，按版本导出后用于训练。",
                     "refs": [nm("lakehouse.ingest"), nm("quality.dbt"), nm("lakehouse.read")]})
     if k.get("train_headline"):
         out.append({"text": f"训练：{k['train_headline']}。", "refs": [nm("train.yolo-ft")]})
@@ -433,7 +504,16 @@ def summary_text(r):
                     "refs": [nm("eval.coco-map"), nm("eval.slices"), nm("eval.shift")]})
     if "gate_passed" in k:
         fails = [RULE_ZH.get(x["rule"], x["rule"]) for x in (k.get("gate_rules") or []) if not x.get("passed") and not x.get("skipped")]
-        out.append({"text": "门禁：" + ("通过，可以发布。" if k["gate_passed"] else f"未通过（{'、'.join(fails)}），不能发布。"), "refs": [nm("eval.regression")]})
+        g = k["gate_passed"]
+        out.append({"text": "门禁（基础轮）：" + ("—，没有结论。" if g is None else "通过。" if g else f"未通过（{'、'.join(fails)}）。"), "refs": ["gate"]})
+    e2 = k.get("ext") or {}
+    if e2.get("delta") is not None:
+        tg = e2.get("target") or {}
+        g2 = e2.get("gate_passed_ext")
+        out.append({"text": f"闭环：按需求单补数据后重训，整体 Δ={e2['delta']}" + (f"（相对基础轮 {'+' if k.get('base_vs_ext', 0) >= 0 else ''}{k.get('base_vs_ext')}）" if k.get("base_vs_ext") is not None else "")
+                    + (f"，目标切片 {tg.get('slice')} Δ={tg.get('delta')}" if tg.get("slice") else "")
+                    + "；门禁" + ("—" if g2 is None else "通过" if g2 else "未通过") + ("，已发布为冠军。" if k.get("released") else "，未发布。"),
+                    "refs": [x for x in ("mine", "extend", "train-ext", "eval-ext", "gate-ext", "release") if any(n["name"] == x for n in r["nodes_full"])]})
     if k.get("round"):
         out.append({"text": f"轮次：第 {k['round']} 轮" + ("，是已有实验（同训练集、同配方）的复现，重复跑不会改变结论。" if k.get("replica") else "，是一组新实验。"), "refs": [nm("loop.rounds")]})
     if k.get("requirement_headline"):
@@ -448,6 +528,10 @@ def next_actions(r):
     nm = lambda job: next((n["name"] for n in r["nodes_full"] if n.get("jobId") == job), job)
     if r.get("blocker"):
         out.append({"p": 1, "text": f"排除「{r['blocker']['name']}」的故障后重跑整条工作流", "basis": f"{r['blocker']['name']}：{r['blocker'].get('headline') or r['blocker'].get('state')}"})
+    e2 = k.get("ext") or {}
+    if e2.get("gate_passed_ext") is False and k.get("base_vs_ext") is not None and k["base_vs_ext"] <= 0.002:
+        out.append({"p": 1, "text": "补数据没有带来改善：先换训练配方（冻结层数 / 学习率 / 优化器），再做补数",
+                    "basis": f"eval-ext：扩展集重训后相对基础轮变化 {k['base_vs_ext']}；train：{k.get('train_headline')}"})
     if k.get("gate_passed") is False:
         if k.get("replica"):
             out.append({"p": 1, "text": "换训练配方（冻结层数 / 学习率 / 优化器，同数据同种子对照）", "basis": f"{nm('loop.rounds')}：本次是已有实验的复现；{nm('train.yolo-ft')}：{k.get('train_headline')}"})
@@ -747,6 +831,7 @@ def main():
     nodes = []
     for t in man["tasks"]:
         n = dict(t)
+        n["skipped"] = bool(not t.get("runId") and t.get("state") == "SUCCESS")
         # 耗时取作业运行本身（调度器节点时长含 15 秒轮询间隔，短作业会被记成 16 秒）
         if t.get("runStartedAt") and t.get("runEndedAt"):
             try:
@@ -759,10 +844,15 @@ def main():
             n["duration_s"] = dur(t.get("startTime"), t.get("endTime")) if t.get("endTime") else None
         nodes.append(n)
     total = len(nodes)
-    failed = [n for n in nodes if (n.get("state") in FAIL_STATES) or n.get("runStatus") == "error" or n.get("verdict") == "fail" and n.get("critical")]
-    missing = [n for n in nodes if not n.get("runId")]
+    # 失败 = 运行故障（调度器失败 / 作业出错），或关键节点给出「不通过」判定。
+    # 门禁节点是例外：门禁不通过表示流水线正常跑完、结论是「不能发布」，不算流水线故障（由 key.gate_passed 体现）
+    failed = [n for n in nodes if (n.get("state") in FAIL_STATES) or n.get("runStatus") == "error"
+              or (n.get("verdict") == "fail" and n.get("critical") and n.get("jobId") != "eval.regression")]
+    missing = [n for n in nodes if not n.get("runId") and not n.get("skipped")]
     okn = [n for n in nodes if n.get("state") in OK_STATES]
+    exploratory = [n for n in nodes if n.get("runId") and (n.get("grade") or {}).get("level") != "production"]
     counts = {"total": total, "ok": len(okn), "failed": len(failed), "missing": len(missing),
+              "production": sum(1 for n in nodes if (n.get("grade") or {}).get("level") == "production"), "exploratory": len(exploratory),
               "trusted": sum(1 for n in nodes if n.get("trustLevel") == "trusted"),
               "partial": sum(1 for n in nodes if n.get("trustLevel") == "partial"),
               "untrusted": sum(1 for n in nodes if n.get("trustLevel") in ("untrusted",))}
@@ -771,9 +861,11 @@ def main():
     key = key_chain(nodes, man.get("root") or "")
     blocker = next((n for n in nodes if n in failed), None) or (missing[0] if missing and man.get("terminal") else None)
     self_fail = [s for s in checks if s["status"] == "fail"]
+    # 最终门禁：有闭环段时以闭环门禁为准，否则基础轮门禁
+    final_gate = (key.get("ext") or {}).get("gate_passed_ext") if "gate_passed_ext" in (key.get("ext") or {}) else key.get("gate_passed")
     if failed or self_fail or (missing and man.get("terminal")):
         verdict = "fail"
-    elif key.get("gate_passed") is False or counts["partial"] or counts["untrusted"] or any(s["status"] == "warn" for s in checks):
+    elif final_gate is not True or counts["partial"] or counts["untrusted"] or exploratory or any(s["status"] == "warn" for s in checks):
         verdict = "warn"
     else:
         verdict = "pass"
@@ -784,19 +876,24 @@ def main():
         head = f"{len(okn)}/{total} 个节点成功"
     if key.get("delta") is not None:
         head += f"；整体 Δ={key['delta']}" + (f"（CI [{key['ci'][0]}, {key['ci'][1]}]）" if key.get("ci") else "")
-    if "gate_passed" in key:
-        head += f"；门禁{'通过' if key['gate_passed'] else '不通过'}"
+    if (key.get("ext") or {}).get("delta") is not None:
+        head += f"；闭环重训后 Δ={key['ext']['delta']}" + (f"（{'+' if key.get('base_vs_ext', 0) >= 0 else ''}{key.get('base_vs_ext')}）" if key.get("base_vs_ext") is not None else "")
+    if final_gate is not None or "gate_passed" in key:
+        head += "；门禁" + ("—" if final_gate is None else "通过" if final_gate else "不通过") + ("，已发布" if key.get("released") else "")
     if key.get("round"):
         head += f"；轮次第 {key['round']} 轮{'（复现）' if key.get('replica') else ''}"
     if self_fail:
         head += f"；报告自检 {len(self_fail)} 项失败"
+    if exploratory and not blocker:
+        head += f"；{len(exploratory)} 个节点是探索级结论（不能作为生产结论）"
     r = {
         "task": "流水线总报告", "schema": 1, "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "run": os.environ.get("SDC_RUN_ID", ""),
         "projectId": man.get("projectId"), "workflow": man.get("workflow", {}).get("name"), "workflowCode": man.get("workflow", {}).get("code"),
         "instance": inst, "terminal": man.get("terminal"), "duration_s": dur(inst.get("startTime"), inst.get("endTime") or time.strftime("%Y-%m-%d %H:%M:%S")),
         "verdict": verdict, "verdict_zh": vz, "headline": head, "counts": counts,
         "blocker": ({k2: blocker.get(k2) for k2 in ("name", "jobId", "state", "headline", "runId")} if blocker else None),
-        "nodes": [{k2: n.get(k2) for k2 in ("name", "code", "jobId", "state", "startTime", "endTime", "duration_s", "retries", "runId", "runStatus",
+        "production": not exploratory and not failed and not self_fail and bool(okn),
+        "nodes": [{k2: n.get(k2) for k2 in ("name", "code", "jobId", "state", "startTime", "endTime", "duration_s", "retries", "runId", "runStatus", "grade", "skipped",
                                              "verdict", "trustLevel", "headline", "assets")} for n in nodes],
         "key": key, "self_checks": checks, "warnings": warns,
     }
@@ -815,9 +912,12 @@ def main():
         {"label": "节点成功", "display": f"{counts['ok']}/{counts['total']}", "good": counts["ok"] == counts["total"]},
         {"label": "整体 ΔmAP50", "display": (f"{key['delta']}" if key.get("delta") is not None else "—"), "sub": (f"CI [{key['ci'][0]}, {key['ci'][1]}]" if key.get("ci") else ""),
          "good": (key.get("ci") or [0, 0])[0] > 0 if key.get("ci") else None},
+        {"label": "闭环后 Δ", "display": (f"{(key.get('ext') or {}).get('delta')}" if (key.get("ext") or {}).get("delta") is not None else "—"),
+         "sub": (f"相对基础轮 {'+' if (key.get('base_vs_ext') or 0) >= 0 else ''}{key.get('base_vs_ext')}" if key.get("base_vs_ext") is not None else "闭环段未执行")},
         {"label": "最弱切片 Δ", "display": (f"{(key.get('target') or {}).get('delta')}" if key.get("target") else "—"), "sub": (key.get("target") or {}).get("slice", "")},
         {"label": "门禁", "display": ("—" if "gate_passed" not in key else "通过" if key["gate_passed"] else "不通过"), "good": key.get("gate_passed")},
         {"label": "可信度", "display": f"{counts['trusted']}/{counts['partial']}/{counts['untrusted']}", "sub": "可信 / 部分 / 不可作结论", "good": counts["untrusted"] == 0 and counts["partial"] == 0},
+        {"label": "结论等级", "display": "生产级" if r["production"] else "探索级", "sub": f"生产级节点 {counts['production']}/{counts['ok']}", "good": r["production"]},
         {"label": "耗时", "display": fmt_s(r["duration_s"])},
     ]
     r["lake"] = {"ok": False, "note": "未入湖（--no-lake）"} if a.no_lake else write_lake(r)
