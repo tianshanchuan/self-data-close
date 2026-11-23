@@ -3122,7 +3122,7 @@ function pipelineReports(projectId) {
         version: a.version, assetId: a.id, runId: a.runId, instance: r.instance && r.instance.id, instanceState: r.instance && r.instance.state,
         workflow: r.workflow, workflowCode: r.workflowCode, verdict: r.verdict, verdictZh: r.verdict_zh, headline: r.headline, generatedAt: r.generatedAt,
         startTime: r.instance && r.instance.startTime, duration: r.duration_s, counts: r.counts, delta: r.key && r.key.delta, ci: r.key && r.key.ci,
-        gatePassed: r.key ? r.key.gate_passed : null, round: r.key && r.key.round, replica: r.key && r.key.replica, experiment: r.key && r.key.experiment_key,
+        gatePassed: r.key ? r.key.gate_passed : null, round: r.key && r.key.round, target: r.key && r.key.target ? r.key.target : null, schema: r.schema || 1, replica: r.key && r.key.replica, experiment: r.key && r.key.experiment_key,
         warnings: (r.warnings || []).length, selfFail: (r.self_checks || []).filter((c) => c.status === "fail").length, lake: r.lake && r.lake.ok,
       };
       PIPE_CACHE.set(a.id, s);
@@ -3169,8 +3169,12 @@ async function buildPipelineManifest(projectId, instanceId) {
     tasks.push({
       name: t.name, code: t.code, jobId: t.jobId, level: t.level,
       state: n ? n.state : null, startTime: n ? n.startTime : null, endTime: n ? n.endTime : null, retries: n ? n.retries : 0,
-      runId: run ? run.runId : null, runStatus: run ? run.status : null, orchInstance: run && run.orch ? run.orch.instance : null,
+      runId: run ? run.runId : null, runStatus: run ? run.status : null,
+      runStartedAt: run ? run.startedAt : null, runEndedAt: run ? run.endedAt : null, orchInstance: run && run.orch ? run.orch.instance : null,
       verdict: c ? c.verdict : null, headline: c && c.headline ? c.headline.zh : null, metrics: c ? c.metrics || [] : [],
+      // 节点报告的完整事实层（图表定义、解读、注意事项）：总报告直接复用，并随报告版本冻结
+      jobTitle: c ? c.jobTitle : (JOB_MAP.get(t.jobId) || {}).title, charts: c ? c.charts || [] : [],
+      interpretation: c && c.interpretation ? c.interpretation.zh || "" : "", caveats: c ? (c.caveats || []).map((x) => (x && x.zh) || x) : [],
       trustLevel: c && c.trust ? c.trust.level : null, trust: c && c.trust ? { level: c.trust.level, checks: c.trust.checks || [] } : null,
       codeVersion: run ? run.code || null : null,
       inputs: run ? effectiveInputs(run.inputs).map((i) => ({ key: i.key, node: i.node, role: i.role || null, version: i.version, runId: i.runId || null, producedBy: (runById(i.runId) || {}).jobId || null })) : [],
@@ -3191,7 +3195,12 @@ async function buildPipelineManifest(projectId, instanceId) {
       previous = null;
     }
   }
-  return { projectId, root: ROOT, workflow: { code: wf.code, name: wf.name }, instance: o.instance, terminal, tasks, previous, builtAt: new Date().toISOString() };
+  const history = pipelineReports(projectId)
+    .filter((r) => !r.supersededBy && (r.workflow === wf.name || r.workflowCode === wf.code) && String(r.instance) !== String(instanceId))
+    .map((r) => ({ instance: r.instance, version: r.version, verdict: r.verdict, delta: r.delta, ci: r.ci, gatePassed: r.gatePassed, replica: r.replica, startTime: r.startTime,
+                   counts: r.counts, target: r.target || null }))
+    .sort((a, b) => Number(a.instance) - Number(b.instance));
+  return { projectId, root: ROOT, workflow: { code: wf.code, name: wf.name }, instance: o.instance, terminal, tasks, previous, history, builtAt: new Date().toISOString() };
 }
 // 统一入口：DS 报告节点 / 控制台手动 / 失败兜底都走这里
 async function launchPipelineReport(projectId, instanceId, source) {
@@ -3877,6 +3886,17 @@ async function route(req, res) {
     } catch (e) {
       return sendError(res, 500, `报告读取失败：${e.message}`);
     }
+  }
+
+  const prZipMatch = p.match(/^\/api\/projects\/([\w-]+)\/pipeline-reports\/(\d+)\/bundle\.zip$/);
+  if (req.method === "GET" && prZipMatch) {
+    const a = readAssets(prZipMatch[1]).find((x) => x.node === PIPE_JOB && x.name === "report" && x.version === Number(prZipMatch[2]));
+    if (!a) return sendError(res, 404, "报告版本不存在");
+    const f = path.join(ROOT, a.path, "bundle.zip");
+    if (!fs.existsSync(f)) return sendError(res, 404, "该版本没有打包文件（旧格式报告：重新生成即可）");
+    const st = fs.statSync(f);
+    res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": st.size, "Content-Disposition": `attachment; filename="pipeline-report-v${a.version}.zip"`, "Cache-Control": "no-store" });
+    return fs.createReadStream(f).pipe(res);
   }
 
   // 编排视图（只读）与整条工作流启动

@@ -566,7 +566,113 @@
     return svgClose(f);
   }
 
+  // ── 甘特图（流水线执行时间轴）spec.tasks=[{name, start(s), dur(s), status:'ok'|'warn'|'fail'|'skip', note}] ──
+  function gantt(spec, lang) {
+    var tasks = spec.tasks || [];
+    var rowH = 22;
+    var f = frame(Object.assign({}, spec, { h: spec.h || 64 + rowH * Math.max(1, tasks.length) + 28, pad: Object.assign({ l: 110, r: 70, t: 40, b: 28 }, spec.pad || {}) }), lang);
+    f.lang = lang;
+    var out = f.out;
+    var total = spec.total || Math.max.apply(null, tasks.map(function (t) { return (t.start || 0) + (t.dur || 0); }).concat([1]));
+    var left = f.pad.l, right = f.w - f.pad.r, top = 52;
+    var sx = function (s) { return left + (s / total) * (right - left); };
+    var col = { ok: OK, warn: WARN, fail: ERR, skip: LINE };
+    // 刻度取整：<2 分钟按 15/30 秒，否则按 1/2/5/10 分钟
+    var steps = [15, 30, 60, 120, 300, 600, 1200, 1800];
+    var stepS = steps.find(function (s) { return total / s <= 7; }) || 3600;
+    var ticks = [];
+    for (var tv = 0; tv <= total + 1e-6; tv += stepS) ticks.push(tv);
+    ticks.forEach(function (t) {
+      var x = sx(t);
+      out.push('<line x1="' + x + '" y1="' + (top - 4) + '" x2="' + x + '" y2="' + (top + rowH * tasks.length) + '" stroke="' + GRID + '" stroke-width="0.5"/>');
+      out.push('<text x="' + x + '" y="' + (top + rowH * tasks.length + 14) + '" text-anchor="middle" font-size="10" fill="' + MUTED + '" font-family="' + MONO + '">' + esc(t === 0 ? "0" : t % 60 === 0 ? t / 60 + " 分" : t >= 60 ? Math.floor(t / 60) + "分" + (t % 60) + "秒" : t + " 秒") + "</text>");
+    });
+    tasks.forEach(function (t, i) {
+      var y = top + rowH * i;
+      out.push('<text x="' + (left - 8) + '" y="' + (y + 14) + '" text-anchor="end" font-size="11" fill="' + INK + '" font-family="var(--font-sans)">' + esc(clipLabel(pick(t.name, lang), left - 14, 11)) + "</text>");
+      if (t.status === "skip") {
+        out.push('<text x="' + (left + 4) + '" y="' + (y + 14) + '" font-size="10" fill="' + MUTED + '" font-family="var(--font-sans)">未执行</text>');
+        return;
+      }
+      var x = sx(t.start || 0), w = Math.max(2, sx((t.start || 0) + (t.dur || 0)) - x);
+      out.push('<rect x="' + x + '" y="' + (y + 4) + '" width="' + w + '" height="' + (rowH - 8) + '" fill="' + (col[t.status] || PALETTE[0]) + '" fill-opacity="0.85" rx="1">' + tip("", pick(t.name, lang) + "：" + fmtNum(t.dur, 0) + " 秒" + (t.note ? " · " + t.note : "")) + "</rect>");
+      var lab = (t.dur >= 60 ? Math.floor(t.dur / 60) + "m" + String(Math.round(t.dur % 60)).padStart(2, "0") + "s" : Math.round(t.dur) + "s") + (t.note ? " · " + t.note : "");
+      out.push('<text x="' + (x + w + 5) + '" y="' + (y + 14) + '" font-size="10" fill="' + MUTED + '" font-family="' + MONO + '">' + esc(lab) + "</text>");
+    });
+    return svgClose(f);
+  }
+
+  // ── 点估计 + 置信区间（横向森林图）spec.rows=[{name, v, ci:[lo,hi], group}]，spec.ref=参考线（默认 0），spec.band=[lo,hi] 阈值带 ──
+  function forest(spec, lang) {
+    var rows = spec.rows || [];
+    var rowH = 22;
+    var groups = [];
+    rows.forEach(function (r) { if (r.group && groups.indexOf(r.group) < 0) groups.push(r.group); });
+    var f = frame(Object.assign({}, spec, { h: spec.h || 60 + rowH * rows.length + groups.length * 8 + 30, pad: Object.assign({ l: 150, r: 90, t: 40, b: 28 }, spec.pad || {}) }), lang);
+    f.lang = lang;
+    var out = f.out;
+    var vals = [spec.ref != null ? spec.ref : 0];
+    rows.forEach(function (r) { vals.push(r.v); if (r.ci) vals.push(r.ci[0], r.ci[1]); });
+    if (spec.band) vals.push(spec.band[0], spec.band[1]);
+    var sc = niceTicks(Math.min.apply(null, vals), Math.max.apply(null, vals), 6);
+    var left = f.pad.l, right = f.w - f.pad.r, top = 52;
+    var sx = function (v) { return left + ((v - sc.lo) / (sc.hi - sc.lo)) * (right - left); };
+    var bottom = top + rowH * rows.length + groups.length * 8;
+    if (spec.band) out.push('<rect x="' + sx(spec.band[0]) + '" y="' + (top - 4) + '" width="' + Math.max(1, sx(spec.band[1]) - sx(spec.band[0])) + '" height="' + (bottom - top + 4) + '" fill="' + WARN + '" fill-opacity="0.08"/>');
+    sc.ticks.forEach(function (t) {
+      out.push('<line x1="' + sx(t) + '" y1="' + (top - 4) + '" x2="' + sx(t) + '" y2="' + bottom + '" stroke="' + GRID + '" stroke-width="0.5"/>');
+      out.push('<text x="' + sx(t) + '" y="' + (bottom + 14) + '" text-anchor="middle" font-size="10" fill="' + MUTED + '" font-family="' + MONO + '">' + esc(fmtNum(t, 3)) + "</text>");
+    });
+    var ref = spec.ref != null ? spec.ref : 0;
+    out.push('<line x1="' + sx(ref) + '" y1="' + (top - 6) + '" x2="' + sx(ref) + '" y2="' + bottom + '" stroke="' + INK + '" stroke-width="1"/>');
+    var y = top, lastG = null;
+    rows.forEach(function (r) {
+      if (r.group && r.group !== lastG) { if (lastG !== null) y += 8; lastG = r.group; out.push('<text x="8" y="' + (y + 14) + '" font-size="10" fill="' + MUTED + '" font-family="var(--font-sans)">' + esc(pick(r.group, lang)) + "</text>"); }
+      var sig = r.ci ? (r.ci[1] < ref ? "neg" : r.ci[0] > ref ? "pos" : "ns") : "ns";
+      var c = r.color || (sig === "neg" ? ERR : sig === "pos" ? OK : MUTED);
+      out.push('<text x="' + (left - 8) + '" y="' + (y + 14) + '" text-anchor="end" font-size="11" fill="' + INK + '" font-family="var(--font-sans)">' + esc(clipLabel(pick(r.name, lang), left - 60, 11)) + "</text>");
+      if (r.ci) out.push('<line x1="' + sx(r.ci[0]) + '" y1="' + (y + 11) + '" x2="' + sx(r.ci[1]) + '" y2="' + (y + 11) + '" stroke="' + c + '" stroke-width="2"/>' +
+        '<line x1="' + sx(r.ci[0]) + '" y1="' + (y + 7) + '" x2="' + sx(r.ci[0]) + '" y2="' + (y + 15) + '" stroke="' + c + '" stroke-width="1.5"/>' +
+        '<line x1="' + sx(r.ci[1]) + '" y1="' + (y + 7) + '" x2="' + sx(r.ci[1]) + '" y2="' + (y + 15) + '" stroke="' + c + '" stroke-width="1.5"/>');
+      out.push('<rect x="' + (sx(r.v) - 4) + '" y="' + (y + 7) + '" width="8" height="8" fill="' + c + '">' + tip("", pick(r.name, lang) + "：" + fmtNum(r.v, 4) + (r.ci ? "，95% CI [" + fmtNum(r.ci[0], 4) + ", " + fmtNum(r.ci[1], 4) + "]" : "")) + "</rect>");
+      out.push('<text x="' + (right + 6) + '" y="' + (y + 14) + '" font-size="10" fill="' + c + '" font-family="' + MONO + '">' + esc((r.v > 0 ? "+" : "") + fmtNum(r.v, 4)) + (r.note ? " " + esc(r.note) : "") + "</text>");
+      y += rowH;
+    });
+    return svgClose(f);
+  }
+
+  // ── 状态矩阵（可信度热力图）spec.rows, spec.cols, spec.cells[i][j] ∈ ok|warn|fail|na ──
+  function statusGrid(spec, lang) {
+    var rows = spec.rows || [], cols = spec.cols || [];
+    var ch = 20;
+    var f = frame(Object.assign({}, spec, { h: spec.h || 110 + ch * rows.length, pad: Object.assign({ l: 110, r: 16, t: 40, b: 16 }, spec.pad || {}) }), lang);
+    f.lang = lang;
+    var out = f.out;
+    var left = f.pad.l, top = 92;
+    var cw = (f.w - f.pad.r - left) / Math.max(1, cols.length);
+    var col = { ok: OK, warn: WARN, fail: ERR, na: LINE };
+    var mark = { ok: "✓", warn: "!", fail: "✗", na: "" };
+    cols.forEach(function (c, j) {
+      var x = left + cw * j + cw / 2;
+      out.push('<text transform="translate(' + x + "," + (top - 6) + ') rotate(-35)" font-size="10" fill="' + MUTED + '" font-family="var(--font-sans)">' + esc(clipLabel(pick(c, lang), 92, 10)) + "<title>" + esc(pick(c, lang)) + "</title></text>");
+    });
+    rows.forEach(function (r, i) {
+      var y = top + ch * i;
+      out.push('<text x="' + (left - 8) + '" y="' + (y + 14) + '" text-anchor="end" font-size="11" fill="' + INK + '" font-family="var(--font-sans)">' + esc(clipLabel(pick(r, lang), left - 14, 11)) + "</text>");
+      cols.forEach(function (c, j) {
+        var s = ((spec.cells || [])[i] || [])[j] || "na";
+        var d = ((spec.details || [])[i] || [])[j] || "";
+        out.push('<rect x="' + (left + cw * j + 1) + '" y="' + (y + 1) + '" width="' + (cw - 2) + '" height="' + (ch - 2) + '" fill="' + col[s] + '" fill-opacity="' + (s === "na" ? 0.25 : s === "ok" ? 0.35 : 0.8) + '">' + tip("", pick(r, lang) + " × " + pick(c, lang) + "：" + (d || s)) + "</rect>");
+        if (mark[s]) out.push('<text x="' + (left + cw * j + cw / 2) + '" y="' + (y + 14) + '" text-anchor="middle" font-size="11" fill="' + (s === "ok" ? OK : SURFACE) + '" font-weight="700" pointer-events="none">' + mark[s] + "</text>");
+      });
+    });
+    return svgClose(f);
+  }
+
   var KINDS = {
+    gantt: gantt,
+    forest: forest,
+    "status-grid": statusGrid,
     bar: barChart,
     "grouped-bar": groupedBar,
     "stacked-bar": stackedBar,

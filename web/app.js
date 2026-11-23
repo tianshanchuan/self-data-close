@@ -1819,6 +1819,89 @@ function viewPipelineReport(pid, version, vs) {
   if (!st || st.loading || st.pid !== pid || st.version !== version || st.vs !== vs) return `<div class="report">${back}<h1 class="page-title">流水线总报告</h1><p class="empty-hint">正在读取…</p></div>`;
   if (st.error) return `<div class="report">${back}<h1 class="page-title">流水线总报告</h1><div class="error-board"><p>${esc(st.error)}</p></div></div>`;
   const r = st.data.report;
+  if (!r.stages) return viewPipelineReportV1(pid, version, vs); // 旧格式报告（schema 1）
+  const k = r.key || {};
+  const ST = { ok: "✓", warn: "!", fail: "✗" };
+  const V2 = { pass: "通过", warn: "关注", fail: "不通过", insufficient: "数据不足", done: "仅执行" };
+  const vcls = (v) => (v === "pass" ? "is-ok" : v === "fail" ? "is-err" : v === "warn" ? "is-warn" : "is-idle");
+  const chartBox = (spec) => (spec ? reportChartHTML(spec) : "");
+  const covers = (r.covers || []).map((c) => `<div class="report-kpi${c.good === true ? " good" : c.good === false ? " bad" : ""}"><div class="v">${esc(c.display)}</div><div class="l">${esc(c.label)}</div>${c.sub ? `<div class="s">${esc(c.sub)}</div>` : ""}</div>`).join("");
+  const anchor = (name) => `pr-node-${String(name).replace(/[^\w-]/g, "")}`;
+  const summary = (r.summary || []).map((x) => `<li>${esc(x.text)} ${x.refs.map((n) => `<a class="pr-ref" href="javascript:void 0" data-pr-jump="${anchor(n)}">${esc(n)}</a>`).join("")}</li>`).join("");
+  const band = (r.stages || []).map((s) => `<a class="pr-stage ${vcls(s.verdict)}" href="javascript:void 0" data-pr-jump="pr-stage-${esc(s.id)}"><b>${esc(s.title)}</b><span>${esc(V2[s.verdict] || s.verdict)} · ${esc(pfmt(s.duration_s))}</span><em>${esc(s.nodes.map((n) => n.name).join(" → "))}</em></a>`).join('<span class="pr-arrow">→</span>');
+  const stages = (r.stages || []).map((s, si) => {
+    const cards = s.nodes.map((n) => `
+      <article class="pr-node" id="${anchor(n.name)}">
+        <header><span class="pipe-verdict ${vcls(n.verdict)}">${esc(V2[n.verdict] || n.verdict || "—")}</span>
+          <h4>${esc(n.name)} · ${esc(n.jobTitle)}</h4>
+          <span class="muted">${esc(TRUST_ZH[n.trustLevel] || n.trustLevel || "—")} · ${esc(pfmt(n.duration_s))}</span>
+          ${n.runId ? `<a class="btn btn-quiet btn-sm" href="#/run/${esc(n.runId)}">节点报告</a>` : ""}</header>
+        <p class="pr-head">${esc(n.headline || (n.state ? "" : "未执行"))}</p>
+        ${n.metrics.length ? `<div class="pr-metrics">${n.metrics.map((m) => `<div class="${m.good === true ? "good" : m.good === false ? "bad" : ""}"><b>${esc(m.display)}</b><span>${esc(m.label)}</span></div>`).join("")}</div>` : ""}
+        ${n.summary ? `<details class="pr-interp"><summary>${esc(n.summary)}</summary><p>${esc(n.interpretation)}</p></details>` : ""}
+        ${n.charts.length ? `<div class="pr-charts${n.charts.length > 1 ? " two" : ""}">${n.charts.map(chartBox).join("")}</div>` : ""}
+        ${n.caveats.length || n.trust_issues.length ? `<p class="pr-foot">${n.caveats.length ? `注意：${esc(n.caveats.join("；"))}` : ""}${n.trust_issues.length ? `${n.caveats.length ? "<br>" : ""}可信度问题：${esc(n.trust_issues.join("、"))}` : ""}</p>` : ""}
+      </article>`).join("");
+    return `<section class="pr-stage-sec" id="pr-stage-${esc(s.id)}"><h3><span class="pipe-verdict ${vcls(s.verdict)}">${esc(V2[s.verdict] || s.verdict)}</span> 3.${si + 1} ${esc(s.title)} <span class="muted">${esc(pfmt(s.duration_s))}</span></h3>
+      <p class="pr-stage-sum"><b>阶段小结</b>${esc(s.summary)}</p>${cards}</section>`;
+  }).join("");
+  const ov = r.overview || {};
+  const selfc = (r.self_checks || []).map((s) => `<li class="trust-${esc(s.status)}"><span class="mark">${ST[s.status] || "—"}</span><b>${esc(s.label)}</b>：${esc(s.detail)}</li>`).join("");
+  const warns = (r.warnings || []).length
+    ? `<div class="table-wrap"><table class="table"><thead><tr><th>问题</th><th>级别</th><th>涉及节点</th><th>原因</th><th>怎么消除</th></tr></thead><tbody>${r.warnings.map((w) => `<tr><td>${esc(w.label)}</td><td class="${w.status === "fail" ? "err" : "warn"}">${w.status === "fail" ? "失败" : "警告"}</td><td>${esc(w.count)} 个：${esc(w.nodes.join("、"))}</td><td>${esc(w.sample || "")}</td><td>${esc(w.fix || "")}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="muted">各节点可信度检查没有警告。</p>`;
+  let cmpHTML;
+  const o = st.other && st.other.report;
+  if (o) {
+    const ok = o.key || {};
+    const row = (lab, a, b) => `<tr><td>${esc(lab)}</td><td>${esc(a == null ? "—" : a)}</td><td>${esc(b == null ? "—" : b)}</td><td class="num">${typeof a === "number" && typeof b === "number" ? esc((b - a).toFixed(4)) : ""}</td></tr>`;
+    const spec = { kind: "grouped-bar", title: `v${st.vs} vs v${version}`, categories: ["整体 Δ", "微调 mAP50", "基线 mAP50"], series: [{ name: `v${st.vs}`, values: [ok.delta || 0, ok.map50_ft || 0, ok.map50_bl || 0] }, { name: `v${version}`, values: [k.delta || 0, k.map50_ft || 0, k.map50_bl || 0], color: "var(--chart-2)" }], digits: 4 };
+    cmpHTML = `<p>对比 v${esc(st.vs)}（实例 #${esc(o.instance.id)}）→ v${esc(version)}（实例 #${esc(r.instance.id)}）${ok.experiment_key && ok.experiment_key === k.experiment_key ? "：<b>同一组实验的复现</b>" : ""}</p>${chartBox(spec)}
+      <div class="table-wrap"><table class="table"><thead><tr><th>指标</th><th>v${esc(st.vs)}</th><th>v${esc(version)}</th><th class="num">变化</th></tr></thead><tbody>${row("整体 ΔmAP50", ok.delta, k.delta)}${row("微调 mAP50", ok.map50_ft, k.map50_ft)}${row("基线 mAP50", ok.map50_bl, k.map50_bl)}${row("门禁", ok.gate_passed == null ? null : ok.gate_passed ? "通过" : "不通过", k.gate_passed == null ? null : k.gate_passed ? "通过" : "不通过")}</tbody></table></div>`;
+  } else if (r.compare) {
+    const cm = r.compare;
+    cmpHTML = `<p>上一次：实例 #${esc(cm.prev_instance)}${cm.note ? ` —— ${esc(cm.note)}` : ""}</p>${chartBox(ov.compare)}
+      <div class="table-wrap"><table class="table"><thead><tr><th>指标</th><th>上一次</th><th>本次</th><th class="num">变化</th></tr></thead><tbody>${cm.rows.map((x) => `<tr><td>${esc(x.field)}</td><td>${esc(x.prev == null ? "—" : x.prev)}</td><td>${esc(x.cur == null ? "—" : x.cur)}</td><td class="num">${esc(x.change == null ? "" : x.change)}</td></tr>`).join("")}</tbody></table></div>
+      <p>新出现的警告：${esc(cm.new_warnings.join("、") || "无")}；已消除的警告：${esc(cm.cleared_warnings.join("、") || "无")}</p>`;
+  } else cmpHTML = `<p class="muted">这是该工作流的第一份报告，没有可对比的上一次运行。</p>`;
+  const actions = (r.actions || []).map((x) => `<li><span class="pr-p p${esc(x.p)}">P${esc(x.p)}</span><b>${esc(x.text)}</b><br><span class="muted">依据：${esc(x.basis)}</span></li>`).join("");
+  const appendix = (r.nodes || []).map((n, i) => `<tr><td class="num">${i + 1}</td><td>${esc(n.name)}</td><td><code>${esc(n.jobId)}</code></td><td>${esc(P_STATE[n.state] || n.state || "未执行")}</td><td class="num">${esc(pfmt(n.duration_s))}</td><td>${esc(V2[n.verdict] || n.verdict || "—")}</td><td>${esc(TRUST_ZH[n.trustLevel] || n.trustLevel || "—")}</td><td>${n.runId ? `<a href="#/run/${esc(n.runId)}"><code>${esc(n.runId)}</code></a>` : "—"}</td><td>${esc((n.assets || []).map((a) => `${a.node} v${a.version}`).join("、") || "—")}</td></tr>`).join("");
+  const sup = st.data.supersededBy ? `<p class="callout warn">本报告已被 v${esc(st.data.supersededBy)} 取代（同一实例重新生成过）。<a href="#/pipeline/${esc(pid)}/${esc(st.data.supersededBy)}">打开 v${esc(st.data.supersededBy)}</a></p>` : "";
+  const toc = ["一、执行摘要", "二、过程总览", "三、分阶段结论", "四、跨节点汇总", "五、可信度与风险", "六、与上一次对比", "七、下一步行动", "附录"].map((t, i) => `<a href="javascript:void 0" data-pr-jump="pr-sec-${i + 1}">${esc(t)}</a>`).join("");
+  return `<div class="report pipe-report pr2">${back}
+    <section class="pr-cover pr-${esc(r.verdict)}">
+      <div class="pr-cover-top"><span class="pipe-verdict ${vcls(r.verdict)} big">${esc(r.verdict_zh)}</span>
+        <h1 class="page-title">流水线总报告 v${esc(version)} · ${esc(r.workflow)} · 实例 #${esc(r.instance.id)}</h1></div>
+      <p class="pr-lead">${esc(r.headline)}</p>
+      <p class="muted">实例${esc(P_STATE[r.instance.state] || r.instance.state)} · ${esc(r.instance.startTime || "")} → ${esc(r.instance.endTime || "—")} · 生成于 ${esc(r.generatedAt)} · ${r.lake && r.lake.ok ? "已入湖" : "未入湖"}${r.instance.note ? ` · ${esc(r.instance.note)}` : ""}</p>
+      <div class="report-kpis">${covers}</div>
+      <div class="pr-actions-bar"><a class="btn btn-primary btn-sm" href="/api/projects/${esc(pid)}/pipeline-reports/${esc(version)}/bundle.zip">下载 Markdown + 图表（zip）</a>
+        <a class="btn btn-quiet btn-sm" href="${esc(st.data.md)}" download="pipeline-report-v${esc(version)}.md">仅 Markdown</a>
+        ${st.data.runId ? `<a class="btn btn-quiet btn-sm" href="#/run/${esc(st.data.runId)}">报告节点运行</a>` : ""}</div>
+      <nav class="pr-toc">${toc}</nav>
+    </section>
+    ${sup}
+    <h2 class="section-title" id="pr-sec-1">一、执行摘要</h2><ul class="pr-summary">${summary}</ul>
+    <h2 class="section-title" id="pr-sec-2">二、过程总览</h2><div class="pr-band">${band}</div>${chartBox(ov.timeline)}
+    <h2 class="section-title" id="pr-sec-3">三、分阶段结论</h2>${stages}
+    <h2 class="section-title" id="pr-sec-4">四、跨节点汇总</h2>
+      ${ov.delta ? `<p class="muted">整体、各切片、各退化域的 Δ 放在同一坐标上：区间整体在 0 左侧 = 显著变差；浅色带 = 门禁非劣性容忍区。</p>${chartBox(ov.delta)}` : ""}
+      ${ov.trend ? chartBox(ov.trend) : `<p class="muted">历次运行趋势：至少两份有评测结果的报告后显示。</p>`}
+      ${chartBox(ov.trust)}
+    <h2 class="section-title" id="pr-sec-5">五、可信度与风险</h2><h3 class="pipe-sub">报告自检</h3><ul class="pipe-checks">${selfc}</ul><h3 class="pipe-sub">节点可信度问题（去重合并）</h3>${warns}
+    <h2 class="section-title" id="pr-sec-6">六、与${o ? "所选报告" : "上一次运行"}对比</h2>${cmpHTML}
+    <h2 class="section-title" id="pr-sec-7">七、下一步行动</h2>${actions ? `<ol class="pr-todo">${actions}</ol>` : `<p class="muted">没有需要处理的行动项。</p>`}
+    <h2 class="section-title" id="pr-sec-8">附录 · 节点明细</h2>
+    <div class="table-wrap"><table class="table"><thead><tr><th class="num">#</th><th>节点</th><th>作业</th><th>状态</th><th class="num">耗时</th><th>判定</th><th>可信度</th><th>运行</th><th>产物版本</th></tr></thead><tbody>${appendix}</tbody></table></div>
+    <p class="muted" style="margin-top:var(--sp-4)">入湖：${esc((r.lake && r.lake.note) || "—")}</p>
+  </div>`;
+}
+function viewPipelineReportV1(pid, version, vs) {
+  const st = state.pipeReport;
+  const back = `<p class="crumb"><a href="#/data/${esc(pid)}">← 项目台账 · 编排流水线</a></p>`;
+  if (!st || st.loading || st.pid !== pid || st.version !== version || st.vs !== vs) return `<div class="report">${back}<h1 class="page-title">流水线总报告</h1><p class="empty-hint">正在读取…</p></div>`;
+  if (st.error) return `<div class="report">${back}<h1 class="page-title">流水线总报告</h1><div class="error-board"><p>${esc(st.error)}</p></div></div>`;
+  const r = st.data.report;
   const k = r.key || {};
   const c = r.counts || {};
   const ST = { ok: "✓", warn: "!", fail: "✗" };
@@ -3718,6 +3801,12 @@ function bindViewEvents() {
   );
   main.querySelectorAll("[data-orch-run]").forEach((b) => b.addEventListener("click", () => runOrchestration(b.dataset.orchRun, b.dataset.orchName)));
   bindPipeEvents(main);
+  main.querySelectorAll("[data-pr-jump]").forEach((a) =>
+    a.addEventListener("click", () => {
+      const el = document.getElementById(a.dataset.prJump);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    })
+  );
   main.querySelectorAll("[data-orch-goto]").forEach((a) =>
     a.addEventListener("click", () => {
       state.orch.instance = a.dataset.orchGoto;
