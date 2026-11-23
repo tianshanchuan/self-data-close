@@ -1950,3 +1950,72 @@ a.orch-strip:hover { text-decoration: underline; }
 .case-panel h3 { margin: 0; font-size: var(--fs-ui); } .case-panel h4 { font-size: var(--fs-label); margin: var(--sp-3) 0 var(--sp-1); }
 .case-panel .code-view { max-height: 360px; overflow: auto; background: var(--log-bg); color: var(--log-ink); padding: var(--sp-3); border-radius: var(--r-ctl); font: var(--fs-micro)/1.6 var(--font-mono); white-space: pre-wrap; }
 .code-input { font: var(--fs-micro)/1.6 var(--font-mono); margin-top: var(--sp-2); }
+
+.edit-on { font-size: var(--fs-label); color: var(--warn); font-weight: 600; }
+
+/* ── dbt 用例页（重做：分组列表 + 状态点 + 行内展开；不用宽表）── */
+.dbtc { max-width: var(--content-max); }
+.dbtc-head h1 { font-size: clamp(22px, 3vw, var(--fs-h1)); line-height: 1.25; margin: var(--sp-2) 0 var(--sp-1); }
+.dbtc-head h1.is-bad { color: var(--err); }
+.dbtc-sub { color: var(--muted); font-size: var(--fs-label); margin: 0 0 var(--sp-5); }
+.dbtc-sub code { font-size: var(--fs-micro); }
+.dbtc-bar { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-2) 0 var(--sp-3); background: var(--paper); border-bottom: 1px solid var(--line); }
+.dbtc-bar select { max-width: 220px; }
+.dbtc-q { width: 220px; min-width: 0; }
+.segs { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--r-ctl); overflow: hidden; }
+.seg { border: 0; background: transparent; padding: 4px 10px; font-size: var(--fs-label); color: var(--ink-soft); cursor: pointer; display: inline-flex; gap: 6px; align-items: baseline; }
+.seg + .seg { border-left: 1px solid var(--line); }
+.seg span { font: var(--fs-micro)/1 var(--font-mono); color: var(--muted); }
+.seg.is-on { background: var(--ink); color: var(--paper); }
+.seg.is-on span { color: var(--paper); opacity: .7; }
+.dbtc-running { font-size: var(--fs-label); color: var(--signal); margin: var(--sp-2) 0 0; }
+.dbtc-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--fs-micro); color: var(--ink-soft); margin: var(--sp-3) 0 var(--sp-1); }
+.dbtc-legend > span:not(.cdot):not(.muted) { font-family: var(--font-mono); }
+.cgroup { margin-top: var(--sp-5); }
+.cgroup h3 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-ui); font-weight: 600; margin: 0 0 var(--sp-1); padding-bottom: 4px; border-bottom: 1px solid var(--line-strong); }
+.cgroup h3 > span:first-child { font-family: var(--font-mono); font-size: var(--fs-label); }
+.cgroup-n { font-size: var(--fs-micro); color: var(--muted); font-weight: 400; }
+.cgroup ul { list-style: none; margin: 0; padding: 0; }
+.crow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--sp-1) var(--sp-4); padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.crow:hover { background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.crow.is-off .crow-main { opacity: .5; }
+.crow-main { min-width: 0; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; color: var(--ink); display: flex; flex-direction: column; gap: 2px; }
+.crow-name { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.crow-name code { font: 500 var(--fs-label)/1.4 var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.crow-main:hover code { text-decoration: underline; text-underline-offset: 3px; }
+.crow-doc { font-size: var(--fs-micro); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crow-dots { display: inline-flex; align-items: center; gap: 5px; }
+.crow-ops { display: inline-flex; gap: 4px; }
+.cdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--line-strong); background: transparent; flex: none; }
+a.cdot:hover { transform: scale(1.25); }
+.cdot.is-ok { background: var(--ok); border-color: var(--ok); }
+.cdot.is-err { background: var(--err); border-color: var(--err); }
+.cdot.is-warn { background: var(--warn); border-color: var(--warn); }
+.cdot.is-legacy { border-style: dashed; }
+.cdot-sep { width: 1px; height: 12px; background: var(--line-strong); margin: 0 2px; }
+.tag { font: 500 11px/1.6 var(--font-sans); padding: 0 6px; border-radius: 3px; color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+.tag.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.tag.is-custom { color: var(--signal); border-color: color-mix(in srgb, var(--signal) 40%, var(--line)); }
+.tag.is-off { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--line)); }
+.crow-detail { grid-column: 1 / -1; padding: var(--sp-3) 0 var(--sp-2); }
+.crow.is-open { background: var(--surface); }
+.cdet-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--fs-micro); color: var(--muted); }
+.cdet-doc { font-size: var(--fs-label); margin: var(--sp-2) 0; max-width: var(--measure); }
+.cdet-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--sp-5); margin-top: var(--sp-2); }
+.cdet-grid h4 { font-size: var(--fs-micro); color: var(--muted); font-weight: 600; margin: 0 0 6px; }
+.cdet-code { margin: 0; max-height: 300px; overflow: auto; background: var(--log-bg); color: var(--log-ink); padding: var(--sp-3); border-radius: var(--r-ctl); font: 12px/1.6 var(--font-mono); white-space: pre-wrap; word-break: break-word; }
+.cdet-grid details { margin-top: var(--sp-2); font-size: var(--fs-micro); }
+.cdet-grid summary { cursor: pointer; color: var(--ink-soft); }
+.cdet-runs { list-style: none; margin: 0; padding: 0; font-size: var(--fs-label); }
+.cdet-runs li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.dbtc-foot { font-size: var(--fs-micro); color: var(--muted); margin-top: var(--sp-6); max-width: var(--measure); }
+@media (max-width: 760px) {
+  .crow { grid-template-columns: minmax(0, 1fr) auto; }
+  .crow-dots { grid-column: 1; }
+  .cdet-grid { grid-template-columns: 1fr; }
+  .dbtc-q { width: 100%; }
+}
+
+.dbtc-bar { position: static; }
+.crow-name code { white-space: pre; }
+.cgroup h3 > span:first-child { font-family: var(--font-sans); font-size: var(--fs-ui); }

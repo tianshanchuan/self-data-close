@@ -1730,72 +1730,132 @@ function caseStatusChip(r) {
   const [zh, cls] = CASE_ST[r.status] || [r.status, ""];
   return `<a class="case-chip ${cls}" href="#/run/${esc(r.runId)}" title="${esc(`${r.node} · ${r.scope} · 用例版本 ${r.version || "—"} · ${fmtDateTime(r.at)}`)}">${esc(zh)}${r.failures ? ` ${esc(r.failures)}` : ""}</a>`;
 }
+// 用例的可读标签：列级断言名字很长（source_not_null_iceberg_raw_dataset_manifest_image_id），展示为「not_null · image_id」
+function caseLabel(c) {
+  if (c.kind !== "generic") return c.id;
+  const [, tab, col] = ((c.targets || [])[0] || "").split(".");
+  return `${tab || ""}${col ? "." + col : ""}  ${c.test || "test"}`;
+}
+function caseGroupKey(c) {
+  if (c.origin === "custom") return "自定义用例";
+  if (c.kind === "singular") return "SQL 断言 · 跨表与方法学";
+  const sch = ((c.targets || [])[0] || "").split(".")[0];
+  return { iceberg_raw: "列级断言 · raw 数据集表", iceberg_staging: "列级断言 · staging 聚合表", iceberg_marts: "列级断言 · marts 闭环表" }[sch] || "列级断言";
+}
+const CASE_DOT = { pass: "ok", fail: "err", error: "err", warn: "warn", skipped: "warn" };
+function caseDot(r, label) {
+  if (!r) return `<span class="cdot is-none" title="${esc(label)}：本实例没有这条用例的记录"></span>`;
+  const [zh] = CASE_ST[r.status] || [r.status];
+  return `<a class="cdot is-${CASE_DOT[r.status] || "none"}" href="#/run/${esc(r.runId)}" title="${esc(`${label}：${zh}${r.failures ? `（${r.failures} 行违规）` : ""} · ${r.scope} · 用例版本 ${r.version || "—"} · ${fmtDateTime(r.at)}`)}"></a>`;
+}
 function viewDbtCases(pid, instance) {
   const st = state.dbtCases;
   const back = `<p class="crumb"><a href="#/stage/storage">← 存储与湖仓</a>${instance ? ` · <a href="#/data/${esc(pid)}">编排流水线</a>` : ""}</p>`;
-  if (!st || st.loading) return `<div class="report">${back}<h1 class="page-title">dbt 用例管理</h1><p class="empty-hint">正在读取用例目录…</p></div>`;
-  if (st.error) return `<div class="report">${back}<h1 class="page-title">dbt 用例管理</h1><div class="error-board"><p>${esc(st.error)}</p></div></div>`;
+  if (!st || st.loading) return `<div class="dbtc">${back}<h1 class="page-title">dbt 用例</h1><p class="empty-hint">正在读取用例目录…</p></div>`;
+  if (st.error) return `<div class="dbtc">${back}<h1 class="page-title">dbt 用例</h1><div class="error-board"><p>${esc(st.error)}</p></div></div>`;
   const d = st.data;
-  // 门禁列：实例视图列出该实例的全部 dbt 门禁节点（旧格式报告没有逐条结果时整列标注）；不限实例时按出现过的节点
   const gateNodes = d.gateNodes && d.gateNodes.length ? d.gateNodes : [...new Set(d.cases.flatMap((c) => c.runs.filter((r) => r.mode === "gate").map((r) => r.node)))].map((n) => ({ name: n, perCase: true }));
-  const nodes = gateNodes.map((g) => g.name);
+  const latest = (c) => c.runs[0];
+  const failing = d.cases.filter((c) => latest(c) && /fail|error/.test(latest(c).status));
   const f = st.filter || "all";
-  const shown = d.cases.filter((c) => f === "all" || (f === "fail" ? c.runs[0] && /fail|error/.test(c.runs[0].status) : f === "custom" ? c.origin === "custom" : f === "singular" ? c.kind === "singular" : f === "generic" ? c.kind === "generic" : f === "disabled" ? !c.enabled : true));
-  const instOpts = [`<option value="">不限实例（最近 6 次门禁 / 执行）</option>`].concat((st.instances || []).map((x) => `<option value="${esc(x.id)}"${String(x.id) === String(instance) ? " selected" : ""}>#${esc(x.id)} · ${esc(ORCH_STATE_LABEL[x.state] || x.state)} · ${esc(String(x.startTime || "").slice(5, 16))}</option>`)).join("");
-  const rows = shown.map((c) => {
-    const gate = (node) => caseStatusChip(c.runs.find((r) => r.mode === "gate" && r.node === node));
+  const shown = d.cases.filter((c) => f === "all" || (f === "fail" ? failing.includes(c) : f === "custom" ? c.origin === "custom" : f === "disabled" ? !c.enabled : f === "stale" ? c.stale : true));
+  // 头部结论：用一句话说清本实例的门禁状态（最显眼的元素）
+  const perNode = gateNodes.map((g) => {
+    if (g.perCase === false) return { g, text: "只有汇总结果（升级前运行）" };
+    const rs = d.cases.map((c) => c.runs.find((r) => r.mode === "gate" && r.node === g.name)).filter(Boolean);
+    if (!rs.length) return { g, text: "未执行" };
+    const bad = rs.filter((r) => /fail|error/.test(r.status)).length;
+    return { g, bad, text: bad ? `${bad} 条失败` : `${rs.length} 条全部通过` };
+  });
+  const anyBad = failing.length > 0;
+  const headline = instance
+    ? anyBad ? `实例 #${instance}：${failing.length} 条用例最近一次执行失败` : `实例 #${instance}：门禁用例没有失败`
+    : anyBad ? `${failing.length} 条用例最近一次执行失败` : "最近的门禁用例没有失败";
+  const instOpts = [`<option value="">不限实例</option>`].concat((st.instances || []).map((x) => `<option value="${esc(x.id)}"${String(x.id) === String(instance) ? " selected" : ""}>#${esc(x.id)} · ${esc(ORCH_STATE_LABEL[x.state] || x.state)} · ${esc(String(x.startTime || "").slice(5, 16))}</option>`)).join("");
+  const counts = { all: d.cases.length, fail: failing.length, custom: d.cases.filter((c) => c.origin === "custom").length, disabled: d.cases.filter((c) => !c.enabled).length, stale: d.cases.filter((c) => c.stale).length };
+  const seg = [["all", "全部"], ["fail", "失败"], ["custom", "自定义"], ["disabled", "已停用"], ["stale", "用例已变更"]]
+    .filter(([k]) => k === "all" || counts[k] > 0 || k === f)
+    .map(([k, l]) => `<button type="button" class="seg${f === k ? " is-on" : ""}" data-case-filter="${k}">${l}<span>${counts[k]}</span></button>`).join("");
+  // 分组：按检查对象（表）分组，组内按名字排序
+  const groups = new Map();
+  for (const c of shown) {
+    const k = caseGroupKey(c);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(c);
+  }
+  const RANK = ["自定义用例", "SQL 断言 · 跨表与方法学", "列级断言 · raw 数据集表", "列级断言 · staging 聚合表", "列级断言 · marts 闭环表"];
+  const order = [...groups.keys()].sort((a, b) => (RANK.indexOf(a) + 1 || 99) - (RANK.indexOf(b) + 1 || 99));
+  const detail = st.detail || {};
+  const rowHTML = (c) => {
     const single = c.runs.find((r) => r.mode === "single");
-    return `<tr class="${c.enabled ? "" : "is-disabled"}">
-      <td><button class="link-btn" type="button" data-case-open="${esc(c.id)}"><code>${esc(c.id)}</code></button>
-        <div class="muted case-doc">${esc((c.doc || "").split("\n")[0].slice(0, 90))}</div></td>
-      <td>${c.kind === "singular" ? "SQL 断言" : `列级 · ${esc(c.test || "")}`}${c.origin === "custom" ? ` <span class="chip">自定义</span>` : ""}</td>
-      <td class="case-targets">${esc((c.targets || []).join("、"))}</td>
-      <td>${c.scoped === null ? `<span class="muted" title="闭环 marts 表没有数据集版本列，按业务键整表断言">不适用</span>` : c.scoped ? "按版本" : `<span class="warn-text" title="检查的是带版本的表，但没有限定版本：会检查所有版本">全量</span>`}</td>
-      <td>${c.enabled ? "启用" : `<span class="err-text" title="${esc(`${(c.disabled || {}).reason || ""} · ${(c.disabled || {}).by || ""} · ${fmtDateTime((c.disabled || {}).at)}`)}">停用</span>`}</td>
-      ${gateNodes.map((g) => `<td class="num">${g.perCase === false ? `<span class="muted" title="该节点运行时门禁还没有逐条记录（升级前的版本），只有汇总结果">汇总</span>` : gate(g.name)}</td>`).join("")}
-      <td class="num">${caseStatusChip(single)}</td>
-      <td><code class="muted" title="用例定义的 sha1">${esc(c.version)}</code>${c.stale ? ` <span class="warn-text" title="本实例的执行记录用的是旧版本用例">已变更</span>` : ""}</td>
-      <td class="case-ops">
-        <button class="btn btn-quiet btn-xs" type="button" data-case-run="${esc(c.id)}"${d.runningCase ? " disabled" : ""}>单独执行</button>
-        ${c.origin === "custom" ? `<button class="btn btn-quiet btn-xs" type="button" data-case-toggle="${esc(c.id)}" data-enable="${c.enabled ? "0" : "1"}"${d.devMode ? "" : " disabled title=\"开发模式（SDC_DEV_MODE=1）才能停用 / 启用\""}>${c.enabled ? "停用" : "启用"}</button>` : `<button class="btn btn-quiet btn-xs" type="button" disabled title="内置用例禁止停用">内置</button>`}
-      </td></tr>`;
+    const open = st.open === c.id;
+    const dots = gateNodes.map((g) => (g.perCase === false ? `<span class="cdot is-legacy" title="${esc(g.name)}：升级前运行，只有汇总结果"></span>` : caseDot(c.runs.find((r) => r.mode === "gate" && r.node === g.name), g.name))).join("")
+      + `<span class="cdot-sep"></span>` + caseDot(single, "单独执行");
+    const scope = c.scoped === null ? "" : c.scoped ? `<span class="tag">按版本</span>` : `<span class="tag is-warn" title="检查的是带版本的表，但没有限定版本">全量</span>`;
+    const dt = detail[c.id];
+    return `<li class="crow${c.enabled ? "" : " is-off"}${open ? " is-open" : ""}" data-search="${esc((c.id + " " + (c.doc || "") + " " + (c.targets || []).join(" ")).toLowerCase())}">
+      <button type="button" class="crow-main" data-case-open="${esc(c.id)}" aria-expanded="${open}">
+        <span class="crow-name"><code title="${esc(c.id)}">${esc(caseLabel(c))}</code>${c.origin === "custom" ? `<span class="tag is-custom">自定义</span>` : ""}${scope}${c.enabled ? "" : `<span class="tag is-off">已停用</span>`}${c.stale ? `<span class="tag is-warn" title="本实例的执行记录用的是旧版用例">已变更</span>` : ""}</span>
+        <span class="crow-doc">${esc((c.doc || "").split("\n")[0])}</span>
+      </button>
+      <span class="crow-dots" aria-label="门禁节点与单独执行结果">${dots}</span>
+      <span class="crow-ops">
+        <button class="btn btn-quiet btn-xs" type="button" data-case-run="${esc(c.id)}"${d.runningCase ? " disabled" : ""}>执行</button>
+        ${c.origin === "custom" && d.devMode ? `<button class="btn btn-quiet btn-xs" type="button" data-case-toggle="${esc(c.id)}" data-enable="${c.enabled ? "0" : "1"}">${c.enabled ? "停用" : "启用"}</button>` : ""}
+      </span>
+      ${open ? `<div class="crow-detail">${dt ? caseDetailHTML(dt, c, gateNodes) : `<p class="muted">正在读取…</p>`}</div>` : ""}
+    </li>`;
+  };
+  const groupsHTML = order.map((k) => {
+    const list = groups.get(k).sort((a, b) => caseLabel(a).localeCompare(caseLabel(b)));
+    const bad = list.filter((c) => failing.includes(c)).length;
+    return `<section class="cgroup"><h3><span>${esc(k)}</span><span class="cgroup-n">${list.length} 条${bad ? ` · <b class="err-text">${bad} 失败</b>` : ""}</span></h3><ul>${list.map(rowHTML).join("")}</ul></section>`;
   }).join("");
-  const filters = [["all", "全部"], ["fail", "最近失败"], ["singular", "SQL 断言"], ["generic", "列级断言"], ["custom", "自定义"], ["disabled", "已停用"]]
-    .map(([k, l]) => `<button class="btn btn-quiet btn-sm${f === k ? " is-active" : ""}" type="button" data-case-filter="${k}">${l}</button>`).join("");
-  const cnt = { all: d.cases.length, on: d.cases.filter((c) => c.enabled).length, custom: d.cases.filter((c) => c.origin === "custom").length, unscoped: d.cases.filter((c) => c.scoped === false).length };
-  return `<div class="report dbt-cases">${back}
-    <h1 class="page-title">dbt 用例管理${instance ? ` · 实例 #${esc(instance)}` : ""}</h1>
-    <p class="page-lead">用例集版本 <code>${esc(d.suiteVersion)}</code> · ${cnt.all} 条用例（启用 ${cnt.on}，自定义 ${cnt.custom}${cnt.unscoped ? `，<span class="warn-text">带版本的表却未限定版本 ${cnt.unscoped}</span>` : ""}）。用例集是全局的；下表的执行结果按所选实例筛选：门禁节点各一列，外加本实例里的单独执行。</p>
-    <div class="orch-bar">
-      <label class="orch-field">实例 <select data-case-inst>${instOpts}</select></label>
-      <div class="track-filter">${filters}</div>
+  const legend = gateNodes.map((g) => `<span>${esc(g.name)}</span>`).join("") + `<span>单独执行</span>`;
+  return `<div class="dbtc">${back}
+    <header class="dbtc-head">
+      <h1 class="${anyBad ? "is-bad" : ""}">${esc(headline)}</h1>
+      <p class="dbtc-sub">${d.cases.length} 条用例 · 用例集版本 <code>${esc(d.suiteVersion)}</code>${perNode.length ? " · " + perNode.map((x) => `${esc(x.g.name)} <span class="${x.bad ? "err-text" : ""}">${esc(x.text)}</span>`).join(" · ") : ""}</p>
+    </header>
+    <div class="dbtc-bar">
+      <select class="input" data-case-inst aria-label="实例">${instOpts}</select>
+      <div class="segs" role="tablist">${seg}</div>
+      <input class="input dbtc-q" type="search" placeholder="搜用例名、说明或表" data-case-q value="${esc(st.q || "")}">
       <span class="orch-spacer"></span>
-      <button class="btn btn-primary btn-sm" type="button" data-case-new${d.devMode ? "" : " disabled title=\"开发模式（SDC_DEV_MODE=1）才能新增用例\""}>新增用例</button>
+      ${d.alwaysEdit ? "" : d.devMode
+        ? `<span class="edit-on" title="30 分钟后自动关闭">编辑中 · ${esc(new Date(d.editUntil).toLocaleTimeString("zh-CN", { hour12: false }).slice(0, 5))} 前</span><button class="btn btn-quiet btn-sm" type="button" data-case-edit="0">结束编辑</button>`
+        : `<button class="btn btn-quiet btn-sm" type="button" data-case-edit="1">开启编辑</button>`}
+      <button class="btn btn-primary btn-sm" type="button" data-case-new${d.devMode ? "" : " disabled title=\"先点「开启编辑」\""}>新增用例</button>
     </div>
-    ${d.runningCase ? `<p class="callout">有一条用例正在执行（<a href="#/run/${esc(d.runningCase)}">查看</a>），完成后结果自动出现在表里。</p>` : ""}
-    <div class="table-wrap"><table class="table case-table"><thead><tr><th>用例</th><th>类型</th><th>检查对象</th><th>作用域</th><th>状态</th>
-      ${gateNodes.map((g) => `<th class="num" title="${esc(g.runId ? `运行 ${g.runId}${g.suiteVersion ? ` · 用例集 ${g.suiteVersion}` : ""}` : "该节点在本实例里没有运行")}">${esc(g.name)}</th>`).join("")}<th class="num">单独执行</th><th>用例版本</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="9" class="muted">没有符合筛选的用例</td></tr>`}</tbody></table></div>
-    ${st.open ? `<div class="case-panel" data-case-panel>正在读取 ${esc(st.open)}…</div>` : ""}
-    <p class="muted" style="margin-top:var(--sp-4)">规则：内置用例只能看、不能停；自定义用例停用必须写原因，记录在 <code>dbt/case_state.json</code>（随 git 提交），门禁报告逐条列出停用项。单独执行固定为探索级，不替代门禁、不改变实例总判定。新增用例写入 <code>dbt/tests/custom/</code>，保存前强制试跑，未提交 git 前跑出的门禁为探索级。</p>
+    ${d.runningCase ? `<p class="dbtc-running">一条用例正在执行 · <a href="#/run/${esc(d.runningCase)}">看日志</a></p>` : ""}
+    <div class="dbtc-legend"><span class="muted">每行右侧的点，从左到右：</span>${legend}<span class="cdot is-ok"></span>通过<span class="cdot is-err"></span>失败<span class="cdot is-none"></span>无记录</div>
+    ${groupsHTML || `<p class="empty-hint">没有符合条件的用例。</p>`}
+    <p class="dbtc-foot">内置用例只能看、不能停。自定义用例停用要写原因，记在 <code>dbt/case_state.json</code>，门禁报告会逐条列出。单独执行是探索级，不替代门禁。新增用例写到 <code>dbt/tests/custom/</code>，提交 git 前跑出的门禁是探索级。</p>
   </div>`;
 }
+function caseDetailHTML(c, meta, gateNodes) {
+  const runs = meta.runs || [];
+  return `<div class="cdet-meta"><span><code>${esc(c.id)}</code></span><span>${esc(c.path)}</span><span>版本 <code>${esc(c.version)}</code></span><span>检查 ${esc((c.targets || []).join("、") || "—")}</span></div>
+    ${c.doc ? `<p class="cdet-doc">${esc(c.doc)}</p>` : ""}
+    <div class="cdet-grid">
+      <div><h4>${c.kind === "singular" ? "SQL" : "定义（sources.yml）"}</h4><pre class="cdet-code">${esc(c.code)}</pre>
+        ${c.compiled ? `<details><summary>编译后在 Trino 上执行的 SQL</summary><pre class="cdet-code">${esc(c.compiled)}</pre></details>` : ""}</div>
+      <div><h4>执行记录</h4>${runs.length ? `<ol class="cdet-runs">${runs.map((r) => `<li><span class="cdot is-${CASE_DOT[r.status] || "none"}"></span><b>${esc((CASE_ST[r.status] || [r.status])[0])}</b>${r.failures ? ` · ${esc(r.failures)} 行违规` : ""}<span class="muted"> ${esc(r.node)} · ${esc(r.scope)} · ${esc(fmtDateTime(r.at))}</span>${r.version && r.version !== c.version ? ` <span class="tag is-warn">旧版用例</span>` : ""} <a href="#/run/${esc(r.runId)}">日志</a></li>`).join("")}</ol>` : `<p class="muted">本实例还没有这条用例的执行记录。</p>`}</div>
+    </div>`;
+}
 async function openDbtCase(id) {
-  state.dbtCases.open = id;
+  const st = state.dbtCases;
+  st.open = st.open === id ? null : id;
+  st.detail = st.detail || {};
   renderView();
-  const box = document.querySelector("[data-case-panel]");
+  if (!st.open || st.detail[id]) return;
   try {
     const { case: c } = await getJSON(`/api/dbt/cases/${encodeURIComponent(id)}`);
-    const runs = ((state.dbtCases.data.cases.find((x) => x.id === id) || {}).runs || []);
-    box.innerHTML = `<div class="case-panel-head"><h3><code>${esc(c.id)}</code></h3><span class="muted">${esc(c.path)} · 版本 ${esc(c.version)}</span><span class="orch-spacer"></span><button class="btn btn-quiet btn-xs" type="button" data-case-close>关闭</button></div>
-      ${c.doc ? `<p class="case-doc-full">${esc(c.doc)}</p>` : ""}
-      <h4>${c.kind === "singular" ? "SQL 源码" : "用例定义（sources.yml）"}</h4><pre class="code-view">${esc(c.code)}</pre>
-      ${c.compiled ? `<h4>编译后 SQL（最近一次门禁 / 执行）</h4><pre class="code-view">${esc(c.compiled)}</pre>` : ""}
-      <h4>执行记录${state.dbtCases.instance ? `（实例 #${esc(state.dbtCases.instance)}）` : "（最近）"}</h4>
-      ${runs.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>节点</th><th>结果</th><th class="num">违规行</th><th>数据范围</th><th>用例版本</th><th>用例集版本</th><th>运行</th></tr></thead><tbody>${runs.map((r) => `<tr><td>${esc(fmtDateTime(r.at))}</td><td>${esc(r.node)}</td><td>${caseStatusChip(r)}</td><td class="num">${esc(r.failures ?? "—")}</td><td>${esc(r.scope)}</td><td><code>${esc(r.version || "—")}</code>${r.version && r.version !== c.version ? ' <span class="warn-text">旧版</span>' : ""}</td><td><code>${esc(r.suiteVersion || "—")}</code></td><td><a href="#/run/${esc(r.runId)}">${esc(r.runId.slice(0, 8))}</a></td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">还没有执行记录。</p>`}`;
-    box.querySelector("[data-case-close]").onclick = () => { state.dbtCases.open = null; renderView(); };
+    st.detail[id] = c;
   } catch (e) {
-    box.textContent = "读取失败：" + e.message;
+    st.detail[id] = { id, path: "", version: "", code: "读取失败：" + e.message };
   }
+  if (st.open === id) renderView();
 }
 async function runDbtCase(id) {
   const st = state.dbtCases;
@@ -1863,16 +1923,38 @@ async function newDbtCase() {
 }
 function bindDbtCases(root) {
   const st = state.dbtCases;
-  if (!st || !root.querySelector(".dbt-cases")) return;
+  if (!st || !root.querySelector(".dbtc")) return;
   root.querySelectorAll("[data-case-filter]").forEach((b) => b.addEventListener("click", () => { st.filter = b.dataset.caseFilter; renderView(); }));
   root.querySelectorAll("[data-case-open]").forEach((b) => b.addEventListener("click", () => openDbtCase(b.dataset.caseOpen)));
   root.querySelectorAll("[data-case-run]").forEach((b) => b.addEventListener("click", () => runDbtCase(b.dataset.caseRun)));
   root.querySelectorAll("[data-case-toggle]").forEach((b) => b.addEventListener("click", () => toggleDbtCase(b.dataset.caseToggle, b.dataset.enable === "1")));
+  root.querySelectorAll("[data-case-edit]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const on = b.dataset.caseEdit === "1";
+      if (on && !(await openDialog({ title: "开启用例编辑", body: "<p>开启后 30 分钟内可以新增、停用、启用<b>自定义</b>用例（内置用例始终禁止停用），每次操作记入 <code>data/dbt_case_audit.log</code>。</p><p class=\"muted\">改动写进 dbt/ 目录：提交 git 之前，跑出的门禁按「代码未提交」判为探索级。</p>", confirmText: "开启" }))) return;
+      try {
+        await postJSON("/api/dbt/cases/edit-mode", { on });
+        loadDbtCases(st.pid, st.instance, { soft: true });
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    })
+  );
   const nb = root.querySelector("[data-case-new]");
   if (nb) nb.addEventListener("click", newDbtCase);
   const sel = root.querySelector("[data-case-inst]");
   if (sel) sel.addEventListener("change", () => { location.hash = `#/dbt/${st.pid}${sel.value ? `?instance=${sel.value}` : ""}`; });
-  if (st.open && root.querySelector("[data-case-panel]")) openDbtCase(st.open);
+  const q = root.querySelector("[data-case-q]");
+  if (q) {
+    const apply = () => {
+      st.q = q.value;
+      const k = q.value.trim().toLowerCase();
+      root.querySelectorAll(".crow").forEach((li) => (li.hidden = Boolean(k) && !li.dataset.search.includes(k)));
+      root.querySelectorAll(".cgroup").forEach((g) => (g.hidden = ![...g.querySelectorAll(".crow")].some((li) => !li.hidden)));
+    };
+    q.addEventListener("input", apply);
+    if (st.q) apply();
+  }
 }
 // 阶段导航：按节点作业归类，点击滚到该阶段第一张卡片
 const ORCH_STAGES = [

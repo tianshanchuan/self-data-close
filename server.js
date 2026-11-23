@@ -2302,6 +2302,17 @@ function serveStatic(res, filePath) {
       res.end("404");
       return;
     }
+    // index.html：给 app.js / charts.js / styles.css 打上内容版本号，前端改动后浏览器一定拿到新文件
+    if (path.basename(filePath) === "index.html") {
+      const ver = (f) => {
+        try {
+          return crypto.createHash("sha1").update(fs.readFileSync(path.join(path.dirname(filePath), f))).digest("hex").slice(0, 10);
+        } catch {
+          return String(Date.now());
+        }
+      };
+      buf = Buffer.from(String(buf).replace(/(src|href)="\/(app\.js|charts\.js|styles\.css|labs\.js|knowledge\.js)"/g, (m, a, f) => `${a}="/${f}?v=${ver(f)}"`));
+    }
     res.writeHead(200, {
       "Content-Type": TYPES[path.extname(filePath).toLowerCase()] || "application/octet-stream",
       "Content-Length": buf.length,
@@ -3403,6 +3414,18 @@ const DBT_LIB = require("./lib/dbtcases.js");
 const DBT_DIR = path.join(ROOT, "dbt");
 const DBT_STATE = path.join(DBT_DIR, "case_state.json");
 let DBT_CAT_CACHE = { at: 0, sig: "", data: null };
+// 用例编辑开关：在用例管理页上开启，30 分钟自动关闭；只管 dbt 用例（新增 / 停用 / 启用），不放开网页改代码。
+// 不依赖 SDC_DEV_MODE：用例改动本身有兜底——内置用例禁止停用、新增 SQL 静态校验 + 强制试跑、
+// 改动写进 git 跟踪的文件，未提交前跑出的门禁按「代码未提交」降为探索级。
+const DBT_EDIT = { until: 0, by: null };
+const dbtEditOn = () => DEV_MODE || Date.now() < DBT_EDIT.until;
+function dbtAudit(action, detail) {
+  try {
+    fs.appendFileSync(path.join(DATA, "dbt_case_audit.log"), JSON.stringify({ at: new Date().toISOString(), action, ...detail }) + "\n");
+  } catch {
+    /* 审计落盘失败不阻断 */
+  }
+}
 function dbtLatestManifest() {
   // 最近一次门禁 / 单条运行的 manifest（每次运行独立 target 目录）
   const cands = state.runs.filter((r) => (r.jobId === "quality.dbt" || r.jobId === "quality.dbt-case") && r.status !== "running").slice(-20).reverse();
@@ -3475,8 +3498,17 @@ async function dbtCasesApi(req, res, url, p) {
       const byCase = DBT_LIB.casesByInstance(runs);
       const cases = cat.cases.map((c) => ({ id: c.id, kind: c.kind, origin: c.origin, targets: c.targets, scoped: c.scoped, doc: c.doc, version: c.version, enabled: c.enabled,
         disabled: c.disabled, test: c.test || null, runs: byCase[c.id] || [], stale: (byCase[c.id] || []).some((x) => x.version && x.version !== c.version) }));
-      return sendJson(res, 200, { ok: true, instance: inst || null, suiteVersion: cat.suiteVersion, cases, devMode: DEV_MODE, gateNodes, template: DBT_LIB.TEMPLATE,
+      return sendJson(res, 200, { ok: true, instance: inst || null, suiteVersion: cat.suiteVersion, cases, devMode: dbtEditOn(), editUntil: DEV_MODE ? null : DBT_EDIT.until ? new Date(DBT_EDIT.until).toISOString() : null, alwaysEdit: DEV_MODE, gateNodes, template: DBT_LIB.TEMPLATE,
         runningCase: (state.runs.find((r) => r.jobId === "quality.dbt-case" && r.status === "running") || {}).runId || null });
+    }
+    if (req.method === "POST" && p === "/api/dbt/cases/edit-mode") {
+      const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      if (body.on) {
+        DBT_EDIT.until = Date.now() + 30 * 60 * 1000;
+        DBT_EDIT.by = process.env.USER || "console";
+      } else DBT_EDIT.until = 0;
+      dbtAudit(body.on ? "edit-on" : "edit-off", { by: DBT_EDIT.by });
+      return sendJson(res, 200, { ok: true, editable: dbtEditOn(), until: DBT_EDIT.until ? new Date(DBT_EDIT.until).toISOString() : null });
     }
     const one = p.match(/^\/api\/dbt\/cases\/([\w.]+)(\/toggle)?$/);
     if (req.method === "GET" && one && !one[2]) {
@@ -3485,7 +3517,7 @@ async function dbtCasesApi(req, res, url, p) {
       return sendJson(res, 200, { ok: true, case: c });
     }
     if (req.method === "POST" && one && one[2]) {
-      if (!DEV_MODE) return sendError(res, 403, "停用 / 启用用例只在开发模式开放（SDC_DEV_MODE=1）；正式环境请改 dbt/case_state.json 并提交 git");
+      if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
       const c = dbtCatalog().cases.find((x) => x.id === one[1]);
       const ok = DBT_LIB.canToggle(c, Boolean(body.enable), body.reason);
@@ -3496,12 +3528,13 @@ async function dbtCasesApi(req, res, url, p) {
       else st.disabled[c.id] = { reason: String(body.reason).trim().slice(0, 300), by: process.env.USER || "console", at: new Date().toISOString() };
       fs.writeFileSync(DBT_STATE + ".tmp", JSON.stringify(st, null, 2) + "\n");
       fs.renameSync(DBT_STATE + ".tmp", DBT_STATE);
+      dbtAudit(body.enable ? "enable" : "disable", { case: c.id, reason: body.reason || null });
       DBT_CAT_CACHE.sig = "";
       bumpTrustGen();
       return sendJson(res, 200, { ok: true, enabled: Boolean(body.enable), note: "dbt/case_state.json 已更新：提交 git 后，下一次门禁按新清单执行" });
     }
     if (req.method === "POST" && p === "/api/dbt/cases") {
-      if (!DEV_MODE) return sendError(res, 403, "新增用例只在开发模式开放（SDC_DEV_MODE=1）");
+      if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
       const name = String(body.name || "").trim();
       const sql = String(body.sql || "");
@@ -3527,6 +3560,7 @@ async function dbtCasesApi(req, res, url, p) {
       }
       const run = startJob(job, { projectId: pid, CASE: name, SCOPE: "version", ...resolved.env }, { case: name, scope: "version" }, resolved.list, ["新增用例试跑"], []);
       run.dryRunCase = { name, file: path.relative(ROOT, file) };
+      dbtAudit("add-dryrun", { case: name, runId: run.runId });
       if (body.instance) run.orch = { instance: String(body.instance), task: null, source: "用例管理" };
       saveState();
       return sendJson(res, 200, { ok: true, stage: "dryrun", runId: run.runId, note: "已写入草稿并开始试跑；试跑出错（编译 / 执行失败）会自动删除草稿" });
