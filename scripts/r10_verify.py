@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """P0–P3 迭代验证（约 50 分钟，含一次完整闭环主线：两轮训练）：
-0 提交 → 1 重启控制台（作业规约 65 张卡）→ 2 同步 mainline（26 节点闭环）+ recipe（配方对照）
+0 提交 → 1 重启控制台（作业规约 65 张卡）→ 2 同步 mainline（25 节点闭环）+ recipe（配方对照）
 3 跑一次闭环主线 → 报告：两段都执行、生产级认证、门禁不过时发布跳过而非失败、dbt 含 pipeline 断言
 4 失败路径：再起一次实例，训练开始后停止 → 自动补报告，判失败、写卡点
 用法：python3 scripts/r10_verify.py [--skip-to 3|4] [--no-fail-path]
@@ -48,7 +48,7 @@ def wait_report(inst, wf, limit):
 if a.skip_to <= 0:
     b.say("0 提交")
     b.sh(["git", "add", "-A"], cwd=b.ROOT, check=False)
-    b.sh(["git", "commit", "-m", "iter: 滑动优化 / 口径修复 / critical 接线 / 生产级认证 / 闭环主线 26 节点 / 配方对照 / 删除 5 张卡 / pipeline dbt 断言 / 版本归档"], cwd=b.ROOT, check=False)
+    b.sh(["git", "commit", "-m", "iter: 滑动优化 / 口径修复 / critical 接线 / 生产级认证 / 闭环主线 25 节点 / 配方对照 / 删除 5 张卡 / pipeline dbt 断言 / 版本归档"], cwd=b.ROOT, check=False)
     b.say("1 重启控制台")
     b.sh("lsof -ti tcp:8400 | xargs kill 2>/dev/null; sleep 2", check=False)
     subprocess.Popen(["node", "server.js"], cwd=b.ROOT, env=b.ENV, stdout=open(os.path.join(b.ROOT, "data", "server.log"), "a"), stderr=subprocess.STDOUT, start_new_session=True)
@@ -69,7 +69,7 @@ if a.skip_to <= 0:
         print("  " + next((l for l in reversed(tail) if "已同步" in l or "同步失败" in l), tail[-1] if tail else ""), flush=True)
         if run.get("status") != "success": b.die(f"同步 {pl} 失败：{b.API}/#/run/{rid}")
     w = wf_code("sdc-mainline"); print(f"  sdc-mainline {len(w['tasks'])} 节点", flush=True)
-    if len(w["tasks"]) != 26: b.die("主线节点数不是 26")
+    if len(w["tasks"]) != 25: b.die("主线节点数不是 25")
 
 if a.skip_to <= 3:
     b.say("3 跑一次闭环主线（两轮训练，约 35 分钟）")
