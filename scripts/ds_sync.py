@@ -60,8 +60,17 @@ class DSClient:
         if self.cookie:
             r.add_header("Cookie", f"sessionId={self.cookie}")
             r.add_header("sessionId", self.cookie)
-        with urllib.request.urlopen(r, timeout=30) as resp:
-            j = json.loads(resp.read() or b"{}")
+        # 删除带历史实例的工作流 / 创建大工作流在 DS 里可能要几十秒；超时放宽到 120 秒，读超时重试一次
+        t0 = time.time()
+        for attempt in (1, 2):
+            try:
+                with urllib.request.urlopen(r, timeout=120) as resp:
+                    j = json.loads(resp.read() or b"{}")
+                break
+            except TimeoutError:
+                if attempt == 2 or method != "GET":
+                    raise RuntimeError(f"{method} {path} 超时（{int(time.time() - t0)} 秒）")
+        print(f"  · {method} {path.split('?')[0]} {time.time() - t0:.1f}s", flush=True)
         if j.get("code") not in (0, None):
             raise RuntimeError(f"{method} {path} → {j.get('code')} {j.get('msg')}")
         return j.get("data")
@@ -123,15 +132,27 @@ def main():
             proj = ds.req("POST", "/projects", {"projectName": pname, "description": "self-data-close 主线编排（由控制台同步生成）"})
         pc = proj["code"]
         wfs = ds.req("GET", f"/projects/{pc}/process-definition", query={"pageSize": 100, "pageNo": 1, "searchVal": WF_NAME})
-        for w in (wfs or {}).get("totalList", []):
-            if w["name"] == WF_NAME:
-                try:
-                    ds.req("POST", f"/projects/{pc}/process-definition/{w['code']}/release", {"releaseState": "OFFLINE"})
-                except Exception:  # noqa: BLE001
-                    pass
-                ds.req("DELETE", f"/projects/{pc}/process-definition/{w['code']}")
-        codes = ds.req("GET", f"/projects/{pc}/task-definition/gen-task-codes", query={"genNum": len(PIPELINE)})
-        code_of = {n[0]: c for n, c in zip(PIPELINE, codes)}
+        existing = next((w for w in (wfs or {}).get("totalList", []) if w["name"] == WF_NAME), None)
+        # 原地更新：同名工作流已存在就沿用它的编码和节点编码（历史实例、报告对比都挂在这个编码上），不再删掉重建
+        old_codes = {}
+        if existing:
+            insts = ds.req("GET", f"/projects/{pc}/process-instances", query={"pageSize": 20, "pageNo": 1, "processDefineCode": existing["code"]})
+            busy = [x for x in (insts or {}).get("totalList", []) if str(x.get("processDefinitionCode")) == str(existing["code"])
+                    and any(k in str(x.get("state")) for k in ("RUNNING", "SUBMITTED", "READY", "SERIAL_WAIT", "DELAY", "DISPATCH"))]
+            if busy:
+                raise RuntimeError(f"工作流 {WF_NAME} 有实例 #{busy[0]['id']} 正在运行（{busy[0]['state']}），等它结束再同步")
+            full = ds.req("GET", f"/projects/{pc}/process-definition/{existing['code']}")
+            old_codes = {t["name"]: t["code"] for t in (full or {}).get("taskDefinitionList", [])}
+            if existing.get("releaseState") == "ONLINE":
+                ds.req("POST", f"/projects/{pc}/process-definition/{existing['code']}/release", {"releaseState": "OFFLINE"})
+        need = [n[0] for n in PIPELINE if n[0] not in old_codes]
+        fresh = ds.req("GET", f"/projects/{pc}/task-definition/gen-task-codes", query={"genNum": len(need)}) if need else []
+        code_of = {n[0]: old_codes.get(n[0]) for n in PIPELINE}
+        for name, c in zip(need, fresh):
+            code_of[name] = c
+        report["mode"] = "update" if existing else "create"
+        report["reusedTasks"] = len(PIPELINE) - len(need)
+        report["newTasks"] = need
         def build(variant):
             tasks, rels, locs = [], [], []
             for k, (name, job, inputs, ups, allow_fail) in enumerate(PIPELINE):
@@ -162,7 +183,12 @@ def main():
                 "globalParams": "[]", "locations": json.dumps(locs), "timeout": 0, "executionType": "PARALLEL",
                 "taskRelationJson": json.dumps(rels), "taskDefinitionJson": json.dumps(tasks, ensure_ascii=False)}
             try:
-                wf = ds.req("POST", f"/projects/{pc}/process-definition", form)
+                if existing:
+                    form["releaseState"] = "OFFLINE"
+                    wf = ds.req("PUT", f"/projects/{pc}/process-definition/{existing['code']}", form) or {}
+                    wf["code"] = existing["code"]
+                else:
+                    wf = ds.req("POST", f"/projects/{pc}/process-definition", form)
                 attempts.append({"variant": variant, "ok": True})
                 break
             except Exception as e:  # noqa: BLE001
@@ -193,9 +219,15 @@ def main():
         report.update({"ok": True, "project": pname, "projectCode": pc, "workflowCode": wf["code"], "nodes": len(tasks),
                        "edges": len([r for r in rels if r["preTaskCode"]]), "variant": attempts[-1]["variant"], "release": "ONLINE",
                        "ui": os.environ.get("DS_UI", ""), "apiForDs": API_FOR_DS, "sdcProject": args.project_id})
-        print(f"已同步：项目 {pname} · 工作流 {WF_NAME}（{len(tasks)} 节点）· 已上线")
+        print(f"已同步：项目 {pname} · 工作流 {WF_NAME}（{len(tasks)} 节点，{'原地更新，编码 ' + str(wf['code']) + ' 不变，沿用 ' + str(report['reusedTasks']) + ' 个节点编码' if existing else '新建'}）· 已上线")
     except Exception as e:  # noqa: BLE001
         report["error"] = str(e)[:300]
+        try:  # 更新失败：把原工作流恢复上线，不让它停在下线状态
+            if "existing" in dir() and existing:
+                ds.req("POST", f"/projects/{pc}/process-definition/{existing['code']}/release", {"releaseState": "ONLINE"})
+                report["restored"] = "原工作流已恢复上线（定义未变）"
+        except Exception:  # noqa: BLE001
+            pass
         print(f"同步失败：{report['error']}")
     report["generatedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
     write_json_atomic(args.out, report)

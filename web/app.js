@@ -1684,7 +1684,7 @@ function pipeHistoryHTML(wf) {
     return `<div class="pipe-hist" data-pipe-hist><p class="io-empty">正在读取历次报告…</p></div>`;
   }
   if (!st.list) return `<div class="pipe-hist" data-pipe-hist><p class="io-empty">正在读取历次报告…</p></div>`;
-  const list = st.list.filter((r) => !wf || !r.workflowCode || r.workflowCode === wf.code);
+  const list = st.list.filter((r) => !wf || r.workflow === wf.name || r.workflowCode === wf.code); // 按名称匹配：编码变过也不断档
   if (!list.length) return `<div class="pipe-hist" data-pipe-hist><h3 class="pipe-hist-title">历次运行报告</h3><p class="io-empty">这条工作流还没有总报告：运行一次整条工作流，结束后自动生成。</p></div>`;
   const cmp = st.compare || [];
   const rows = list

@@ -3173,7 +3173,7 @@ async function buildPipelineManifest(projectId, instanceId) {
   const terminal = ORCH_TERMINAL.test(String(o.instance.state)) || (tasks.length > 0 && tasks.every((t) => t.state && ORCH_TERMINAL.test(String(t.state)))) ||
     // 实例还在跑（报告节点本身在执行）：其余节点都已结束即视为终态
     (others.length > 0 && others.every((t) => !/RUNNING|SUBMITTED|DISPATCH|DELAY|READY|SERIAL_WAIT/.test(String(t.state))));
-  const prev = pipelineReports(projectId).find((r) => !r.supersededBy && r.workflowCode === wf.code && String(r.instance) !== String(instanceId) && Number(r.instance) < Number(instanceId));
+  const prev = pipelineReports(projectId).find((r) => !r.supersededBy && (r.workflow === wf.name || r.workflowCode === wf.code) && String(r.instance) !== String(instanceId) && Number(r.instance) < Number(instanceId));
   let previous = null;
   if (prev) {
     try {
