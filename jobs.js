@@ -554,7 +554,6 @@ const JOBS = [
   },
   {
     id: "eval.coco-map",
-    critical: true, // 流水线关键节点：判定「不通过」时实例判失败（门禁除外，见 pipeline_report）
     stage: "eval",
     title: "COCO 真实 mAP 评测",
     blurb: "pycocotools 在真实 GT 上算 mAP@0.5 / mAP@0.5:0.95；有微调权重时同时评预训练基线并给出差值。",

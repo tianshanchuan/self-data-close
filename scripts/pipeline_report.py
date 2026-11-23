@@ -859,7 +859,8 @@ def main():
     checks = self_checks(man, nodes)
     warns = warnings_of(nodes)
     key = key_chain(nodes, man.get("root") or "")
-    blocker = next((n for n in nodes if n in failed), None) or (missing[0] if missing and man.get("terminal") else None)
+    blocker = next((n for n in nodes if n in failed and (n.get("state") in FAIL_STATES or n.get("runStatus") == "error")), None) \
+        or next((n for n in nodes if n in failed), None) or (missing[0] if missing and man.get("terminal") else None)
     self_fail = [s for s in checks if s["status"] == "fail"]
     # 最终门禁：有闭环段时以闭环门禁为准，否则基础轮门禁
     final_gate = (key.get("ext") or {}).get("gate_passed_ext") if "gate_passed_ext" in (key.get("ext") or {}) else key.get("gate_passed")

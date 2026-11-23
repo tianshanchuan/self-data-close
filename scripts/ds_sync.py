@@ -40,7 +40,7 @@ PIPELINE = [
     ("mine", "mine.hard", {"dataset": "latest", "weights": I, "req": I}, ["gate"], True),
     ("extend", "dataset.extend", {"base": "latest", "pool": I}, ["mine"], True),
     ("ingest-ext", "lakehouse.ingest", {"ext": I}, ["extend"], False),
-    ("dbt-ext", "quality.dbt", {}, ["ingest-ext"], False),
+    ("dbt-ext", "quality.dbt", {"ext": I}, ["ingest-ext"], False),
     ("export-ext", "lakehouse.read", {"ext": I}, ["dbt-ext"], False),
     ("train-ext", "train.yolo-ft", {"lakehouse": I}, ["export-ext"], False),
     ("eval-ext", "eval.coco-map", {"lakehouse": I, "weights": I}, ["train-ext"], True),
