@@ -723,6 +723,10 @@ def to_md2(r):
             L.append(f"| {w['label']} | {'失败' if w['status'] == 'fail' else '警告'} | {w['count']} 个：{'、'.join(w['nodes'])} | {(w.get('sample') or '').replace('|', '/')} | {w.get('fix')} |")
     else:
         L.append("各节点可信度检查没有警告。")
+    if r.get("case_runs"):
+        L += ["", "### 实例内 dbt 用例单独执行（不计入总判定）", "", "| 时间 | 用例 | 结果 | 违规行 | 数据范围 | 用例版本 | 运行 |", "|---|---|---|---|---|---|---|"]
+        for x in r["case_runs"]:
+            L.append(f"| {x.get('at', '')[:16]} | {x.get('case')}{'（新增试跑）' if x.get('dryRun') else ''} | {x.get('status')} | {x.get('failures') if x.get('failures') is not None else '—'} | {x.get('scope')} | {x.get('version') or '—'} | {x.get('runId')} |")
     L += ["", "## 六、与上一次对比", ""]
     cmp = r.get("compare")
     if not cmp:
@@ -919,6 +923,7 @@ def main():
         "key": key, "self_checks": checks, "warnings": warns,
     }
     r["schema"] = 2
+    r["case_runs"] = man.get("caseRuns") or []
     r["history"] = man.get("history") or []
     r["nodes_full"] = nodes
     r["compare"] = compare(r, man.get("previous"))
@@ -938,7 +943,7 @@ def main():
         {"label": "最弱切片 Δ", "display": (f"{(key.get('target') or {}).get('delta')}" if key.get("target") else "—"), "sub": (key.get("target") or {}).get("slice", "")},
         {"label": "门禁", "display": ("—" if "gate_passed" not in key else "通过" if key["gate_passed"] else "不通过"), "good": key.get("gate_passed")},
         {"label": "可信度", "display": f"{counts['trusted']}/{counts['partial']}/{counts['untrusted']}", "sub": "可信 / 部分 / 不可作结论", "good": counts["untrusted"] == 0 and counts["partial"] == 0},
-        {"label": "结论等级", "display": "生产级" if r["production"] else "探索级", "sub": f"生产级节点 {counts['production']}/{counts['ok']}", "good": r["production"]},
+        {"label": "汇总结论等级", "display": "生产级" if r["production"] else "探索级", "sub": f"按节点结论汇总：生产级节点 {counts['production']}/{counts['ok']}（与报告节点自身的等级无关）", "good": r["production"]},
         {"label": "耗时", "display": fmt_s(r["duration_s"])},
     ]
     r["lake"] = {"ok": False, "note": "未入湖（--no-lake）"} if a.no_lake else write_lake(r)

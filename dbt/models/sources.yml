@@ -2,6 +2,8 @@ version: 2
 
 # 第三档：表已版本化（dataset_node + dataset_version），image_id / split 只在「版本内」唯一，
 # 版本内唯一与跨表一致性用 tests/ 下的 singular tests 断言；这里只放列级断言。
+# 带 dataset_node / dataset_version 的表：列级断言用测试级 where 限定到本次门禁的版本（--vars ds_node/ds_version），
+# 与 singular tests 的 version_scope() 同口径；不传 vars 时 1 = 1（全量）。
 # demo 演示表不再参与门禁（与主线无关，且未初始化时会让门禁误报失败）。
 sources:
   - name: iceberg_raw
@@ -12,31 +14,65 @@ sources:
         description: "Bronze：manifest 每张图一行，按 dataset_node / dataset_version / split 分区"
         columns:
           - name: image_id
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: file_name
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: dataset_node
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: dataset_version
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: split
             tests:
-              - not_null
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
               - accepted_values:
                   values: ["train", "val", "test"]
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: width
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: height
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
       - name: dataset_images
         description: "Bronze：图片对象指针（s3_uri 指向 MinIO 实体，前缀按节点与版本隔离）"
         columns:
           - name: image_id
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: s3_uri
-            tests: [not_null, unique]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
+              - unique:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: dataset_version
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
 
   - name: iceberg_staging
     database: iceberg
@@ -46,9 +82,15 @@ sources:
         description: "Silver：版本 × split 聚合"
         columns:
           - name: split
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: images
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
 
   - name: iceberg_marts
     database: iceberg
@@ -58,9 +100,15 @@ sources:
         description: "Gold：版本内分片占比"
         columns:
           - name: split
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
           - name: image_share_pct
-            tests: [not_null]
+            tests:
+              - not_null:
+                  config:
+                    where: "{{ ('dataset_node = ' ~ \"'\" ~ var('ds_node') ~ \"'\" ~ ' and dataset_version = ' ~ var('ds_version')) if (var('ds_node', '') and var('ds_version', '') != '') else '1 = 1' }}"
       - name: eval_runs
         description: "闭环：每次评测一行（挑战者 vs 基线，含 CI）"
         columns:

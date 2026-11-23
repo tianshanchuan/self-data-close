@@ -1933,3 +1933,20 @@ a.orch-strip:hover { text-decoration: underline; }
 .alert-bar.is-warn { border-left: 4px solid var(--warn); } .alert-bar.is-warn b { color: var(--warn); }
 .alert-bar span { color: var(--ink-soft); flex: 1 1 300px; }
 .btn-xs { padding: 0 8px; font-size: var(--fs-micro); line-height: 22px; }
+
+/* dbt 用例管理 */
+.dbt-cases .case-table td { vertical-align: top; }
+.dbt-cases .case-doc { font-size: var(--fs-micro); max-width: 360px; }
+.dbt-cases .case-targets { font: var(--fs-micro)/1.5 var(--font-mono); max-width: 220px; word-break: break-all; }
+.dbt-cases tr.is-disabled td { opacity: .55; }
+.dbt-cases .case-ops { white-space: nowrap; }
+.case-chip { display: inline-block; padding: 0 8px; border-radius: 999px; font: 600 var(--fs-micro)/1.7 var(--font-sans); border: 1px solid currentColor; text-decoration: none; }
+.case-chip.ok { color: var(--ok); } .case-chip.err { color: var(--err); } .case-chip.warn { color: var(--warn); }
+.link-btn { border: 0; background: none; padding: 0; cursor: pointer; color: var(--ink); text-align: left; }
+.link-btn:hover code { text-decoration: underline; }
+.warn-text { color: var(--warn); } .err-text { color: var(--err); }
+.case-panel { margin-top: var(--sp-4); padding: var(--sp-4); border: 1px solid var(--line-strong); border-radius: var(--r-panel); background: var(--surface); }
+.case-panel-head { display: flex; align-items: center; gap: var(--sp-3); }
+.case-panel h3 { margin: 0; font-size: var(--fs-ui); } .case-panel h4 { font-size: var(--fs-label); margin: var(--sp-3) 0 var(--sp-1); }
+.case-panel .code-view { max-height: 360px; overflow: auto; background: var(--log-bg); color: var(--log-ink); padding: var(--sp-3); border-radius: var(--r-ctl); font: var(--fs-micro)/1.6 var(--font-mono); white-space: pre-wrap; }
+.code-input { font: var(--fs-micro)/1.6 var(--font-mono); margin-top: var(--sp-2); }

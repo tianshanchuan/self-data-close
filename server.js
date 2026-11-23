@@ -1613,7 +1613,7 @@ async function finishRun(live, status, code, note) {
     }
   }
   // D4：湖仓类作业结束后先刷新湖内盘点，再算可信度
-  if (/^(lakehouse\.|storage\.|quality\.dbt$)/.test(live.run.jobId)) {
+  if (/^(lakehouse\.|storage\.|quality\.dbt$|quality\.dbt-case$)/.test(live.run.jobId)) {
     try {
       await refreshLakeInventory();
     } catch {
@@ -1624,6 +1624,22 @@ async function finishRun(live, status, code, note) {
     await buildAndStoreConclusion(live.run);
   } catch (e) {
     appendLog(live, `\n[web] 结论生成失败：${e.message}\n`);
+  }
+  // 新增用例试跑：编译 / 执行出错（不是「断言失败」）就删掉草稿，不留下坏用例
+  if (live.run.dryRunCase) {
+    const rep = dbtReportOf(live.run);
+    const c = rep && (rep.cases || [])[0];
+    const keep = c && (c.status === "pass" || c.status === "fail" || c.status === "warn");
+    live.run.dryRunCase.kept = Boolean(keep);
+    if (!keep) {
+      try {
+        fs.unlinkSync(path.join(ROOT, live.run.dryRunCase.file));
+      } catch {
+        /* 已不存在 */
+      }
+      appendLog(live, `[web] 试跑没有成功执行（${c ? c.status + "：" + (c.message || "") : "没有结果"}）：已删除草稿 ${live.run.dryRunCase.file}\n`);
+    } else appendLog(live, `[web] 试跑完成（${c.status}${c.failures ? "，" + c.failures + " 行违规" : ""}）：用例已保存到 ${live.run.dryRunCase.file}（未提交 git）\n`);
+    DBT_CAT_CACHE.sig = "";
   }
   live.concluded = true;
   saveState();
@@ -2345,7 +2361,7 @@ function jobSummary(job, projectId) {
 // ── 前置条件（B1 needs 强制 · B3/B4 湖仓门禁 · D4 湖内实体探测 · 跨项目版本冲突）──────────
 const GLOBAL_NEEDS = new Set(["storage.up", "stream.up", "quality.dbt"]); // 湖仓/流式栈全局共享，不分项目
 const OPS_NEEDS = new Set(["storage.up", "stream.up"]); // 运维动作可能用 start.sh 在平台外完成：只提示不拦截
-const LAKE_EXCLUSIVE = /^(lakehouse\.|storage\.|quality\.dbt$)/;
+const LAKE_EXCLUSIVE = /^(lakehouse\.|storage\.|quality\.dbt$|quality\.dbt-case$)/;
 // A1：湖仓类作业（入湖 / dbt / 导出 / 闭环入湖 / 栈启停）共用同一个湖仓，彼此全局互斥——
 // 之前只判「同一个作业 id」，入湖与 dbt、导出可以并发，调度器重入或手动连点时会读到写了一半的表
 function isBusy(job, projectId) {
@@ -2735,6 +2751,24 @@ function trustAudit(run, c) {
     else if (unk.length) add("reconcile", "报告与 marts 对账", "warn", `${unk.map((x) => nm(x.r)).join("、")} 没有对账（早于对账功能），重跑「闭环产物入湖」即可`);
     else add("reconcile", "报告与 marts 对账", "ok", `${rcs.map((x) => `${x.rc.fields} 个字段`).join("、")} 与报告一致`);
   }
+  // ⑬ 门禁断言完整性：链上的 dbt 门禁跑的是不是完整的内置用例集（内置用例禁止停用；停用清单里出现内置用例视为篡改）
+  const gates = chain.filter((r) => r.jobId === "quality.dbt");
+  if (gates.length) {
+    const reps = gates.map((r) => {
+      try {
+        const a = readAssets(r.projectId || "default").find((x) => x.runId === r.runId && x.node === "quality.dbt");
+        return { r, g: a ? JSON.parse(fs.readFileSync(path.join(ROOT, a.path, "dbt_gate.json"), "utf8")) : null };
+      } catch {
+        return { r, g: null };
+      }
+    });
+    const tampered = reps.filter((x) => x.g && (x.g.illegalDisabled || []).length);
+    const legacy = reps.filter((x) => x.g && !x.g.suiteVersion);
+    if (tampered.length) add("suite", "门禁断言完整性", "fail", `${tampered.map((x) => nm(x.r)).join("、")} 的停用清单里有内置用例（${tampered[0].g.illegalDisabled.join("、")}）——内置用例禁止停用`);
+    else if (legacy.length === reps.length) add("suite", "门禁断言完整性", "ok", "门禁早于用例集版本记录（全量执行，无停用机制）");
+    else add("suite", "门禁断言完整性", "ok", `门禁执行完整内置用例集（用例集版本 ${reps.map((x) => x.g && x.g.suiteVersion).filter(Boolean).join("、")}）`);
+  }
+
   // ⑫ 信任旁路：评测时设置了跳过基线核验的环境变量（结论照出，但不能算可信）
   const bypass = chain.map((r) => {
     if (r.jobId !== "eval.coco-map") return null;
@@ -2785,10 +2819,13 @@ function bumpTrustGen() {
 }
 function withTrust(run, c) {
   if (!c) return c;
+  // 冻结可信度：运行结束后生成结论时冻结（kind=at-run，时间≈运行结束）；升级前就结束的历史运行在首次核验时补冻结（kind=backfill），页面如实标注
   const freeze = () => {
     if (c.trust && !run.trustAtRun && run.status !== "running") {
+      const live = liveRuns.get(run.runId);
+      const atRun = Boolean(live) || (run.endedAt && Date.now() - Date.parse(run.endedAt) < 10 * 60 * 1000);
       run.trustAtRun = { level: c.trust.level, grade: c.trust.grade ? c.trust.grade.level : null, reasons: c.trust.grade ? c.trust.grade.reasons : [],
-        at: new Date().toISOString(), engine: (c.engine && c.engine.version) || null };
+        at: new Date().toISOString(), endedAt: run.endedAt || null, kind: atRun ? "at-run" : "backfill", engine: (c.engine && c.engine.version) || null };
     }
     c.trustAtRun = run.trustAtRun || null;
   };
@@ -3298,7 +3335,16 @@ async function buildPipelineManifest(projectId, instanceId) {
     .map((r) => ({ instance: r.instance, version: r.version, verdict: r.verdict, delta: r.delta, ci: r.ci, gatePassed: r.gatePassed, replica: r.replica, startTime: r.startTime,
                    counts: r.counts, target: r.target || null }))
     .sort((a, b) => Number(a.instance) - Number(b.instance));
-  return { projectId, root: ROOT, workflow: { code: wf.code, name: wf.name }, instance: o.instance, terminal, tasks, previous, history, builtAt: new Date().toISOString() };
+  // 实例里手动单独执行的 dbt 用例（不算流水线节点，只在报告里单列）
+  const caseRuns = state.runs
+    .filter((r) => r.jobId === "quality.dbt-case" && r.orch && String(r.orch.instance) === String(instanceId) && r.status !== "running")
+    .map((r) => {
+      const rep = dbtReportOf(r) || {};
+      const c = (rep.cases || [])[0] || {};
+      return { runId: r.runId, case: rep.select, status: c.status || (rep.passed ? "pass" : "error"), failures: c.failures, version: c.version,
+        scope: rep.scope && rep.scope.mode === "version" ? `${rep.scope.node} v${rep.scope.version}` : "全量", at: r.startedAt, dryRun: Boolean(r.dryRunCase) };
+    });
+  return { projectId, root: ROOT, workflow: { code: wf.code, name: wf.name }, instance: o.instance, terminal, tasks, previous, history, caseRuns, builtAt: new Date().toISOString() };
 }
 // 统一入口：DS 报告节点 / 控制台手动 / 失败兜底都走这里
 async function launchPipelineReport(projectId, instanceId, source) {
@@ -3329,7 +3375,7 @@ let ALERTS = (() => {
   }
 })();
 function raiseAlert(a) {
-  const key = a.key || `${a.kind}:${a.instance || a.runId || ""}`;
+  const key = a.key || `${a.kind}:${a.instance || a.runId || ""}:${a.version || ""}`;
   if (ALERTS.some((x) => x.key === key)) return;
   const item = Object.assign({ key, at: new Date().toISOString(), read: false }, a);
   ALERTS.push(item);
@@ -3349,9 +3395,141 @@ function raiseAlert(a) {
 // 总报告生成后：按报告结果发告警
 function alertFromReport(projectId, rep) {
   if (!rep) return;
-  if (rep.verdict === "fail") raiseAlert({ kind: "pipeline-fail", level: "err", projectId, instance: rep.instance, title: `流水线实例 #${rep.instance} 失败`, detail: rep.headline, link: `#/pipeline/${projectId}/${rep.version}` });
-  else if (rep.gatePassed === false) raiseAlert({ kind: "gate-fail", level: "warn", projectId, instance: rep.instance, title: `实例 #${rep.instance} 门禁未通过`, detail: rep.headline, link: `#/pipeline/${projectId}/${rep.version}` });
+  if (rep.verdict === "fail") raiseAlert({ kind: "pipeline-fail", level: "err", projectId, instance: rep.instance, version: rep.version, title: `流水线实例 #${rep.instance} 失败`, detail: rep.headline, link: `#/pipeline/${projectId}/${rep.version}` });
+  else if (rep.gatePassed === false) raiseAlert({ kind: "gate-fail", level: "warn", projectId, instance: rep.instance, version: rep.version, title: `实例 #${rep.instance} 门禁未通过`, detail: rep.headline, link: `#/pipeline/${projectId}/${rep.version}` });
 }
+// ── dbt 用例管理（目录由 scripts/_dbt_cases.py 产出，保证与门禁同一套口径）──────────────
+const DBT_LIB = require("./lib/dbtcases.js");
+const DBT_DIR = path.join(ROOT, "dbt");
+const DBT_STATE = path.join(DBT_DIR, "case_state.json");
+let DBT_CAT_CACHE = { at: 0, sig: "", data: null };
+function dbtLatestManifest() {
+  // 最近一次门禁 / 单条运行的 manifest（每次运行独立 target 目录）
+  const cands = state.runs.filter((r) => (r.jobId === "quality.dbt" || r.jobId === "quality.dbt-case") && r.status !== "running").slice(-20).reverse();
+  for (const r of cands) {
+    const f = path.join(RUNS_DIR, r.runId, "dbt", "manifest.json");
+    if (fs.existsSync(f)) return f;
+  }
+  const legacy = path.join(DBT_DIR, "target", "manifest.json");
+  return fs.existsSync(legacy) ? legacy : null;
+}
+function dbtCatalog() {
+  const mf = dbtLatestManifest() || "";
+  const testsDir = path.join(DBT_DIR, "tests");
+  const sig = [mf, (() => { try { return fs.statSync(mf).mtimeMs; } catch { return 0; } })(),
+    ...[testsDir, path.join(testsDir, "custom")].map((d) => { try { return fs.readdirSync(d).join(",") + fs.statSync(d).mtimeMs; } catch { return ""; } }),
+    (() => { try { return fs.statSync(DBT_STATE).mtimeMs; } catch { return 0; } })(), (() => { try { return fs.statSync(path.join(DBT_DIR, "models", "sources.yml")).mtimeMs; } catch { return 0; } })()].join("|");
+  if (DBT_CAT_CACHE.sig === sig && DBT_CAT_CACHE.data) return DBT_CAT_CACHE.data;
+  const code = `import json,sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "scripts"))}); import _dbt_cases as c
+m=None
+p=${JSON.stringify(mf)}
+if p:
+    try: m=json.load(open(p))
+    except Exception: m=None
+cs=c.all_cases(m)
+print(json.dumps({"cases":cs,"suiteVersion":c.suite_version(cs),"manifest":p}, ensure_ascii=False))`;
+  const r = spawnSync(fs.existsSync(VENV_PY) ? VENV_PY : "python3", ["-c", code], { encoding: "utf8", timeout: 20000, maxBuffer: 32 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`读取用例目录失败：${(r.stderr || "").slice(-300)}`);
+  const data = JSON.parse(r.stdout);
+  DBT_CAT_CACHE = { at: Date.now(), sig, data };
+  return data;
+}
+function dbtReportOf(r) {
+  try {
+    const a = readAssets(r.projectId || "default").find((x) => x.runId === r.runId && (x.node === "quality.dbt" || x.node === "quality.dbt-case"));
+    if (!a) return null;
+    const f = r.jobId === "quality.dbt" ? path.join(ROOT, a.path, "dbt_gate.json") : path.join(ROOT, a.path, "result.json");
+    return JSON.parse(fs.readFileSync(fs.existsSync(f) ? f : path.join(ROOT, a.path), "utf8"));
+  } catch {
+    return null;
+  }
+}
+async function dbtCasesApi(req, res, url, p) {
+  const pid = url.searchParams.get("project") || "default";
+  try {
+    if (req.method === "GET" && p === "/api/dbt/cases") {
+      const cat = dbtCatalog();
+      const inst = url.searchParams.get("instance");
+      let names = {};
+      if (inst) {
+        try {
+          const o = await orchestrationOf(pid, inst);
+          const wf = (o.workflows || []).find((w) => w.code === o.workflow);
+          for (const [code, n] of Object.entries(o.nodes || {})) if (n.runId) names[n.runId] = ((wf && wf.tasks.find((t) => t.code === code)) || {}).name;
+        } catch {
+          names = {};
+        }
+      }
+      const runs = state.runs
+        .filter((r) => (r.jobId === "quality.dbt" || r.jobId === "quality.dbt-case") && (r.projectId || "default") === pid && r.status !== "running")
+        .filter((r) => (inst ? r.orch && String(r.orch.instance) === String(inst) : true))
+        .slice(inst ? 0 : -6)
+        .map((r) => ({ runId: r.runId, jobId: r.jobId, startedAt: r.startedAt, nodeName: names[r.runId] || (r.jobId === "quality.dbt-case" ? null : "门禁"), report: dbtReportOf(r) }));
+      const byCase = DBT_LIB.casesByInstance(runs);
+      const cases = cat.cases.map((c) => ({ id: c.id, kind: c.kind, origin: c.origin, targets: c.targets, scoped: c.scoped, doc: c.doc, version: c.version, enabled: c.enabled,
+        disabled: c.disabled, test: c.test || null, runs: byCase[c.id] || [], stale: (byCase[c.id] || []).some((x) => x.version && x.version !== c.version) }));
+      return sendJson(res, 200, { ok: true, instance: inst || null, suiteVersion: cat.suiteVersion, cases, devMode: DEV_MODE, template: DBT_LIB.TEMPLATE,
+        runningCase: (state.runs.find((r) => r.jobId === "quality.dbt-case" && r.status === "running") || {}).runId || null });
+    }
+    const one = p.match(/^\/api\/dbt\/cases\/([\w.]+)(\/toggle)?$/);
+    if (req.method === "GET" && one && !one[2]) {
+      const c = dbtCatalog().cases.find((x) => x.id === one[1]);
+      if (!c) return sendError(res, 404, "用例不存在");
+      return sendJson(res, 200, { ok: true, case: c });
+    }
+    if (req.method === "POST" && one && one[2]) {
+      if (!DEV_MODE) return sendError(res, 403, "停用 / 启用用例只在开发模式开放（SDC_DEV_MODE=1）；正式环境请改 dbt/case_state.json 并提交 git");
+      const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      const c = dbtCatalog().cases.find((x) => x.id === one[1]);
+      const ok = DBT_LIB.canToggle(c, Boolean(body.enable), body.reason);
+      if (!ok.ok) return sendError(res, 400, ok.error);
+      const st = (() => { try { return JSON.parse(fs.readFileSync(DBT_STATE, "utf8")); } catch { return { disabled: {} }; } })();
+      st.disabled = st.disabled || {};
+      if (body.enable) delete st.disabled[c.id];
+      else st.disabled[c.id] = { reason: String(body.reason).trim().slice(0, 300), by: process.env.USER || "console", at: new Date().toISOString() };
+      fs.writeFileSync(DBT_STATE + ".tmp", JSON.stringify(st, null, 2) + "\n");
+      fs.renameSync(DBT_STATE + ".tmp", DBT_STATE);
+      DBT_CAT_CACHE.sig = "";
+      bumpTrustGen();
+      return sendJson(res, 200, { ok: true, enabled: Boolean(body.enable), note: "dbt/case_state.json 已更新：提交 git 后，下一次门禁按新清单执行" });
+    }
+    if (req.method === "POST" && p === "/api/dbt/cases") {
+      if (!DEV_MODE) return sendError(res, 403, "新增用例只在开发模式开放（SDC_DEV_MODE=1）");
+      const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      const name = String(body.name || "").trim();
+      const sql = String(body.sql || "");
+      const v = DBT_LIB.validateCustomCase(name, sql, dbtCatalog().cases.map((x) => x.id));
+      if (!v.ok) return sendJson(res, 200, { ok: false, stage: "validate", errors: v.errors });
+      const file = path.join(DBT_DIR, "tests", "custom", `${name}.sql`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      // 试跑：写入草稿文件 → 单条执行 → 通过（或断言失败但 SQL 能执行）才保留；编译 / 执行出错则删除草稿
+      fs.writeFileSync(file, sql.endsWith("\n") ? sql : sql + "\n");
+      DBT_CAT_CACHE.sig = "";
+      const job = JOB_MAP.get("quality.dbt-case");
+      if (isBusy(job, pid)) {
+        fs.unlinkSync(file);
+        return sendError(res, 409, "湖仓作业正在运行，等它结束再试跑");
+      }
+      const inputs = body.instance ? { dataset: "pinned" } : {};
+      let resolved;
+      try {
+        resolved = resolveRunInputs(job, pid, inputs, projectArtifacts(pid), body.instance || null);
+      } catch (e) {
+        fs.unlinkSync(file);
+        return sendError(res, 400, e.message);
+      }
+      const run = startJob(job, { projectId: pid, CASE: name, SCOPE: "version", ...resolved.env }, { case: name, scope: "version" }, resolved.list, ["新增用例试跑"], []);
+      run.dryRunCase = { name, file: path.relative(ROOT, file) };
+      if (body.instance) run.orch = { instance: String(body.instance), task: null, source: "用例管理" };
+      saveState();
+      return sendJson(res, 200, { ok: true, stage: "dryrun", runId: run.runId, note: "已写入草稿并开始试跑；试跑出错（编译 / 执行失败）会自动删除草稿" });
+    }
+    return sendError(res, 404, "接口不存在");
+  } catch (e) {
+    return sendError(res, 500, e.message);
+  }
+}
+
 // 失败兜底：调度器在节点失败时会结束整个实例，报告节点就跑不到。控制台每分钟查一次带标记运行所属的实例，
 // 已结束且还没有报告的（最近 24 小时内）自动补一份。
 const PIPE_AUTO_TRIED = new Set();
@@ -3526,23 +3704,19 @@ async function route(req, res) {
     const limit = Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), 1), 300) : 50;
     const project = url.searchParams.get("project");
     const before = url.searchParams.get("before"); // 游标：取这条运行之前的一页
-    let filtered = project
+    const filtered = project
       ? state.runs.filter((r) => (r.projectId || "default") === project)
       : state.runs;
-    if (before) {
-      const k = filtered.findIndex((r) => r.runId === before);
-      if (k >= 0) filtered = filtered.slice(0, k);
-    }
-    // ETag：运行集合与最近一次结束时间不变就返回 304，省掉 15 秒轮询的整页传输
+    const pg = PIPE_LIB.pageRuns(filtered, limit, before);
+    // ETag：集合、最近一次变化、游标、页大小都参与，不同游标不会命中同一个 304
     const lastR = filtered[filtered.length - 1];
-    const etag = `W/"runs-${filtered.length}-${lastR ? lastR.runId + (lastR.endedAt || "") + lastR.status : ""}-${TRUST_GEN}-${limit}"`;
+    const etag = `W/"runs-${filtered.length}-${lastR ? lastR.runId + (lastR.endedAt || "") + lastR.status : ""}-${TRUST_GEN}-${limit}-${before || ""}"`;
     if (req.headers["if-none-match"] === etag) {
       res.writeHead(304, { ETag: etag });
       return res.end();
     }
     res.setHeader("ETag", etag);
-    const page = filtered.slice(-limit);
-    const runs = page.reverse().map((r) => {
+    const runs = pg.page.map((r) => {
       if (r.conclusion) {
         try {
           ensureConclusion(r, { llm: false }); // 刷新可信度、重建旧口径通用结论
@@ -3555,7 +3729,7 @@ async function route(req, res) {
       return Object.assign(lite, { conclusion: conclusionBrief(r), inputs: (inputs || []).filter((i) => i.source !== "unused").map((i) => ({ key: i.key, node: i.node, version: i.version, runId: i.runId, role: i.role, source: i.source })),
         params, code: code ? { commit: code.commit, dirty: code.dirty } : null });
     });
-    return sendJson(res, 200, { ok: true, runs, hasMore: filtered.length > page.length, nextBefore: page.length ? page[0].runId : null });
+    return sendJson(res, 200, { ok: true, runs, hasMore: pg.hasMore, nextBefore: pg.nextBefore });
   }
 
   // 运行详情
@@ -4026,6 +4200,16 @@ async function route(req, res) {
     return serveAssetFile(req, res, found.asset, url.searchParams.get("rel"));
   }
 
+
+  // ── dbt 用例管理 ──────────────────────────────────────────────
+  // GET  /api/dbt/cases?project=&instance=   用例目录 + 本实例执行记录
+  // GET  /api/dbt/cases/:id                  用例代码（源码 + 最近一次编译 SQL）
+  // POST /api/dbt/cases/:id/toggle           { enable, reason }（仅自定义用例；开发模式）
+  // POST /api/dbt/cases                      { name, sql, dryRun? }（开发模式；保存前必须试跑通过）
+  // 单独执行 = POST /api/jobs/quality.dbt-case/run { case, inputs, orch? }（作业接口，统一前置条件与审计）
+  if (p === "/api/dbt/cases" || p.startsWith("/api/dbt/cases/")) {
+    return dbtCasesApi(req, res, url, p);
+  }
 
   // 告警
   if (req.method === "GET" && p === "/api/alerts") {

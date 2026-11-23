@@ -84,3 +84,26 @@ test("非流水线作业的输入不参与实例检查（如外部原始数据�
   const run = R("r1", "lakehouse.ingest", 11, [{ key: "dataset", runId: "s1", role: "dataset" }]);
   assert.equal(productionGrade(run, {}, "trusted", world([src, run], {})).level, "production");
 });
+
+test("review#2：上游等级缺失（gradeOf=null）→ 探索级，不能放行", () => {
+  const up = R("u1", "train.yolo-ft", 11);
+  const run = R("r1", "eval.coco-map", 11, [{ key: "weights", node: "train.yolo-ft", runId: "u1", role: "weights" }]);
+  const g = productionGrade(run, {}, "trusted", world([up, run], {}));
+  assert.equal(g.level, "exploratory");
+  assert.match(g.reasons.join(), /没有可核验的等级/);
+});
+
+test("review#2：流水线输入的运行记录不存在 → 探索级", () => {
+  const run = R("r1", "eval.coco-map", 11, [{ key: "weights", node: "train.yolo-ft", runId: "gone", role: "weights" }]);
+  const g = productionGrade(run, {}, "trusted", world([run], {}));
+  assert.equal(g.level, "exploratory");
+  assert.match(g.reasons.join(), /不存在/);
+});
+
+test("基线必须来自 release.promote", () => {
+  const fake = R("t1", "train.yolo-ft", 3);
+  const run = R("r1", "eval.coco-map", 11, [{ key: "champion", node: "train.yolo-ft", runId: "t1", role: "baseline" }]);
+  const g = productionGrade(run, {}, "trusted", world([fake, run], { t1: "production" }));
+  assert.equal(g.level, "exploratory");
+  assert.match(g.reasons.join(), /不是发布产出的冠军/);
+});

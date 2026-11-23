@@ -77,7 +77,8 @@ RECIPE.append(("report", "pipeline.report", {}, [f"eval-{RECIPES[-1][0]}"], True
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
     ("dbt-dataset", "quality.dbt", {"dataset": "latest"}, [], False),
-    ("export", "lakehouse.read", {"dataset": "pinned"}, ["dbt-dataset"], False),
+    # smoke 没有入湖节点：pinned 无从解析，必须用 latest（与 dbt-dataset 同口径）
+    ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
 ]
 
 

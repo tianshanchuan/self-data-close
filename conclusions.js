@@ -296,7 +296,14 @@ BUILDERS["quality.dbt"] = (art) => {
       `覆盖湖仓各层与闭环 marts 表的列级断言（not_null / unique / accepted_values）与跨表断言（版本内唯一、表与对象一致、test 不泄漏进 train、Δ 点估计落在 CI 内、门禁可追溯到评测），共 ${g.pass + g.warn + g.error} 条，${err ? "存在 " + err + " 条错误，说明有表违反约束（空值、重复或非法枚举），数据不应进入下游。" : "全部通过，说明当前湖仓表的约束没有被破坏，可以放心进入训练与评测。"}`,
       `not_null / unique / accepted_values assertions over the lakehouse layers: ${g.pass + g.warn + g.error} total. ${err ? `${err} error(s) mean a table violates constraints (nulls, duplicates or invalid enums); data should not proceed.` : "All passed; the current lakehouse tables hold their constraints."}`
     ),
-    caveats: [L("断言只覆盖声明过的规则，未声明的业务规则仍需单独校验。", "Assertions only cover declared rules; undeclared business rules need separate checks.")],
+    caveats: [
+      L("断言只覆盖声明过的规则，未声明的业务规则仍需单独校验。", "Assertions only cover declared rules; undeclared business rules need separate checks."),
+      ...(g.suiteVersion ? [L(`用例集版本 ${g.suiteVersion}（${(g.cases || []).length} 条用例逐条记录在报告里）`, `Suite ${g.suiteVersion}`)] : []),
+      ...((g.disabled || []).length ? [L(`本次停用了 ${g.disabled.length} 条自定义用例：${g.disabled.map((d) => d.id).join("、")}`, "Some custom cases disabled")] : []),
+      ...((g.cases || []).filter((c) => c.status === "fail" || c.status === "error").length
+        ? [L(`失败用例：${g.cases.filter((c) => c.status === "fail" || c.status === "error").map((c) => `${c.id}（${c.failures != null ? c.failures + " 行违规" : c.status}）`).join("、")}`, "Failed cases")]
+        : []),
+    ],
     nextActions: err ? [] : [{ label: L("湖仓并行读取与导出", "Parallel read & export"), jobId: "lakehouse.read", reason: L("门禁通过后导出供训练/评测使用", "Export for training/evaluation after the gate passes") }],
     charts: [
       chart("gate", {
@@ -310,6 +317,27 @@ BUILDERS["quality.dbt"] = (art) => {
         digits: 0,
       }),
     ],
+  };
+};
+
+BUILDERS["quality.dbt-case"] = (art) => {
+  const g = readJson(path.join(art, "dbt_case", "result.json"));
+  if (!g || !g.select) return null;
+  const c = (g.cases || [])[0] || {};
+  const st = c.status || (g.passed ? "pass" : "error");
+  return {
+    verdict: st === "pass" ? "pass" : st === "warn" ? "warn" : "fail",
+    headline: L(`用例 ${g.select}：${{ pass: "通过", warn: "告警", fail: "失败", error: "出错", skipped: "跳过" }[st] || st}${c.failures ? `（${c.failures} 行违规）` : ""} · 作用域 ${g.scope && g.scope.mode === "version" ? `${g.scope.node} v${g.scope.version}` : "全量"}`, `Case ${g.select}: ${st}`),
+    metrics: [
+      metric("结果", "Status", st, { good: st === "pass" }),
+      metric("违规行数", "Failures", c.failures != null ? c.failures : "—"),
+      metric("用例版本", "Case version", c.version || "—"),
+      metric("耗时", "Elapsed", `${c.elapsed_s != null ? c.elapsed_s : "—"} s`),
+    ],
+    interpretation: L(`单独执行 dbt 用例 ${g.select}（${c.kind === "generic" ? "列级断言" : "SQL 断言"}，${c.origin === "custom" ? "自定义" : "内置"}），检查对象 ${(c.targets || []).join("、") || "—"}。单条执行只用于排查与试跑，不作为门禁，也不改变实例的总判定。`, `Single dbt case ${g.select}.`),
+    caveats: [L("单条执行固定为探索级结论：门禁以完整用例集的运行为准。", "Single-case runs are exploratory; the gate uses the full suite.")],
+    nextActions: [],
+    charts: [],
   };
 };
 
