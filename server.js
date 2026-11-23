@@ -766,7 +766,8 @@ async function snapshotAssets(live, run, job) {
     const st = await copyProduce(resolved, prod);
     if (st) staged.push(st);
   }
-  if (!staged.length) return;
+  // B1：没有文件产物但声明了表资产（如 storage.seed 的 demo 表）时也要入账，不能直接返回
+  if (!staged.length && !(job.assets || []).length) return;
 
   // ── 提交（同步段）：取版本号、重命名暂存目录、合并写台账，避免并发提交互相覆盖 ──
   let version = nextVersion(project.id, job.stage, job.id);
@@ -2318,8 +2319,16 @@ function jobSummary(job, projectId) {
 const GLOBAL_NEEDS = new Set(["storage.up", "stream.up", "quality.dbt"]); // 湖仓/流式栈全局共享，不分项目
 const OPS_NEEDS = new Set(["storage.up", "stream.up"]); // 运维动作可能用 start.sh 在平台外完成：只提示不拦截
 const LAKE_EXCLUSIVE = /^(lakehouse\.|storage\.|quality\.dbt$)/;
+// A1：湖仓类作业（入湖 / dbt / 导出 / 闭环入湖 / 栈启停）共用同一个湖仓，彼此全局互斥——
+// 之前只判「同一个作业 id」，入湖与 dbt、导出可以并发，调度器重入或手动连点时会读到写了一半的表
 function isBusy(job, projectId) {
-  return state.runs.some((r) => r.jobId === job.id && r.status === "running" && (LAKE_EXCLUSIVE.test(job.id) || (r.projectId || "default") === projectId));
+  if (LAKE_EXCLUSIVE.test(job.id)) {
+    return state.runs.some((r) => r.status === "running" && LAKE_EXCLUSIVE.test(r.jobId));
+  }
+  return state.runs.some((r) => r.jobId === job.id && r.status === "running" && (r.projectId || "default") === projectId);
+}
+function busyHolder(job) {
+  return state.runs.find((r) => r.status === "running" && LAKE_EXCLUSIVE.test(job.id) && LAKE_EXCLUSIVE.test(r.jobId)) || null;
 }
 // 运行索引：避免到处 state.runs.find 线性查找（运行只追加，长度或数组变化即重建）
 let RUN_INDEX = null;
@@ -2850,7 +2859,7 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     if (!resolved && requested === "latest") {
       // 最新版本的目录被清理时，退到仍存在的最近版本
       for (const v of versions) {
-        const cand = assets.find((a) => (a.version || 1) === v);
+        const cand = pickAsset(v); // B4：与显式版本同一套挑选规则（inp.asset 名称优先）
         if (cand && fs.existsSync(path.join(ROOT, cand.path))) {
           resolved = path.join(ROOT, cand.path);
           chosen = cand;
@@ -2994,7 +3003,8 @@ async function route(req, res) {
     }
     // B11：并发按（项目, 作业）判定；湖仓类作业操作共享湖仓，全局互斥
     if (isBusy(job, extra.projectId || "default")) {
-      return sendError(res, 409, LAKE_EXCLUSIVE.test(job.id) ? "湖仓作业全局互斥：该作业正在运行（可能在其他项目），请等待结束" : "该作业在本项目正在运行，请先停止或等待结束");
+      const h = busyHolder(job);
+      return sendError(res, 409, LAKE_EXCLUSIVE.test(job.id) ? `湖仓作业全局互斥：${h ? `「${(JOB_MAP.get(h.jobId) || {}).title || h.jobId}」（运行 ${h.runId}）` : "另一个湖仓作业"}正在操作湖仓，等它结束再启动` : "该作业在本项目正在运行，请先停止或等待结束");
     }
     const extraEnv = { projectId: extra.projectId || "default" };
     // 运行参数：只接受 job.params 里声明过的键。

@@ -38,6 +38,12 @@ PIPELINE = [
     ("dbt-marts", "quality.dbt", {}, ["marts"], False),
 ]
 
+# 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
+SMOKE = [
+    ("dbt-dataset", "quality.dbt", {"dataset": "latest"}, [], False),
+    ("export", "lakehouse.read", {"dataset": "latest"}, ["dbt-dataset"], False),
+]
+
 
 class DSClient:
     def __init__(self):
@@ -69,18 +75,20 @@ def shell_for(job, inputs, project, allow_fail):
     return f"""set -u
 API='{API_FOR_DS}'; TOK='{TOKEN}'
 H="X-SDC-Token: $TOK"
+command -v curl >/dev/null 2>&1 || {{ echo "调度器容器里没有 curl（运行 scripts/ds_run.py 会自动安装）"; exit 1; }}
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   R=$(curl -s -X POST -H "$H" -H 'Content-Type: application/json' -d '{body}' "$API/api/jobs/{job}/run")
   echo "$R" | grep -q '"ok":true' && break
   echo "启动 {job} 失败或忙：$R"; echo "$R" | grep -q '409\\|正在运行' || exit 1; sleep 30
 done
-RID=$(echo "$R" | sed -n 's/.*"runId":"\\([^"]*\\)".*/\\1/p' | head -1)
+# 取响应里「第一个」runId（本次运行）；贪婪 sed 会取到最后一个——输入血缘里上游运行的 runId
+RID=$(echo "$R" | grep -o '"runId":"[^"]*"' | head -1 | cut -d'"' -f4)
 [ -n "$RID" ] || {{ echo "没有拿到 runId：$R"; exit 1; }}
 echo "run $RID 已启动：$API/#/run/$RID"
 while :; do
   sleep 15
   C=$(curl -s -H "$H" "$API/api/runs/$RID/conclusion")
-  V=$(echo "$C" | sed -n 's/.*"verdict":"\\([a-z]*\\)".*/\\1/p' | head -1)
+  V=$(echo "$C" | grep -o '"verdict":"[a-z]*"' | head -1 | cut -d'"' -f4)
   [ -n "$V" ] && [ "$V" != "pending" ] && break
 done
 echo "结论：$V"
@@ -92,8 +100,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--project-id", default=os.environ.get("projectId", "default"))
+    ap.add_argument("--pipeline", choices=["mainline", "smoke"], default="mainline")
     args = ap.parse_args()
-    report = {"task": "同步主线到 DolphinScheduler", "workflow": WF_NAME, "ok": False}
+    global PIPELINE, WF_NAME
+    if args.pipeline == "smoke":
+        PIPELINE, WF_NAME = SMOKE, "sdc-smoke"
+    report = {"task": "同步主线到 DolphinScheduler", "workflow": WF_NAME, "pipeline": args.pipeline, "ok": False}
     try:
         if not TOKEN:
             raise RuntimeError(".env 里没有 SDC_ORCH_TOKEN（调度器回调控制台需要它）")

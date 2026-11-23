@@ -1535,7 +1535,7 @@ async function createProject(name, desc) {
 }
 
 function projStatsHTML(p) {
-  return `<div class="proj-stats"><span>资产 <b>${p.assets}</b></span><span>节点 <b>${p.stageCount}</b>/8</span><span>版本 <b>v${p.versions}</b></span><span>运行 <b>${p.runs}</b></span></div>`;
+  return `<div class="proj-stats"><span>资产 <b>${p.assets}</b></span><span>节点 <b>${p.stageCount}</b>/${STAGES.length}</span><span>版本 <b>v${p.versions}</b></span><span>运行 <b>${p.runs}</b></span></div>`;
 }
 
 function viewProjects() {

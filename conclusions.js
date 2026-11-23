@@ -10,7 +10,7 @@ const path = require("node:path");
 const L = (zh, en) => ({ zh, en });
 
 // 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
-const ENGINE = { fact: "rule", version: "2026-11g" };
+const ENGINE = { fact: "rule", version: "2026-11h" };
 const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", eval: "07 评测", sim: "08 仿真", loop: "09 监控回流" };
 
 function readJson(file) {
@@ -232,7 +232,7 @@ BUILDERS["lakehouse.read"] = (art) => {
   if (!rep) return null;
   const s = rep.sparkRead || {};
   const m = rep.materialized || {};
-  const bad = (s.objectsFailed || 0) > 0 || (m.images || 0) !== (s.imageRows || 0);
+  const bad = rep.ok === false || (s.objectsFailed || 0) > 0 || (m.images || 0) !== (s.imageRows || 0);
   return {
     verdict: bad ? "fail" : "pass",
     headline: L(
@@ -602,7 +602,7 @@ BUILDERS["eval.coco-map"] = (art) => {
     ),
     caveats: [
       ...(((m.delta_ci || {}).delta) ? [L(
-        `CI 方法：${(m.delta_ci.delta.method === "basic" ? "basic（百分位区间未包含点估计，已改用 basic）" : "百分位")}；bootstrap 偏差 ${num(m.delta_ci.delta.bias, 4)}；${m.delta_ci.n_boot || "—"} 轮。`,
+        `CI 方法：${(m.delta_ci.delta.method === "bias-corrected" ? "偏差校正（百分位区间未包含点估计，已按 bootstrap 偏差平移）" : m.delta_ci.delta.method === "basic" ? "basic（旧口径，可能不含点估计）" : "百分位")}；bootstrap 偏差 ${num(m.delta_ci.delta.bias, 4)}；${m.delta_ci.n_boot || "—"} 轮。`,
         `CI method: ${m.delta_ci.delta.method}; bootstrap bias ${num(m.delta_ci.delta.bias, 4)}; ${m.delta_ci.n_boot || "—"} resamples.`
       )] : []),
       ...(((m.delta_ci || {}).selfCheck && !m.delta_ci.selfCheck.ok) ? [L(
@@ -841,7 +841,8 @@ function buildConclusion(run, job) {
   try {
     const art = run.artifactsDir || "";
     if (run.status !== "success") {
-      // 门禁失败（exit 1）是预期结局而非崩溃：只要回归结果产物是本轮的，就用规则结论而不是通用失败
+      // 门禁判定不通过时约定退出码 3（eval.regression / quality.dbt），运行记为成功、走正常分支；
+      // 这里兜底旧运行：门禁当年以非 0 退出被记为 error，只要回归结果产物是本轮的，就用规则结论而不是通用失败
       if (run.jobId === "eval.regression") {
         try {
           const reg = readJson(pick(art, ["eval", "gate", "regression.json"], ["eval", "regression.json"]));

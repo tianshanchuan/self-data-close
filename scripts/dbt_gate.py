@@ -71,7 +71,9 @@ def main():
         reasons.append("实际执行的断言数为 0（表不存在、模型被跳过或选择器为空）")
     if err:
         reasons.append(f"{err} 条断言错误")
-    ok = proc.returncode == 0 and bool(m) and total > 0 and err == 0
+    if skip:
+        reasons.append(f"{skip} 条断言被跳过（SKIP 等于没检查，门禁不放行）")
+    ok = proc.returncode == 0 and bool(m) and total > 0 and err == 0 and skip == 0
     report = {
         "task": "数据质量门禁（dbt tests）",
         "passed": ok,
@@ -92,7 +94,8 @@ def main():
     print(f"门禁：{'通过' if ok else '失败'}（断言 {total}：PASS={passed} WARN={warn} ERROR={err} SKIP={skip}）" + ("" if ok else "；原因：" + "；".join(reasons)))
     print(f"写入 {args.out}（{report['elapsedMs']}ms）")
     if not ok:
-        sys.exit(1)
+        # C1：与发布门禁同一约定——退出码 3 = 运行本身成功、判定不通过（结果照常入账）；dbt 没跑起来才是 1
+        sys.exit(3 if m else 1)
 
 
 if __name__ == "__main__":

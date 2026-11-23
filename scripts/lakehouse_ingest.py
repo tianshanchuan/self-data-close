@@ -23,9 +23,10 @@ from concurrent.futures import ThreadPoolExecutor
 from _common import write_json_atomic
 from _lake import dataset_identity, loop_ddl_sql, run, safe_tag, spark_sql, sql_str, table_columns, trino_query
 
-S3_ENDPOINT = "http://127.0.0.1:9000"
-S3_KEY = os.environ.get("MINIO_ACCESS_KEY", "admin")
-S3_SECRET = os.environ.get("MINIO_SECRET_KEY", "password")
+# B2：凭据与端点统一从 .env 读（MINIO_ROOT_* 与湖仓栈容器、Trino、导出脚本同一组；旧变量名仍兼容）
+S3_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "http://127.0.0.1:9000")
+S3_KEY = os.environ.get("MINIO_ROOT_USER") or os.environ.get("MINIO_ACCESS_KEY", "admin")
+S3_SECRET = os.environ.get("MINIO_ROOT_PASSWORD") or os.environ.get("MINIO_SECRET_KEY", "password")
 BUCKET = "warehouse"
 
 
@@ -71,6 +72,17 @@ def main():
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{local}: {e}")
         return out
+
+    # B5：同 (节点, 版本) 重入湖：表分区会先删后写，对象前缀也要先清空——
+    # 否则切分变化后旧图片 / 标注残留在 MinIO，表与对象不再一一对应
+    try:
+        old = [i.path for i in s3.get_file_info(afs.FileSelector(f"{BUCKET}/{prefix}", recursive=True, allow_not_found=True)) if i.type.name == "File"]
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"列出旧对象失败（{e}）：为避免残留，停止入湖")
+    if old:
+        print(f"清理该版本前缀下的旧对象 {len(old)} 个：s3://{BUCKET}/{prefix}")
+        for k in old:
+            s3.delete_file(k)
 
     jobs = []
     for r in rows:  # 只上传 manifest 引用的样本，保证「表与对象一一对应」

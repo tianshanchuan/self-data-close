@@ -222,6 +222,11 @@ def main():
             th, _ = _ident(tr["dataset"])
         consistency["models"].append({"label": lab, "train_dataset": tr.get("dataset"), "train_test_ids_hash": th,
                                       "same": (th == eval_test) if (th and eval_test) else None})
+    # A4：冠军基线的训练数据集必须可核对——快照被清理导致「无法核对」时拒绝评测，避免旧切分冠军与新测试集错配
+    unk_bl = [m for m in consistency["models"] if m["label"] == "baseline" and m["same"] is None]
+    if unk_bl and os.environ.get("SDC_ALLOW_UNVERIFIED_BASELINE") != "1":
+        raise SystemExit("基线（冠军）的训练数据集无法核对（训练快照已清理或缺少数据集身份）：无法确认它与本次测试集同源。"
+                         "请恢复该冠军的训练快照，或把基线选为「不使用」（=预训练）；确需继续可设 SDC_ALLOW_UNVERIFIED_BASELINE=1")
     consistency["checked"] = bool(eval_test) and all(m["same"] is not None for m in consistency["models"])
     consistency["ok"] = all(m["same"] is not False for m in consistency["models"])
     for m in consistency["models"]:
@@ -296,6 +301,10 @@ def main():
             if delta_ci:
                 d = delta_ci["delta"]
                 ci = delta_ci["mAP50"]["delta"]
+                # A3：报告里的 Δ 点估计与其 CI 必须来自同一估计器，否则点估计可能落在「别人的」CI 外。
+                # 以快速精确实现为准写回 Δ（COCOeval 结果保留在 results 里做对照，差异由 selfCheck 把关）
+                delta["mAP50"] = round(float(d["point"]), 4)
+                delta["mAP50_source"] = "fast-exact（与 CI 同一估计器）"
                 print(f"ΔmAP50 95% CI = [{ci[0]:+.4f}, {ci[1]:+.4f}]（{d['method']}，{delta_ci.get('n_boot')} 轮，{time.time() - tb:.1f}s）"
                       f"；点估计 {d['point']:+.4f} {'∈' if ci[0] <= d['point'] <= ci[1] else '∉'} CI；bootstrap 偏差 {d['bias']:+.4f}")
                 sc = delta_ci.get("selfCheck") or {}

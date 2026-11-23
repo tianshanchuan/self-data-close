@@ -66,8 +66,10 @@ allruns = b.http("GET", "/api/runs?limit=300").get("runs") or []
 old = next((x for x in allruns if x["runId"].startswith("f2bd5c8b")), None)
 if old:
     c = b.http("GET", f"/api/runs/{old['runId']}/conclusion").get("conclusion") or {}
+    lv = (c.get("trust") or {}).get("level")
     ck = next((k for k in (c.get("trust") or {}).get("checks", []) if k.get("id") == "snapshot"), None)
-    check("无快照的旧运行被判为不可作结论", bool(ck) and ck.get("status") == "fail", (c.get("trust") or {}).get("label", ""))
+    # 没有产物的旧运行只有「仅执行」结论（level=none），同样不会被当成可信结论
+    check("无快照的旧运行不会被当成可信结论", lv in ("untrusted", "none") and (lv == "none" or (ck and ck.get("status") == "fail")), (c.get("trust") or {}).get("label", ""))
 else:
     check("找到无快照的旧运行 f2bd5c8b", False)
 

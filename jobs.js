@@ -226,7 +226,8 @@ const JOBS = [
     params: [{ key: "scope", label: "门禁范围", default: "version", type: "choice", options: ["version", "all"], hint: "version=只断言所选数据集版本 + marts（其它版本坏了不连坐）；all=整个湖仓" }],
     timeout: 600,
     produces: ["${ARTIFACTS}/dbt_gate.json"],
-    note: "门禁按数据集版本判定：湖仓导出/训练只认「对该版本做过、且在该版本入湖之后」的通过门禁；范围选 all 时对所有版本生效。",
+    gateExitCode: 3,
+    note: "退出码 3 = 判定不通过（运行成功、结果入账）。门禁按数据集版本判定：湖仓导出/训练只认「对该版本做过、且在该版本入湖之后」的通过门禁；范围选 all 时对所有版本生效。",
   },
   {
     id: "stream.up",
@@ -924,6 +925,8 @@ const TRACK_OF = {
 // 主线外的卡片归到扩展轨道（默认视图只显示主线），见检查报告「没有用的卡片」
 Object.assign(TRACK_OF, {
   "orchestrate.ds-sync": "infra",
+  // 驾驶仿真：无下游、无结论规则、坏例不进台账——不属于检测主线
+  "sim.drive": "robot",
   "collect.nuscenes-normalize": "infra", "quality.nuscenes-phash": "infra", "collect.pointcloud": "infra",
   "collect.kitti": "infra", "eval.metrics": "infra", "eval.compare": "infra", "clean.kappa": "infra",
   "stream.up": "infra", "stream.down": "infra", "stream.produce": "infra", "stream.consume": "infra", "stream.spark": "infra", "stream.flink": "infra",

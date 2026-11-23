@@ -252,15 +252,22 @@ class AP50Table:
 def _ci_pack(point, samples):
     arr = np.asarray(samples, dtype=float)
     lo, hi = np.percentile(arr, [2.5, 97.5])
-    basic = [2 * point - hi, 2 * point - lo]
     perc = [float(lo), float(hi)]
     inside = perc[0] - 1e-12 <= point <= perc[1] + 1e-12
-    primary = perc if inside else basic
+    # A2：旧实现在点估计落到百分位区间外时改用 basic 区间 [2p−hi, 2p−lo]——数学上它同样不可能包含 p
+    # （p > hi ⇒ 2p−hi > p），回退等于没修，还导致 dbt 的「点估计 ∈ CI」断言误报、好发布被拦。
+    # 新做法：按 bootstrap 偏差（bootMean − p）把百分位区间平移回点估计周围（bias-corrected），
+    # 构造上必含 p；同时保留原始百分位区间与偏差量，偏差大时结论层会提示 CI 可信度下降。
+    shift = float(arr.mean() - point)
+    corrected = [perc[0] - shift, perc[1] - shift]
+    if not (corrected[0] - 1e-12 <= point <= corrected[1] + 1e-12):
+        half = max(point - perc[0], perc[1] - point, 1e-6)
+        corrected = [point - half, point + half]
+    primary = perc if inside else corrected
     return {
         "ci": [round(primary[0], 4), round(primary[1], 4)],
-        "method": "percentile" if inside else "basic",
+        "method": "percentile" if inside else "bias-corrected",
         "percentile": [round(perc[0], 4), round(perc[1], 4)],
-        "basic": [round(basic[0], 4), round(basic[1], 4)],
         "point": round(float(point), 4),
         "bootMean": round(float(arr.mean()), 4),
         "bias": round(float(arr.mean() - point), 4),
@@ -304,7 +311,8 @@ def bootstrap_ci(coco_gt, preds_ft, preds_pt, n_boot=1000, seed=42, sub_ids=None
     }
     if check_cocoeval:
         diff = max(abs(p_ft - check_cocoeval.get("ft", p_ft)), abs(p_pt - check_cocoeval.get("pt", p_pt)))
-        out["selfCheck"] = {"fast": out["point"], "cocoeval": check_cocoeval, "maxAbsDiff": round(float(diff), 6), "ok": bool(diff < 1e-3)}
+        # A3：容差与 dbt「点估计 ∈ CI」断言一致（1e-4）；超出即判 CI 不可信，不再出现「自检过了、断言却误报」
+        out["selfCheck"] = {"fast": out["point"], "cocoeval": check_cocoeval, "maxAbsDiff": round(float(diff), 6), "tol": 1e-4, "ok": bool(diff <= 1e-4)}
     return out
 
 

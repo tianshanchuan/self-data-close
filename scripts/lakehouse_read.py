@@ -68,6 +68,8 @@ def main():
                  "/tmp/lakehouse_read_job.py", TMP_REPORT, node, str(version), TMP_EXPORT], timeout=600)
     out = (spark.stdout or "") + (spark.stderr or "")
     print(out[-2500:])
+    if spark.returncode == 3:
+        raise SystemExit(f"湖仓里没有 {node} v{version}：先对该版本运行「数据集入湖」，再导出")
     if spark.returncode != 0:
         raise SystemExit(f"PySpark 读取失败（退出码 {spark.returncode}）")
 
@@ -95,8 +97,11 @@ def main():
 
     # 标注文件也从对象存储取（同一前缀）
     prefix = f"{BUCKET}/raw/{version_tag}/"
-    anns = [i.path for i in s3.get_file_info(afs.FileSelector(prefix + "annotations", recursive=True))
+    # B6：旧版本入湖时可能没有 annotations 前缀——按「没有标注」处理并提示，而不是 pyarrow 异常崩溃
+    anns = [i.path for i in s3.get_file_info(afs.FileSelector(prefix + "annotations", recursive=True, allow_not_found=True))
             if i.type.name == "File"]
+    if not anns:
+        print(f"⚠ 湖里该版本没有标注对象（{prefix}annotations/）：多为旧版本入湖，重新入湖后可补齐")
     os.makedirs(os.path.join(args.export, "annotations"), exist_ok=True)
 
     errors = []
@@ -175,6 +180,11 @@ def main():
     except Exception:
         pass
 
+    # C4：先对账再落盘——对账失败也写报告，但带 ok=false 与原因，结论层据此判失败
+    mismatch = report["materialized"]["images"] != read_report["imageRows"]
+    report["ok"] = not mismatch
+    if mismatch:
+        report["error"] = f"导出图片数与湖仓登记不一致：{report['materialized']['images']} != {read_report['imageRows']}"
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

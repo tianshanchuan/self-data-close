@@ -63,7 +63,9 @@ def spark_sql(sql_text, files=None, timeout=900, name="sdc"):
     run(["docker", "cp", path, f"{CONTAINER}:{path}"], timeout=60)
     res = run(["docker", "exec", CONTAINER, SPARK_SQL, "-f", path], timeout=timeout)
     out = (res.stdout or "") + (res.stderr or "")
-    if res.returncode != 0 or "Exception" in out or "[ERROR]" in out:
+    # C3：数据或日志里出现 "Exception" 字样不代表失败；只认退出码与 Spark SQL 的报错行
+    failed_line = re.search(r"^(Error in query:|\[[A-Z_]+(\.[A-Z_]+)*\] |org\.apache\.spark\.sql\.AnalysisException|.*\bERROR SparkSQL(CLI)?Driver\b)", out, re.M)
+    if res.returncode != 0 or failed_line:
         print(out[-4000:])
         raise SystemExit(f"Spark SQL 执行失败（{name}，退出码 {res.returncode}）")
     return out

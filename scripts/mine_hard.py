@@ -24,6 +24,9 @@ import time
 
 from _common import CROWDED_MIN_GT, LOWLIGHT_MAX_V, normalize_input_dirs, write_json_atomic, write_jsonl_atomic
 
+MINE_IMGSZ = 640
+MINE_CONF = 0.2
+
 KITCHEN = {"knife", "fork", "spoon", "bowl", "wine glass", "cup", "bottle"}
 TRAFFIC = {"car", "bus", "truck", "traffic light", "motorcycle", "bicycle"}
 
@@ -46,7 +49,22 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--requirement", default="", help="loop.requirement 版本目录或 requirement.json（可选）")
     ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--imgsz", type=int, default=0, help="推理分辨率；0 = 跟随该权重训练时的分辨率（无记录则 640）")
+    ap.add_argument("--conf", type=float, default=0.2, help="不确定性挖掘的置信度下限")
     args = normalize_input_dirs(ap.parse_args())
+    # C2：挖掘口径跟随训练 / 评测分辨率，避免「用 640 挖、用 320 训」的错配
+    global MINE_IMGSZ, MINE_CONF
+    MINE_CONF = args.conf
+    MINE_IMGSZ = args.imgsz
+    if not MINE_IMGSZ:
+        try:
+            d = os.path.abspath(args.weights)
+            for _ in range(4):
+                d = os.path.dirname(d)
+            MINE_IMGSZ = int(json.load(open(os.path.join(d, "train_report.json"), encoding="utf-8")).get("imgsz") or 640)
+        except (OSError, ValueError, TypeError):
+            MINE_IMGSZ = 640
+    print(f"挖掘推理口径：imgsz={MINE_IMGSZ}（{'参数' if args.imgsz else '跟随训练'}）· conf≥{MINE_CONF}")
 
     # 需求单 ↔ 挖掘模型一致性：需求单描述的是「某个模型」的弱点，就必须用那个模型的不确定性来挖
     req_lineage = "none"
@@ -128,7 +146,7 @@ def main():
     for k in range(0, len(items), bs):
         chunk = items[k:k + bs]
         try:
-            res = model.predict([p for _, p in chunk], conf=0.2, iou=0.6, imgsz=640, verbose=False, device=dev, batch=len(chunk))
+            res = model.predict([p for _, p in chunk], conf=MINE_CONF, iou=0.6, imgsz=MINE_IMGSZ, verbose=False, device=dev, batch=len(chunk))
         except Exception:  # noqa: BLE001
             continue
         for (iid, _), r in zip(chunk, res or []):
@@ -178,7 +196,7 @@ def main():
                 with Image.open(pth) as im0:
                     ims.append(degrade(im0, shift_kind, shift_sev, os.path.basename(pth)))
             try:
-                res = model.predict(ims, conf=0.2, iou=0.6, imgsz=640, verbose=False, device=dev, batch=len(ims))
+                res = model.predict(ims, conf=MINE_CONF, iou=0.6, imgsz=MINE_IMGSZ, verbose=False, device=dev, batch=len(ims))
             except Exception:  # noqa: BLE001
                 continue
             for (iid, _), r in zip(chunk, res or []):
@@ -207,7 +225,7 @@ def main():
     if shift_kind:
         for x in picked:
             x["degrade"] = {"kind": shift_kind, "severity": shift_sev}
-    # 随机对照池：从未被难例策略选中的候选里随机抽同样数量
+    # 随机对照池：从「全部候选」里独立随机抽同样数量（允许与难例池重叠）
     rest = list(pool)  # 从全部候选独立抽样（允许与难例池重叠），避免对照组被系统性变简单
     random.Random(args.seed + 1).shuffle(rest)
     control = [{
