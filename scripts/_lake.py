@@ -111,7 +111,7 @@ LOOP_DDL = {
                     "baseline_delta double, baseline_ci_lo double, baseline_ci_hi double, source_slices string, loaded_at string",
     "rounds": "round int, round_key string, train_label string, train_images int, added int, baseline_kind string, delta double, "
               "ci_lo double, ci_hi double, target_slice string, target_delta double, target_ci_lo double, target_ci_hi double, "
-              "gate_passed boolean, loaded_at string",
+              "gate_passed boolean, experiment_key string, replica_count int, replicas_consistent boolean, loaded_at string",
 }
 
 

@@ -58,6 +58,13 @@ def resolve_input(arg, fname, what):
     return cand
 
 
+def table_cols_live(table):
+    try:
+        return [r[0] for r in trino_query(f"SELECT column_name FROM iceberg.information_schema.columns WHERE table_schema='marts' AND table_name='{table}'")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def cols_of(table):
     return [c.strip().split(" ")[0] for c in LOOP_DDL[table].split(",")]
 
@@ -176,11 +183,20 @@ def main():
                 out.append({"round": r.get("round"), "round_key": r.get("key"), "train_label": td.get("label"), "train_images": td.get("images"),
                             "added": td.get("added"), "baseline_kind": (r.get("baseline") or {}).get("kind"), "delta": ev.get("delta"),
                             "ci_lo": c1[0], "ci_hi": c1[1], "target_slice": ts.get("slice"), "target_delta": ts.get("delta"),
-                            "target_ci_lo": c2[0], "target_ci_hi": c2[1], "gate_passed": (r.get("gate") or {}).get("passed"), "loaded_at": now})
+                            "target_ci_lo": c2[0], "target_ci_hi": c2[1], "gate_passed": (r.get("gate") or {}).get("passed"),
+                            "experiment_key": (r.get("experiment") or {}).get("key"), "replica_count": int(r.get("replica_count") or 0),
+                            "replicas_consistent": r.get("replicas_consistent"), "loaded_at": now})
             tables["rounds"] = out
             deletes.append(("rounds", "true"))
 
     files, sql = [], [loop_ddl_sql()]
+    # 轮次表新增实验口径列（已存在的表补列；列已存在时 Spark 报错，逐条单独执行并忽略「已存在」）
+    live_cols = [c.lower() for c in table_cols_live("rounds")]
+    if live_cols:  # 表已存在（旧口径）才补列；新湖仓由上面的 DDL 直接建出完整列
+        missing = [f"{col} {ty}" for col, ty in (("experiment_key", "string"), ("replica_count", "int"), ("replicas_consistent", "boolean")) if col not in live_cols]
+        if missing:
+            print(f"  轮次表补列：{', '.join(missing)}")
+            spark_sql(f"ALTER TABLE demo.marts.rounds ADD COLUMNS ({', '.join(missing)});", name="sdc_alter_rounds", timeout=300)
     for t, rows in tables.items():
         if not rows:
             continue

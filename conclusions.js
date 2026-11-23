@@ -10,7 +10,7 @@ const path = require("node:path");
 const L = (zh, en) => ({ zh, en });
 
 // 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
-const ENGINE = { fact: "rule", version: "2026-11h" };
+const ENGINE = { fact: "rule", version: "2026-11i" };
 const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", eval: "07 评测", sim: "08 仿真", loop: "09 监控回流" };
 
 function readJson(file) {
@@ -1073,29 +1073,51 @@ BUILDERS["loop.rounds"] = (art) => {
   const rep = readJson(pick(art, ["loop", "rounds", "rounds.json"], ["loop", "rounds.json"]));
   if (!rep || !Array.isArray(rep.rounds) || !rep.rounds.length) return null;
   const rounds = rep.rounds;
-  const last = rounds[rounds.length - 1];
+  const lt = rep.latest || {};
+  // 本次门禁所在的轮次（复现时是该实验的主记录，不一定是最后一轮）
+  const cur = rounds.find((r) => r.round === lt.round) || rounds[rounds.length - 1];
+  const nEval = rep.evaluations || rounds.length + rounds.reduce((a, r) => a + (r.replica_count || 0), 0);
+  const nRep = nEval - rounds.length;
+  const isRep = Boolean(lt.replica);
+  const curDelta = lt.delta != null ? lt.delta : cur.eval && cur.eval.delta;
+  const td = cur.train_dataset || {};
+  const fmtD = (v) => (v == null ? "—" : num(v, 4));
+  const inconsistent = rounds.filter((r) => r.replicas_consistent === false);
   return {
-    verdict: last.gate && last.gate.passed ? "pass" : "warn",
+    verdict: cur.gate && cur.gate.passed ? "pass" : "warn",
     headline: L(
-      `第 ${last.round} 轮：整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}，门禁 ${last.gate && last.gate.status ? last.gate.status : "—"}`,
-      `Round ${last.round}: overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}, gate ${last.gate ? (last.gate.passed ? "PASS" : "FAIL") : "—"}`
+      `第 ${cur.round} 轮${isRep ? "（复现）" : ""}：整体 Δ=${fmtD(curDelta)}，目标切片 ${cur.target_slice && cur.target_slice.slice ? cur.target_slice.slice : "—"} Δ=${fmtD(cur.target_slice && cur.target_slice.delta)}，门禁 ${cur.gate && cur.gate.passed ? "通过" : "不通过"} · 累计 ${rounds.length} 组实验 / ${nEval} 次评测`,
+      `Round ${cur.round}${isRep ? " (replica)" : ""}: overall Δ=${fmtD(curDelta)}, target Δ=${fmtD(cur.target_slice && cur.target_slice.delta)}, gate ${cur.gate && cur.gate.passed ? "PASS" : "FAIL"} · ${rounds.length} experiments / ${nEval} evaluations`
     ),
     metrics: [
-      metric("轮次", "Rounds", rounds.length),
-      metric("整体 ΔmAP50", "Overall Δ", last.eval && last.eval.delta != null ? last.eval.delta : null),
-      metric("目标切片 Δ", "Target Δ", last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : null),
-      metric("门禁", "Gate", last.gate && last.gate.passed ? "通过" : "未通过", { display: last.gate && last.gate.passed ? "通过" : "未通过", good: Boolean(last.gate && last.gate.passed) }),
+      metric("实验组（轮次）", "Experiments", rounds.length),
+      metric("评测次数", "Evaluations", nEval),
+      metric("其中复现", "Replicas", nRep),
+      metric("本轮整体 ΔmAP50", "Overall Δ", curDelta != null ? curDelta : null),
+      metric("目标切片 Δ", "Target Δ", cur.target_slice && cur.target_slice.delta != null ? cur.target_slice.delta : null),
+      metric("门禁", "Gate", cur.gate && cur.gate.passed ? "通过" : "未通过", { display: cur.gate && cur.gate.passed ? "通过" : "未通过", good: Boolean(cur.gate && cur.gate.passed) }),
     ],
     interpretation: L(
-      `已累计 ${rounds.length} 轮闭环记录，最近一轮：训练集 ${last.train_dataset ? `${last.train_dataset.label || "—"}（${last.train_dataset.images || "—"} 图${last.train_dataset.added ? `，含追加 ${last.train_dataset.added} 张` : ""}）` : (last.dataset && last.dataset.images ? last.dataset.images + " 图" : "—")}，训练 ${last.train && (last.train.epochs_ran || last.train.epochs) ? (last.train.epochs_ran || last.train.epochs) : "—"} epoch，整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}。曲线看趋势：目标切片是否在持续提升、整体是否不退化、门禁是否稳定通过——这三条就是“数据闭环有效”的证据。`,
-      `${rounds.length} rounds recorded. Latest: ${last.dataset && last.dataset.images ? last.dataset.images : "—"} images, ${last.train && last.train.epochs ? last.train.epochs : "—"} epochs, overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}. Trends across rounds are the evidence that the loop works.`
+      `「一轮」= 一组实验（同训练集 + 同配方 + 同基线），同一组实验重跑记为复现而不是新一轮。目前共 ${rounds.length} 组实验、${nEval} 次评测（${nRep} 次复现）。` +
+        (isRep
+          ? `本次门禁评测的是第 ${cur.round} 轮实验的复现：训练集 ${td.label || "—"}（${td.images || "—"} 图${td.added ? `，含追加 ${td.added} 张` : ""}），Δ=${fmtD(curDelta)}，与该轮主记录${cur.replicas_consistent ? "一致" : cur.replicas_consistent === false ? "不一致" : "—"}——重复同一配方不会改变结论，要改善需换数据或换配方。`
+          : `本轮训练集 ${td.label || "—"}（${td.images || "—"} 图${td.added ? `，含追加 ${td.added} 张` : ""}），整体 Δ=${fmtD(curDelta)}。`) +
+        ` 跨轮比较看的是不同实验之间的差：${rounds.map((r) => `第 ${r.round} 轮 ${r.train_dataset && r.train_dataset.label ? r.train_dataset.label : "—"} Δ=${fmtD(r.eval && r.eval.delta)}${r.replica_count ? `（复现 ${r.replica_count} 次）` : ""}`).join("；")}。`,
+      `One round = one experiment (same training set, recipe and baseline); reruns count as replicas. ${rounds.length} experiments / ${nEval} evaluations.${isRep ? ` This gate evaluated a replica of round ${cur.round}.` : ""}`
     ),
-    caveats: [L("轮次曲线依赖每轮 test 固定；换测试集后曲线要重建。", "Rounds rely on a fixed test set; rebuild the curve if the test set changes.")],
+    caveats: [
+      L("轮次曲线依赖每轮 test 固定；换测试集后曲线要重建。", "Rounds rely on a fixed test set; rebuild the curve if the test set changes."),
+      ...(inconsistent.length
+        ? [L(`第 ${inconsistent.map((r) => r.round).join("、")} 轮的复现结果与主记录不一致（Δ 差 > 1e-4）：训练存在不确定性，单次结论需谨慎。`, "Some replicas disagree with their round; training is not deterministic.")]
+        : nRep
+          ? [L(`${nRep} 次复现结果与各自主记录一致：同种子同数据的训练可复现。`, "All replicas match their rounds; training is reproducible.")]
+          : []),
+    ],
     nextActions: [],
     charts: [
       chart("rounds", {
         kind: "line",
-        title: L("各轮整体 Δ 与目标切片 Δ", "Overall & target-slice Δ per round"),
+        title: L("各组实验整体 Δ 与目标切片 Δ", "Overall & target-slice Δ per experiment"),
         x: rounds.map((r) => r.round),
         xTicks: rounds.map((r) => r.round),
         series: [

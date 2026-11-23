@@ -7,7 +7,15 @@
   因此扩展集（+300 难例）不会再被记成基础集（1500 图全量）；
 - 幂等：以（评测指纹）为键，同一次评测的门禁重复执行只覆盖该轮，不新增轮次；
 - 版本标签取自 SDC_LINEAGE 血缘文件（门禁 → 评测 → 权重/数据集的 vN）。
+
+轮次口径（第四档修复）：
+- 「一轮」= 一组实验 =（训练集身份 train_ids.sha1 + 训练配方 + 基线），不是「一次评测」；
+- 同一组实验重跑（换了权重文件、评测指纹不同）记为该轮的「复现」，不新增轮次；
+- 训练预算（epochs / patience）不进实验键，但两次的「实际生效轮」best_epoch 不同则视为不同实验
+  （早停在同一轮 = 实际训练过程相同，预算差异不影响产出的权重口径）；
+- 历史轮次按同一口径重新归并、重新编号；每轮记录复现次数与复现是否一致（Δ 差 ≤ 1e-4）。
 """
+import hashlib
 import argparse
 import json
 import os
@@ -32,6 +40,77 @@ def find_entry(entries, pred):
         if hit:
             return hit
     return None
+
+
+RECIPE_KEYS = ("optimizer", "lr0", "freeze", "imgsz", "batch", "warmup_epochs", "seed", "classes_mode")
+
+
+def train_report_of(weights):
+    if not weights:
+        return {}
+    d = os.path.abspath(weights)
+    for _ in range(4):
+        d = os.path.dirname(d)
+    return load(os.path.join(d, "train_report.json")) or {}
+
+
+def experiment_of(weights, baseline):
+    """实验身份：训练集（逐图清单哈希）+ 配方 + 实际生效轮 + 基线。缺训练报告时返回 None（不参与归并）。"""
+    tr = train_report_of(weights)
+    ids = (tr.get("train_ids") or {}).get("sha1")
+    if not tr or not ids:
+        return None
+    recipe = {k: tr.get(k) for k in RECIPE_KEYS}
+    base = baseline or {}
+    base_id = base.get("source_weights") or base.get("weights") or base.get("kind") or "pretrained"
+    raw = json.dumps({"train_ids": ids, "recipe": recipe, "best_epoch": tr.get("best_epoch"), "baseline": str(base_id)}, sort_keys=True)
+    return {
+        "key": hashlib.sha1(raw.encode()).hexdigest()[:16],
+        "train_ids": ids,
+        "recipe": recipe,
+        "best_epoch": tr.get("best_epoch"),
+        "budget": {"epochs": tr.get("epochs_requested", tr.get("epochs")), "patience": tr.get("patience")},
+        "baseline": str(base_id),
+    }
+
+
+def replica_of(r):
+    ev = r.get("eval") or {}
+    return {"key": r.get("key"), "experiment": (r.get("experiment") or {}).get("key"), "ts": r.get("ts"), "gate_run": r.get("gate_run"), "weights": (r.get("weights") or {}).get("label"),
+            "eval": ev.get("label"), "delta": ev.get("delta"), "delta_ci": ev.get("delta_ci"),
+            "budget": ((r.get("experiment") or {}).get("budget"))}
+
+
+def merge_rounds(entries):
+    """按实验键归并：同一实验只保留第一次作为该轮主记录，后续作为复现；重新编号。"""
+    out, by_exp = [], {}
+    for r in entries:
+        exp = r.get("experiment") or experiment_of((r.get("weights") or {}).get("path"), r.get("baseline"))
+        r["experiment"] = exp
+        ek = exp and exp["key"]
+        if ek and ek in by_exp:
+            host = by_exp[ek]
+            reps = host.setdefault("replicas", [])
+            if r.get("key") != host.get("key") and all(x.get("key") != r.get("key") for x in reps):
+                reps.append(replica_of(r))
+            elif r.get("key") == host.get("key"):
+                # 同一次评测重复执行：以最新一次覆盖主记录（保留复现列表）
+                keep = host.get("replicas", [])
+                host.clear()
+                host.update(r)
+                host["replicas"] = keep
+            continue
+        r.setdefault("replicas", [])
+        out.append(r)
+        if ek:
+            by_exp[ek] = r
+    for i, r in enumerate(out, 1):
+        r["round"] = i
+        ds = [x.get("delta") for x in r.get("replicas") or [] if x.get("delta") is not None]
+        main = (r.get("eval") or {}).get("delta")
+        r["replica_count"] = len(r.get("replicas") or [])
+        r["replicas_consistent"] = (all(abs(d - main) <= 1e-4 for d in ds) if (ds and main is not None) else None)
+    return out
 
 
 def tag(e):
@@ -136,33 +215,64 @@ def main():
                  "failed_rules": [r.get("rule") for r in gate.get("rules", []) if not r.get("passed") and not r.get("skipped")]},
     }
 
+    rec["experiment"] = experiment_of(weights, rec["baseline"])
     history = []
     if args.prev and os.path.isdir(args.prev):
         history = (load(os.path.join(args.prev, "rounds.json")) or {}).get("rounds", [])
     # 只保留带 key 的（新口径）轮次；旧口径记录会把扩展模型挂在基础集上，不再沿用
     legacy = [r for r in history if not r.get("key")]
     history = [r for r in history if r.get("key")]
-    idx = next((i for i, r in enumerate(history) if r.get("key") == key), None)
-    if idx is None:
-        rec["round"] = (history[-1]["round"] + 1) if history else 1
-        history.append(rec)
-        action = "新增"
-    else:
-        rec["round"] = history[idx]["round"]
-        history[idx] = rec
+    # 历史里可能已经混有复现（旧口径按评测去重），先把主记录与已登记复现展开，再统一按实验归并
+    # 复现列表每次都从主记录 + 新记录重新归并得出（复现本身没有完整记录，只保留摘要），这里先清空再重算
+    flat = []
+    old_reps = []
+    for r in history:
+        old_reps.extend(r.pop("replicas", None) or [])
+        flat.append(r)
+    before = len(history)
+    same_eval = any(r.get("key") == key for r in flat)
+    exp_key = (rec["experiment"] or {}).get("key")
+    same_exp = next((r for r in flat if exp_key and (r.get("experiment") or experiment_of((r.get("weights") or {}).get("path"), r.get("baseline")) or {}).get("key") == exp_key), None)
+    history = merge_rounds(flat + [rec])
+    # 之前已登记的复现摘要并回所属轮次（按实验键），避免重算时丢失
+    for x in old_reps:
+        if any(x.get("key") == y.get("key") for h in history for y in (h.get("replicas") or [])) or any(x.get("key") == h.get("key") for h in history):
+            continue
+        hosts = [h for h in history if (h.get("experiment") or {}).get("key") and x.get("experiment") == h["experiment"]["key"]]
+        if hosts:
+            hosts[0].setdefault("replicas", []).append(x)
+            hosts[0]["replica_count"] = len(hosts[0]["replicas"])
+    host = next((r for r in history if r.get("key") == key or any(x.get("key") == key for x in r.get("replicas") or [])), None)
+    rec_round = host["round"] if host else None
+    if same_eval:
         action = "覆盖（同一次评测重复执行）"
-    td = rec["train_dataset"]
+    elif same_exp:
+        action = f"复现（与第 {rec_round} 轮同一实验：同训练集、同配方、同基线）"
+    else:
+        action = "新增"
+    merged_away = before + 1 - len(history) - (1 if (same_eval or same_exp) else 0)
+    rec_view = host if host and host.get("key") == key else rec
+    td = rec_view["train_dataset"]
     out = {
         "task": "闭环轮次看板",
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "rounds": history,
         "dropped_legacy": len(legacy),
-        "headline": (f"第 {rec['round']} 轮（{action}）：训练集 {td.get('label') or '—'}（{td.get('images') or '—'} 图"
+        "latest": {"round": rec_round, "action": action, "replica": bool(same_exp and not same_eval), "eval_key": key,
+                   "experiment": exp_key, "delta": rec["eval"]["delta"]},
+        "merged_history": max(0, merged_away),
+        "experiments": len(history),
+        "evaluations": len(history) + sum(r.get("replica_count") or 0 for r in history),
+        "headline": (f"第 {rec_round} 轮（{action}）：训练集 {td.get('label') or '—'}（{td.get('images') or '—'} 图"
                      f"{'，+' + str(td.get('added')) + ' 张' if td.get('added') else ''}），整体 Δ={rec['eval']['delta']}，"
                      f"目标切片 {rec['target_slice']['slice'] or '—'} Δ={rec['target_slice']['delta']}，门禁 {rec['gate']['status'] or '—'}"),
     }
     write_json_atomic(args.out, out)
     print(out["headline"])
+    print(f"轮次口径：{out['experiments']} 组实验 / {out['evaluations']} 次评测" + (f"；本次把历史里 {out['merged_history']} 条重复实验并入对应轮次" if out["merged_history"] else ""))
+    for r in history:
+        print(f"  第 {r['round']} 轮 · 训练集 {(r.get('train_dataset') or {}).get('label')} · Δ={(r.get('eval') or {}).get('delta')} · 复现 {r.get('replica_count') or 0} 次"
+              + ("（一致）" if r.get("replicas_consistent") else "（不一致！）" if r.get("replicas_consistent") is False else ""))
     if legacy:
         print(f"已丢弃 {len(legacy)} 条旧口径轮次记录（无评测指纹，可能把扩展模型挂在基础集上）")
     print(f"写入 {args.out}（{len(history)} 轮）")
