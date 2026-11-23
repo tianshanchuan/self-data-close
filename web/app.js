@@ -1611,6 +1611,10 @@ function orchStripHTML(code) {
   if (!n) return `<div class="orch-strip is-idle" data-orch-strip="${esc(code)}">实例 #${esc(o.data.instance.id)}：未执行</div>`;
   const bits = [ORCH_STATE_LABEL[n.state] || n.state];
   if (n.retries > 0) bits.push(`重跑 ${n.retries} 次`);
+  // 调度器侧卡住：worker 掉线后节点进入「需容错」或重新提交后迟迟不派发，作业侧没有任何运行
+  if (/NEED_FAULT_TOLERANCE/.test(String(n.state)) || (n.state === "SUBMITTED_SUCCESS" && !n.runId && n.retries > 0)) {
+    bits.push("调度器卡住：worker 掉线，需在调度器里停止实例后重跑");
+  }
   if (n.verdict) bits.push(VERDICT_ZH[n.verdict] || n.verdict);
   if (n.trust) bits.push(TRUST_ZH[n.trust] || n.trust);
   const label = bits.join(" · ");
