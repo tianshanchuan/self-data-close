@@ -4,9 +4,9 @@ selfdata:
     dev:
       type: trino
       method: none
-      user: admin
-      host: 127.0.0.1
-      port: 8090
+      user: "{{ env_var('TRINO_USER', 'admin') }}"
+      host: "{{ env_var('TRINO_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('TRINO_PORT', '8090') | int }}"
       database: iceberg
       schema: warehouse
       threads: 1

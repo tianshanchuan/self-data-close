@@ -26,8 +26,8 @@ CONTAINER = "spark-iceberg"
 SPARK_SUBMIT = "/opt/spark/bin/spark-submit"
 S3_ENDPOINT = "http://127.0.0.1:9000"
 S3_ENDPOINT = os.environ.get("MINIO_ENDPOINT", S3_ENDPOINT)
-S3_KEY = os.environ.get("MINIO_ACCESS_KEY", "admin")
-S3_SECRET = os.environ.get("MINIO_SECRET_KEY", "password")
+S3_KEY = os.environ.get("MINIO_ROOT_USER") or os.environ.get("MINIO_ACCESS_KEY", "admin")
+S3_SECRET = os.environ.get("MINIO_ROOT_PASSWORD") or os.environ.get("MINIO_SECRET_KEY", "password")
 BUCKET = "warehouse"
 
 
@@ -64,7 +64,7 @@ def main():
         raise SystemExit(f"复制 Spark 任务失败：{(cp.stderr or '')[-400:]}")
 
     print("提交 PySpark 并行读取任务（Iceberg 表 + MinIO 对象）…")
-    spark = run(["docker", "exec", CONTAINER, SPARK_SUBMIT, "--master", "local[4]",
+    spark = run(["docker", "exec", "-e", f"MINIO_ROOT_USER={S3_KEY}", "-e", f"MINIO_ROOT_PASSWORD={S3_SECRET}", CONTAINER, SPARK_SUBMIT, "--master", "local[4]",
                  "/tmp/lakehouse_read_job.py", TMP_REPORT, node, str(version), TMP_EXPORT], timeout=600)
     out = (spark.stdout or "") + (spark.stderr or "")
     print(out[-2500:])

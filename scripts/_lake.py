@@ -13,8 +13,11 @@ import subprocess
 import time
 import urllib.request
 
+import _common  # noqa: F401  加载 .env
+
 CONTAINER = "spark-iceberg"
 TRINO = os.environ.get("TRINO_URL", "http://127.0.0.1:8090")
+TRINO_USER = os.environ.get("TRINO_USER", "admin")
 SPARK_SQL = "/opt/spark/bin/spark-sql"
 
 
@@ -24,12 +27,12 @@ def run(cmd, timeout=600):
 
 def trino_query(sql):
     req = urllib.request.Request(TRINO + "/v1/statement", data=sql.encode(),
-                                 headers={"X-Trino-User": "admin", "Content-Type": "text/plain"})
+                                 headers={"X-Trino-User": TRINO_USER, "Content-Type": "text/plain"})
     d = json.load(urllib.request.urlopen(req, timeout=30))
     rows = list(d.get("data") or [])
     while d.get("nextUri"):
         time.sleep(0.05)
-        d = json.load(urllib.request.urlopen(urllib.request.Request(d["nextUri"], headers={"X-Trino-User": "admin"}), timeout=30))
+        d = json.load(urllib.request.urlopen(urllib.request.Request(d["nextUri"], headers={"X-Trino-User": TRINO_USER}), timeout=30))
         rows += list(d.get("data") or [])
     if d.get("error"):
         raise RuntimeError(d["error"].get("message", "trino error"))

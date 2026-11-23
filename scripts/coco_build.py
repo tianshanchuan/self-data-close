@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--base-dataset", default="", help="定向扩展模式：上一版数据集目录")
     ap.add_argument("--add-pool", default="", help="定向扩展模式：难例池 JSONL（含 image_id）")
     ap.add_argument("--add-n", type=int, default=0, help="定向扩展模式：最多追加 N 张")
+    ap.add_argument("--field-labeled", default="", help="定向扩展模式：人工标注导回目录（含 labeled/instances.json），把真实回流图追加进 train")
     args = normalize_input_dirs(ap.parse_args())
 
     import numpy as np
@@ -61,6 +62,39 @@ def main():
     anns_by_img = {}
     for a in coco["annotations"]:
         anns_by_img.setdefault(a["image_id"], []).append(a)
+
+    # 真实回流（人工标注）：把 labeled/instances.json 并入同一套 COCO 字典，image_id 用 9 亿以上的号段避免与 COCO 冲突；
+    # 类别按名称对齐 COCO 80 类；图片从 labeled/images 拷贝（不在 val2017 里）
+    field_src = {}
+    field_pool_rows = []
+    if args.field_labeled:
+        fl = args.field_labeled if os.path.isdir(args.field_labeled) else os.path.dirname(args.field_labeled)
+        fj = json.load(open(os.path.join(fl, "labeled", "instances.json"), encoding="utf-8"))
+        name2id = {c["name"]: c["id"] for c in coco["categories"]}
+        fcat = {c["id"]: c["name"] for c in fj["categories"]}
+        base_id = 900000000
+        idmap = {}
+        for k, im in enumerate(fj["images"]):
+            nid = base_id + k + 1
+            idmap[im["id"]] = nid
+            im2 = {"id": nid, "file_name": im["file_name"], "width": im["width"], "height": im["height"]}
+            imgs[nid] = im2
+            coco["images"].append(im2)
+            field_src[nid] = os.path.join(fl, "labeled", "images", im["file_name"])
+            field_pool_rows.append({"image_id": nid, "file_name": im["file_name"], "strategy": "field-human"})
+        next_aid = max([a["id"] for a in coco["annotations"]] + [0]) + 1
+        for a in fj["annotations"]:
+            cid = name2id.get(fcat.get(a["category_id"]))
+            if cid is None or a["image_id"] not in idmap:
+                continue
+            a2 = {"id": next_aid, "image_id": idmap[a["image_id"]], "category_id": cid, "bbox": a["bbox"],
+                  "area": a.get("area", a["bbox"][2] * a["bbox"][3]), "iscrowd": 0}
+            next_aid += 1
+            coco["annotations"].append(a2)
+            anns_by_img.setdefault(a2["image_id"], []).append(a2)
+        print(f"真实回流（人工标注）：{len(field_pool_rows)} 张、{sum(len(anns_by_img.get(r['image_id'], [])) for r in field_pool_rows)} 框并入")
+        if not args.base_dataset:
+            raise SystemExit("--field-labeled 只能在定向扩展模式下使用（需要 --base-dataset）")
 
     if args.no_dedupe:
         args.dedupe = False
@@ -85,6 +119,8 @@ def main():
                         except Exception:
                             continue
         base_ids = {r["image_id"] for r in base_rows}
+        # 真实回流图排在难例池前面（真实分布优先于 COCO 模拟难例）
+        pool = [r for r in field_pool_rows if len(anns_by_img.get(r["image_id"], [])) > 0] + pool
 
         def pool_item(im, r):
             """难例池行可带 degrade（域偏移补数）：图像按同样的确定性退化写出，文件名带后缀，GT 原样复用。"""
@@ -104,6 +140,26 @@ def main():
         base_file = {}
         base_dir_img = os.path.join(args.base_dataset, "images")
         for r in base_rows:
+            if r["image_id"] not in imgs:
+                # 上一轮追加的真实回流图（不在 COCO 标注里）：从上一版数据集自带的标注恢复
+                bj = getattr(main, "_base_anns", None)
+                if bj is None:
+                    bj = {}
+                    for nm in ("train", "val", "test"):
+                        pth = os.path.join(args.base_dataset, "annotations", f"instances_{nm}.json")
+                        if os.path.isfile(pth):
+                            d = json.load(open(pth, encoding="utf-8"))
+                            for im0 in d["images"]:
+                                bj[im0["id"]] = (im0, [a for a in d["annotations"] if a["image_id"] == im0["id"]])
+                    main._base_anns = bj
+                if r["image_id"] not in bj:
+                    raise SystemExit(f"上一版数据集里的图 {r['image_id']} 既不在 COCO 也不在其自带标注里")
+                im0, a0 = bj[r["image_id"]]
+                imgs[im0["id"]] = im0
+                coco["images"].append(im0)
+                for a in a0:
+                    coco["annotations"].append(a)
+                    anns_by_img.setdefault(a["image_id"], []).append(a)
             im = dict(imgs[r["image_id"]])
             if r.get("file_name") and r["file_name"] != im["file_name"]:
                 im["file_name"] = r["file_name"]  # 上一轮扩展里的退化图：沿用其文件名
@@ -113,12 +169,12 @@ def main():
         if args.dedupe:
             base_hashes = []
             for r in base_rows:
-                p = os.path.join(img_dir, imgs[r["image_id"]]["file_name"])
+                p = field_src.get(r["image_id"]) or base_file.get(r["image_id"]) or os.path.join(img_dir, imgs[r["image_id"]]["file_name"])
                 if os.path.isfile(p):
                     base_hashes.append(dhash(p))
             for r in pool:
                 im = imgs[r["image_id"]]
-                p = os.path.join(img_dir, im["file_name"])
+                p = field_src.get(im["id"]) or os.path.join(img_dir, im["file_name"])
                 if not os.path.isfile(p):
                     continue
                 h = dhash(p)
@@ -139,6 +195,8 @@ def main():
             "base": os.path.abspath(args.base_dataset),
             "added": len(added_ids),
             "add_pool": args.add_pool,
+            "field_labeled": os.path.abspath(args.field_labeled) if args.field_labeled else "",
+            "field_added": sum(1 for i in added_ids if i in field_src),
             "test_fixed": True,
         }
         split_of = {k["im"]["id"]: k["split"] for k in kept}
@@ -220,7 +278,7 @@ def main():
             if not os.path.isfile(src):
                 src = os.path.join(img_dir, im["file_name"])
         else:
-            src = os.path.join(img_dir, im["file_name"])
+            src = field_src.get(im["id"]) or os.path.join(img_dir, im["file_name"])
         if os.path.isfile(src):
             shutil.copyfile(src, dst)
 
@@ -310,6 +368,8 @@ def main():
         "added": report_mode.get("added", 0),
         "added_degraded": degraded,
         "add_pool": report_mode.get("add_pool", ""),
+        "field_labeled": report_mode.get("field_labeled", ""),
+        "field_added": report_mode.get("field_added", 0),
         "test_fixed": report_mode.get("test_fixed", False),
         "test_ids_hash": test_hash,
         "val_ids_hash": val_hash,

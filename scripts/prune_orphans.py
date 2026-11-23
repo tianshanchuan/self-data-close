@@ -37,7 +37,15 @@ def main():
     if len(job_ids) < 10:
         raise SystemExit(f"只从 jobs.js 解析到 {len(job_ids)} 个作业，疑似解析失败，停止")
     state_p = os.path.join(DATA, "state.json")
-    state = json.load(open(state_p, encoding="utf-8"))
+    db = os.path.join(DATA, "state.db")
+    if os.path.isfile(db):
+        import sqlite3
+
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        state = {"runs": [json.loads(r[0]) for r in con.execute("SELECT doc FROM runs ORDER BY seq")]}
+        con.close()
+    else:
+        state = json.load(open(state_p, encoding="utf-8"))
     orphan_runs = [r for r in state.get("runs", []) if r.get("jobId") not in job_ids]
     asset_files = sorted(glob.glob(os.path.join(DATA, "projects", "*", "assets.json")))
     orphan_assets = {}
@@ -61,6 +69,15 @@ def main():
     shutil.copy2(state_p, os.path.join(bk, "state.json"))
     state["runs"] = [r for r in state["runs"] if r.get("jobId") in job_ids]
     json.dump(state, open(state_p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    db = os.path.join(DATA, "state.db")
+    if os.path.isfile(db):  # SQLite 主存储同步删除
+        import sqlite3
+
+        shutil.copy2(db, os.path.join(bk, "state.db"))
+        con = sqlite3.connect(db)
+        con.executemany("DELETE FROM runs WHERE run_id = ?", [(r["runId"],) for r in orphan_runs])
+        con.commit()
+        con.close()
     for p, lst in orphan_assets.items():
         if not lst:
             continue

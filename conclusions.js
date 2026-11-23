@@ -10,8 +10,8 @@ const path = require("node:path");
 const L = (zh, en) => ({ zh, en });
 
 // 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
-const ENGINE = { fact: "rule", version: "2026-11d" };
-const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", sim: "07 评测与仿真", loop: "08 监控回流" };
+const ENGINE = { fact: "rule", version: "2026-11g" };
+const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", eval: "07 评测", sim: "08 仿真", loop: "09 监控回流" };
 
 function readJson(file) {
   try {
@@ -696,6 +696,93 @@ BUILDERS["eval.regression"] = (art) => {
         digits: 0,
       }),
     ],
+  };
+};
+
+BUILDERS["field.ingest"] = (art) => {
+  const r = readJson(path.join(art, "field", "field_report.json"));
+  if (!r) return null;
+  const kept = r.kept || 0;
+  return {
+    verdict: kept > 0 ? "pass" : "fail",
+    headline: L(`真实回流接入：收到 ${r.received} 张，去重后 ${kept} 张进入回流池（无真值），不确定性均值 ${r.uncertainty_mean ?? "—"}`, `Field ingest: ${r.received} received, ${kept} kept (no ground truth)`),
+    metrics: [
+      metric("收到", "Received", r.received || 0),
+      metric("完全重复", "Exact dups", r.exact_duplicates || 0),
+      metric("与数据集近重复", "Near-dup vs dataset", r.near_dup_dataset || 0),
+      metric("进入回流池", "Kept", kept, { good: kept > 0 }),
+      metric("模型无检测", "No detection", r.no_detection ?? "—"),
+    ],
+    interpretation: L(
+      `回流图片先按内容哈希去掉完全重复，再用 dHash 去掉收件箱内部与当前数据集已有的近似重复，剩下 ${kept} 张按当前模型（${r.scorer || "—"}）的不确定性排序。这些图没有真值，排序只用模型输出，不会像 COCO 模拟难例那样因为「偷看真值」而高估收益；下一步送人工标注。`,
+      `Field images were deduplicated (exact + near-dup vs inbox and current dataset) and ranked by model uncertainty without ground truth; next, send to human annotation.`
+    ),
+    caveats: [
+      ...(r.unreadable && r.unreadable.length ? [L(`${r.unreadable.length} 张图片无法读取，已跳过。`, `${r.unreadable.length} unreadable images skipped.`)] : []),
+      ...(r.scorer ? [] : [L("不确定性推理失败，回流池按收件顺序排列。", "Uncertainty scoring failed; pool is in arrival order.")]),
+    ],
+    nextActions: [{ label: L("送人工标注", "Send to annotation"), jobId: "annotate.export", reason: L("取不确定性最高的 N 张，带预标注送 CVAT", "Top-N with prelabels to CVAT") }],
+    charts: [],
+  };
+};
+
+BUILDERS["annotate.export"] = (art) => {
+  const t = readJson(path.join(art, "annotate", "export", "task.json"));
+  if (!t) return null;
+  return {
+    verdict: "pass",
+    headline: L(`标注任务 ${t.task_name}：${t.images} 张、预标注 ${t.prelabel_boxes} 框，${t.pushed ? "已推送 CVAT" : "标注包已生成（待手工导入）"}`, `Annotation task ${t.task_name}: ${t.images} images, ${t.prelabel_boxes} prelabel boxes`),
+    metrics: [metric("送标图片", "Images", t.images || 0), metric("预标注框", "Prelabel boxes", t.prelabel_boxes || 0), metric("CVAT", "CVAT", t.pushed ? "已推送" : "手工导入")],
+    interpretation: L(
+      `${t.pushed ? `任务已在 CVAT 创建：${t.task_url}。` : `${t.reason || ""}。标注包在 ${t.package}。`}标完后导出 COCO 1.0，把 instances_default.json 放到 ${t.returned_path}，再运行「人工标注导回 + 一致性质检」。`,
+      `${t.pushed ? `CVAT task: ${t.task_url}.` : "Package ready for manual import."} After labeling, export COCO 1.0 to ${t.returned_path}.`
+    ),
+    caveats: [L("这一步只是送标，不产生真值；结论不代表标注质量。", "This only dispatches work; no ground truth yet.")],
+    nextActions: [{ label: L("人工标注导回", "Import annotations"), jobId: "annotate.import", reason: L("标注完成后导回并质检", "Import and QA after labeling") }],
+    charts: [],
+  };
+};
+
+BUILDERS["annotate.import"] = (art) => {
+  const r = readJson(path.join(art, "annotate", "import", "import_report.json"));
+  if (!r) return null;
+  const p = r.prelabel || {};
+  return {
+    verdict: r.passed ? "pass" : "fail",
+    headline: L(`人工标注导回：${r.images_labeled}/${r.images_sent} 张（覆盖 ${(r.coverage * 100).toFixed(1)}%），人工框 ${r.boxes_human}，预标注接受率 ${(p.accept_rate * 100 || 0).toFixed(1)}%`, `Human labels: ${r.images_labeled}/${r.images_sent} images, ${r.boxes_human} boxes`),
+    metrics: [
+      metric("覆盖率", "Coverage", r.coverage, { display: `${(r.coverage * 100).toFixed(1)}%`, good: r.passed }),
+      metric("人工框", "Human boxes", r.boxes_human || 0),
+      metric("非法框", "Invalid", r.boxes_invalid || 0, { good: !r.boxes_invalid }),
+      metric("预标注接受", "Accepted", p.accepted || 0),
+      metric("改类 / 删除 / 补画", "Relabel / delete / draw", `${p.relabeled || 0} / ${p.deleted || 0} / ${p.drawn || 0}`),
+    ],
+    interpretation: L(
+      r.passed
+        ? `标注覆盖率 ${(r.coverage * 100).toFixed(1)}% 达标（≥${(r.min_coverage * 100).toFixed(0)}%），${r.images_labeled} 张真实回流图带人工真值，可在「定向扩展建集」里选「真实回流」追加进训练集。预标注 ${p.boxes} 框中 ${p.accepted} 框被直接接受。`
+        : `标注覆盖率 ${(r.coverage * 100).toFixed(1)}% 未达标（要求 ≥${(r.min_coverage * 100).toFixed(0)}%），这批标注不能进入训练集，补标后重新导回。`,
+      r.passed ? "Coverage passed; labeled field images can be appended in the targeted extension." : "Coverage below threshold; finish labeling and re-import."
+    ),
+    caveats: [L("一致性质检只能发现漏标、非法框和预标注偏差，不能替代抽检复核。", "QA catches omissions and invalid boxes but does not replace spot-check review.")],
+    nextActions: r.passed ? [{ label: L("定向扩展建集", "Targeted extension"), jobId: "dataset.extend", reason: L("选「真实回流」输入", "Select the field input") }] : [],
+    charts: [],
+  };
+};
+
+BUILDERS["orchestrate.ds-sync"] = (art) => {
+  const r = readJson(path.join(art, "orchestrate", "ds_sync.json"));
+  if (!r) return null;
+  return {
+    verdict: r.ok ? "pass" : "fail",
+    headline: L(r.ok ? `已同步到 DolphinScheduler：工作流「${r.workflow}」${r.nodes} 个节点，状态 ${r.release}` : `同步 DolphinScheduler 失败：${r.error}`, r.ok ? `Synced workflow ${r.workflow} (${r.nodes} nodes)` : `DS sync failed: ${r.error}`),
+    metrics: r.ok ? [metric("节点", "Nodes", r.nodes), metric("依赖边", "Edges", r.edges), metric("上线", "Release", r.release)] : [],
+    interpretation: L(
+      r.ok ? `工作流按主线依赖串联，每个节点调用控制台作业接口并等待结论：判定为 fail 的节点会让工作流停下（门禁阻断）。在 DS 控制台 ${r.ui || ""} 里手动运行或配置定时。` : "检查 DolphinScheduler 是否已启动（./start.sh scheduler）与 .env 里的 DS_* 配置。",
+      r.ok ? "Each node calls the console job API and waits for its verdict; a fail stops the workflow." : "Check that DolphinScheduler is running and DS_* settings in .env."
+    ),
+    caveats: [],
+    nextActions: [],
+    charts: [],
   };
 };
 

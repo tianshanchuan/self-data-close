@@ -6,6 +6,26 @@ import json
 import os
 import tempfile
 
+# ── 统一配置：项目根目录 .env（与 server.js 同一份；不覆盖已存在的环境变量）──
+def _load_dotenv():
+    import os as _os
+    f = _os.environ.get("SDC_ENV_FILE") or _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), ".env")
+    try:
+        lines = open(f, encoding="utf-8").read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.replace("export ", "").strip()
+        v = v.strip().strip('"').strip("'")
+        _os.environ.setdefault(k, v)
+
+
+_load_dotenv()
+
 # 切片 / 挖掘 / 需求单共用的规则阈值（只在这里定义，三处同口径）
 CROWDED_MIN_GT = 15   # 每图真值框 ≥ 该值 = 密集
 LOWLIGHT_MAX_V = 70   # HSV V 通道均值 < 该值 = 低光

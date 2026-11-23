@@ -13,6 +13,25 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 
+// ── 统一配置：项目根目录 .env（KEY=VALUE，# 注释；不覆盖已存在的环境变量）。模板见 .env.example ──
+(function loadDotEnv() {
+  const f = process.env.SDC_ENV_FILE || path.join(__dirname, ".env");
+  let txt = "";
+  try {
+    txt = fs.readFileSync(f, "utf8");
+  } catch {
+    return;
+  }
+  for (const line of txt.split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) continue;
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (!m) continue;
+    let v = m[2];
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+  }
+})();
+
 const PORT = Number(process.env.DASHBOARD_PORT || 8400);
 const HOST = process.env.DASHBOARD_HOST || "127.0.0.1";
 const ROOT = __dirname;
@@ -269,13 +288,103 @@ function validateJobCatalog(list) {
   }
 }
 
-// ── 运行状态（持久化到 data/state.json）──────────────────────────────
+// ── 运行状态：SQLite 为主存储（node:sqlite，Node ≥ 22.13 / 23.4 内置），不可用时回退 data/state.json ──
+// SQLite 模式下只写改动过的行；另每分钟写一份 state.json 快照，供回退启动与离线脚本兜底。
+const DB_FILE = path.join(DATA, "state.db");
+let DB = null;
+let STORE = { mode: "json", note: "" };
+if (process.env.SDC_STORE !== "json") {
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    DB = new DatabaseSync(DB_FILE);
+    DB.exec(`PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, project_id TEXT, job_id TEXT, stage TEXT, status TEXT, started_at TEXT, ended_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS runs_seq ON runs(seq);
+CREATE INDEX IF NOT EXISTS runs_job ON runs(project_id, job_id, status);`);
+    STORE = { mode: "sqlite", note: DB_FILE };
+  } catch (e) {
+    DB = null;
+    STORE = { mode: "json", note: `node:sqlite 不可用（${String(e.message).slice(0, 100)}），已回退 state.json；升级到 Node 22.13+ 后自动切换` };
+  }
+}
 let state = { runs: [] };
-try {
-  if (fs.existsSync(STATE_FILE)) state = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
-  if (!Array.isArray(state.runs)) state.runs = [];
-} catch {
-  state = { runs: [] };
+const SAVED_DOC = new Map(); // runId -> 已写入的 JSON
+function readJsonState() {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const s = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+      if (Array.isArray(s.runs)) return s.runs;
+    }
+  } catch {
+    /* 文件损坏按空处理 */
+  }
+  return [];
+}
+if (DB) {
+  const rows = DB.prepare("SELECT doc FROM runs ORDER BY seq").all();
+  if (rows.length) {
+    state.runs = rows.map((r) => JSON.parse(r.doc));
+    rows.forEach((r, k) => SAVED_DOC.set(state.runs[k].runId, r.doc));
+  } else {
+    state.runs = readJsonState();
+    if (state.runs.length) STORE.migrated = state.runs.length;
+  }
+} else {
+  state.runs = readJsonState();
+}
+function writeRunsToDb() {
+  if (!DB) return 0;
+  const up = DB.prepare(`INSERT INTO runs (run_id, seq, project_id, job_id, stage, status, started_at, ended_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(run_id) DO UPDATE SET seq = excluded.seq, project_id = excluded.project_id, job_id = excluded.job_id, stage = excluded.stage,
+  status = excluded.status, started_at = excluded.started_at, ended_at = excluded.ended_at, doc = excluded.doc`);
+  let n = 0;
+  DB.exec("BEGIN");
+  try {
+    state.runs.forEach((r, i) => {
+      const doc = JSON.stringify(r);
+      if (SAVED_DOC.get(r.runId) === doc) return;
+      up.run(r.runId, i, r.projectId || "default", r.jobId || "", r.stage || "", r.status || "", r.startedAt || null, r.endedAt || null, doc);
+      SAVED_DOC.set(r.runId, doc);
+      n += 1;
+    });
+    DB.exec("COMMIT");
+  } catch (e) {
+    try {
+      DB.exec("ROLLBACK");
+    } catch {
+      /* 忽略 */
+    }
+    throw e;
+  }
+  return n;
+}
+let snapDirty = false;
+function writeJsonSnapshot() {
+  const tmp = STATE_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs }, null, 2));
+  fs.renameSync(tmp, STATE_FILE);
+  snapDirty = false;
+}
+function persistNow() {
+  if (DB) {
+    if (writeRunsToDb()) snapDirty = true;
+  } else {
+    writeJsonSnapshot();
+  }
+}
+if (DB && STORE.migrated) {
+  writeRunsToDb();
+  console.log(`[self-data-close] 运行记录已从 state.json 迁移到 SQLite：${STORE.migrated} 条（${DB_FILE}）`);
+}
+if (DB) {
+  setInterval(() => {
+    if (!snapDirty) return;
+    try {
+      writeJsonSnapshot();
+    } catch {
+      /* 快照失败不影响主存储 */
+    }
+  }, 60000).unref();
 }
 // 启动时的僵尸运行：进程已随上次服务退出，标记为中断，避免卡片永远显示"正在运行"
 (() => {
@@ -290,7 +399,7 @@ try {
     }
   }
   if (changed) {
-    fs.writeFileSync(STATE_FILE, JSON.stringify({ runs: state.runs }, null, 2));
+    persistNow();
     console.log(`[self-data-close] 已把 ${changed} 个僵尸运行标记为中断`);
   }
 })();
@@ -299,25 +408,21 @@ function saveState() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    const tmp = STATE_FILE + ".tmp";
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs }, null, 2));
-      fs.renameSync(tmp, STATE_FILE);
+      persistNow();
     } catch (e) {
       console.error(`[self-data-close] 状态写入失败：${e.message}`);
     }
   }, 120);
 }
-
 function flushStateSync() {
   try {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    const tmp = STATE_FILE + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs }, null, 2));
-    fs.renameSync(tmp, STATE_FILE);
+    if (DB) writeRunsToDb();
+    writeJsonSnapshot();
   } catch {
     /* 关闭时尽力而为 */
   }
@@ -331,10 +436,11 @@ const STAGE_NAMES = {
   clean: "清洗与标注",
   dataset: "训练集构建",
   train: "训练",
-  sim: "评测与仿真",
+  eval: "评测",
+  sim: "仿真",
   loop: "监控回流",
 };
-const STAGE_ORDER = ["collect", "storage", "quality", "clean", "dataset", "train", "sim", "loop"];
+const STAGE_ORDER = ["collect", "storage", "quality", "clean", "dataset", "train", "eval", "sim", "loop"];
 
 let projectState = { projects: [] };
 
@@ -446,8 +552,9 @@ function writeAssets(projectId, assets) {
 }
 
 function nextVersion(projectId, stage, node) {
+  // 版本号按节点全局递增（不按站点）：评测拆站后，旧资产在 sim、新资产在 eval，版本号不能重来
   const versions = readAssets(projectId)
-    .filter((a) => a.stage === stage && a.node === node)
+    .filter((a) => a.node === node)
     .map((a) => a.version || 0);
   return (versions.length ? versions.reduce((m, v) => Math.max(m, v), 0) : 0) + 1;
 }
@@ -1074,15 +1181,66 @@ async function buildAndStoreConclusion(run) {
 
 // 旧口径的通用结论（无专属规则却判了 pass）：读取时按新规则重建
 function isStaleGeneric(run, c) {
-  if (!c) return false;
+  if (!c || c.rebuildSkipped) return false;
   // 结论规则升级后，旧版本规则生成的结论自动重建（否则改了规则，旧报告仍显示旧口径）
   const ver = CONCLUSIONS.ENGINE && CONCLUSIONS.ENGINE.version;
   if (ver && c.engine && c.engine.version && c.engine.version !== ver) return true;
   return !CONCLUSIONS.COVERED.includes(run.jobId) && c.verdict !== "done" && run.status === "success";
 }
 
+// ── 结论重建只读「这次运行自己的版本快照」，不读会被后续运行覆盖的实时产物目录 ──
+// 用快照搭一个只读视图目录（符号链接），结构与 produces 在 artifactsDir 下的相对路径一致，结论规则无需改动。
+const SNAPVIEW_DIR = path.join(RUNTMP, "snapview");
+function snapshotView(run) {
+  const job = JOB_MAP.get(run.jobId);
+  if (!job || !run.artifactsDir) return null;
+  const mine = readAssets(run.projectId || "default").filter((a) => a.runId === run.runId && a.kind !== "table" && a.path);
+  if (!mine.length) return null;
+  const view = path.join(SNAPVIEW_DIR, run.runId);
+  try {
+    fs.rmSync(view, { recursive: true, force: true });
+    let linked = 0;
+    for (const prod of job.produces || []) {
+      const live = path.resolve(escPath(prod, { artifacts: run.artifactsDir, inputs: run.inputsDir || INPUTS }));
+      const rel = path.relative(run.artifactsDir, live);
+      if (!rel || rel.startsWith("..")) continue; // 只处理写在 artifacts 下的产物
+      const a = mine.find((x) => x.name === path.basename(live));
+      if (!a) continue;
+      const src = path.join(ROOT, a.path);
+      if (!fs.existsSync(src)) continue;
+      const dst = path.join(view, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.symlinkSync(src, dst);
+      linked += 1;
+    }
+    return linked ? view : null;
+  } catch {
+    return null;
+  }
+}
+function rebuildFromSnapshot(run, job) {
+  const view = snapshotView(run);
+  if (!view) return null;
+  try {
+    const c = CONCLUSIONS.buildConclusion({ ...run, artifactsDir: view }, job);
+    c.source = { kind: "snapshot", note: "按本次运行入账的版本快照生成" };
+    return c;
+  } finally {
+    try {
+      fs.rmSync(view, { recursive: true, force: true });
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
 function ensureConclusion(run, opts = {}) {
   const allowLlm = opts.llm !== false;
+  const liveNow = liveRuns.get(run.runId);
+  if (liveNow && !liveNow.concluded) {
+    // 进程已退出但入账/结论还没写完：返回占位，不落盘，避免竞态生成错误结论
+    return { verdict: "pending", pending: true, headline: { zh: "结论生成中…", en: "Concluding…" }, runId: run.runId };
+  }
   if (run.conclusion && !isStaleGeneric(run, run.conclusion)) return withTrust(run, run.conclusion);
   let stored = loadStoredConclusion(run.runId);
   if (isStaleGeneric(run, stored)) stored = null;
@@ -1104,7 +1262,17 @@ function ensureConclusion(run, opts = {}) {
     return stored;
   }
   const job = JOB_MAP.get(run.jobId);
-  const c = CONCLUSIONS.buildConclusion(run, job);
+  const prev = run.conclusion || loadStoredConclusion(run.runId);
+  let c = null;
+  if (!liveNow && run.status === "success") c = rebuildFromSnapshot(run, job);
+  if (!c && prev && !liveNow) {
+    // 没有本次运行的快照（早于版本快照，或已被清理）：保留原结论，不拿实时目录里别人的产物重建
+    prev.rebuildSkipped = "无本次运行的版本快照，保留原结论（不按实时产物目录重建）";
+    withTrust(run, prev);
+    run.conclusion = prev;
+    return prev;
+  }
+  if (!c) c = CONCLUSIONS.buildConclusion(run, job);
   withTrust(run, c);
   run.conclusion = c;
   storeConclusion(run, c);
@@ -1421,6 +1589,7 @@ async function finishRun(live, status, code, note) {
   } catch (e) {
     appendLog(live, `\n[web] 结论生成失败：${e.message}\n`);
   }
+  live.concluded = true;
   saveState();
   for (const sub of live.subs) {
     try {
@@ -1707,7 +1876,7 @@ const SERVICE_CATALOG = [
       { kind: "open", label: "打开管理台", href: "http://localhost:9001" },
       { kind: "open", label: "S3 端点", href: "http://localhost:9000" },
     ],
-    note: "账号 admin / password，控制台 9001，S3 接口 9000",
+    note: `账号 ${process.env.MINIO_ROOT_USER || "admin"}（密码见 .env 的 MINIO_ROOT_PASSWORD），控制台 9001，S3 接口 9000`,
   },
   {
     id: "iceberg-rest",
@@ -1775,7 +1944,7 @@ async function icebergGet(pathname) {
 }
 
 async function trinoStatement(sql) {
-  const user = "admin";
+  const user = process.env.TRINO_USER || "admin";
   const t0 = Date.now();
   const first = await fetch(TRINO_URL + "/v1/statement", {
     method: "POST",
@@ -2293,7 +2462,7 @@ const TRUST_LABEL = { trusted: "可信", partial: "部分可信", untrusted: "�
 const METHOD_CAVEATS = {
   "mine.hard": "难例挖掘的规则（密集 / 类别 / 域偏移打分）用了 COCO 真值，真实回流池没有标注，定向收益会被高估",
 };
-const DATA_CONSUMER_STAGES = new Set(["train", "sim", "clean", "quality"]);
+const DATA_CONSUMER_STAGES = new Set(["train", "eval", "sim", "clean", "quality"]);
 // 不声明版本输入、但读的东西本身就是固定版本或「整体」的作业：不算「未绑定」
 const PINNED_BY_NATURE = {
   "quality.dbt": "检查的是运行时刻湖仓里的全部版本（门禁对象是整个湖仓，不针对单一数据集版本）",
@@ -2734,7 +2903,13 @@ async function route(req, res) {
   const hostOk = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.host || ""));
   const origin = req.headers.origin;
   const originOk = !origin || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(origin));
-  if (!hostOk || !originOk) {
+  // 编排回调：DolphinScheduler 在容器里经 host.docker.internal 访问，只放行带正确令牌的作业/运行接口
+  const orchOk =
+    Boolean(process.env.SDC_ORCH_TOKEN) &&
+    req.headers["x-sdc-token"] === process.env.SDC_ORCH_TOKEN &&
+    /^host\.docker\.internal(:\d+)?$/.test(String(req.headers.host || "")) &&
+    /^\/api\/(jobs\/[\w.\-]+\/run|runs\/[\w\-]+(\/conclusion)?)$/.test(p);
+  if ((!hostOk || !originOk) && !orchOk) {
     return sendError(res, 403, "forbidden: only localhost is allowed");
   }
   if (req.method === "POST" && p.startsWith("/api/") && !p.startsWith("/api/ds/")) {
@@ -3127,6 +3302,7 @@ async function route(req, res) {
       startedAt: STARTED_AT,
       dataclose: WORK,
       project: ROOT,
+      store: STORE,
       ds: { api: DS_API, ui: DS_UI, user: DS_USER },
       lakehouse: { trino: TRINO_URL, rest: REST_URL, jupyter: JUPYTER_URL },
     });
@@ -3478,6 +3654,32 @@ try {
   /* 忽略 */
 }
 loadProjects();
+// 评测单独成站：历史运行与资产台账里 eval.* 的 stage 从 sim 迁到 eval（幂等）
+(() => {
+  const evalIds = new Set(JOB_LIST.filter((j) => j.stage === "eval").map((j) => j.id));
+  let nr = 0;
+  let na = 0;
+  for (const r of state.runs) {
+    if (evalIds.has(r.jobId) && r.stage !== "eval") {
+      r.stage = "eval";
+      nr += 1;
+    }
+  }
+  for (const p of projectState.projects) {
+    const assets = readAssets(p.id);
+    let ch = false;
+    for (const a of assets) {
+      if (evalIds.has(a.node) && a.stage !== "eval") {
+        a.stage = "eval";
+        ch = true;
+        na += 1;
+      }
+    }
+    if (ch) writeAssets(p.id, assets);
+  }
+  if (nr) saveState();
+  if (nr || na) console.log(`[self-data-close] 评测站迁移：运行 ${nr} 条、资产 ${na} 项 sim → eval`);
+})();
 try {
   backfillLegacy();
 } catch {
@@ -3527,5 +3729,6 @@ server.listen(PORT, HOST, () => {
   console.log(`[self-data-close] ${new Date().toLocaleString("zh-CN", { hour12: false })}`);
   console.log(`[self-data-close] 控制台：http://${HOST}:${PORT}`);
   console.log(`[self-data-close] 环境包：${WORK}`);
+  console.log(`[self-data-close] 运行记录存储：${STORE.mode}${STORE.note ? "（" + STORE.note + "）" : ""}`);
   console.log(`[self-data-close] 调度器：${DS_API} | 控制台 ${DS_UI}`);
 });

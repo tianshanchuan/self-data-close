@@ -8,6 +8,7 @@
 - 结果写 /tmp/sdc_read_report.json（宿主机负责拷回并落盘）。
 """
 import json
+import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,8 +17,8 @@ import pyarrow.fs as afs
 from pyspark.sql import SparkSession
 
 S3_ENDPOINT = "http://minio:9000"
-S3_KEY = "admin"
-S3_SECRET = "password"
+S3_KEY = os.environ.get("MINIO_ROOT_USER", "admin")
+S3_SECRET = os.environ.get("MINIO_ROOT_PASSWORD", "password")
 
 
 def read_partition(rows):

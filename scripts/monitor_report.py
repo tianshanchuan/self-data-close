@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""回流监控报告（按项目）：八站最近一次成功运行、结论判定与可信度、闭环缺口，写 JSON 报告并保留历史副本。
+"""回流监控报告（按项目）：九站最近一次成功运行、结论判定与可信度、闭环缺口，写 JSON 报告并保留历史副本。
 
 口径（修复 B7）：
 - 只统计当前项目（SDC_PROJECT / projectId 环境变量）的运行，不再混入其他项目；
@@ -19,7 +19,7 @@ ART = os.environ.get("SDC_ARTIFACTS") or os.path.join(DATA, "artifacts")
 
 STAGES = [
     ("collect", "采集与摄取"), ("storage", "存储与湖仓"), ("quality", "挖掘筛选"), ("clean", "清洗与标注"),
-    ("dataset", "训练集构建"), ("train", "训练"), ("sim", "评测与仿真"), ("loop", "监控回流"),
+    ("dataset", "训练集构建"), ("train", "训练"), ("eval", "评测"), ("sim", "仿真"), ("loop", "监控回流"),
 ]
 MAINLINE = [
     ("dataset.coco", "建集"), ("lakehouse.ingest", "入湖"), ("quality.dbt", "dbt 门禁"), ("lakehouse.read", "湖仓导出"),
@@ -30,10 +30,18 @@ MAINLINE = [
 
 def main():
     runs = []
-    try:
-        runs = json.load(open(STATE, encoding="utf-8")).get("runs", [])
-    except (OSError, ValueError):
-        pass
+    db = os.path.join(DATA, "state.db")
+    if os.path.isfile(db):  # SQLite 是主存储（state.json 只是每分钟的快照）
+        import sqlite3
+
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        runs = [json.loads(r[0]) for r in con.execute("SELECT doc FROM runs ORDER BY seq")]
+        con.close()
+    if not runs:
+        try:
+            runs = json.load(open(STATE, encoding="utf-8")).get("runs", [])
+        except (OSError, ValueError):
+            pass
     mine = [r for r in runs if (r.get("projectId") or "default") == PROJECT and r.get("jobId") != "loop.report"]
 
     def brief(r):

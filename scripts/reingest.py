@@ -86,7 +86,12 @@ def run_job(job, project, inputs, label, expect=("pass",)):
             print(f"  [{int(time.time() - t0)}s] {last[:150]}", flush=True)
         if st and st != "running":
             break
-    c = (http("GET", f"/api/runs/{rid}/conclusion").get("conclusion") or {})
+    c = {}
+    for _ in range(60):  # 进程退出后还要入账、生成结论：等结论真正就绪
+        c = (http("GET", f"/api/runs/{rid}/conclusion").get("conclusion") or {})
+        if c.get("verdict") and c.get("verdict") != "pending":
+            break
+        time.sleep(2)
     v = c.get("verdict")
     head = (c.get("headline") or {}).get("zh", "")
     trust = (c.get("trust") or {}).get("label", "")
@@ -105,23 +110,26 @@ def main():
     ap.add_argument("--gate", default="v6")
     ap.add_argument("--project", default="p-4b7204")
     ap.add_argument("--skip-verify", action="store_true")
+    ap.add_argument("--from", dest="start", type=int, default=0, help="从第几步开始（0-7），用于失败后续跑")
     a = ap.parse_args()
+    S = a.start
 
     say("0/7 提交代码（有改动才提交）")
-    if sh(["git", "status", "--porcelain"], cwd=ROOT, check=False).stdout.strip():
+    if S <= 0 and sh(["git", "status", "--porcelain"], cwd=ROOT, check=False).stdout.strip():
         sh(["git", "add", "-A"], cwd=ROOT)
         sh(["git", "commit", "-m", "fix: 两轮检查修复（needs 强制、dbt 零断言、湖仓持久化与实体核对等）"], cwd=ROOT, check=False)
 
-    say("1/7 用新配置重建湖仓栈（首次可能要几分钟）")
-    sh("docker info >/dev/null", check=True)
-    restart_lake()
-    p = sh(["docker", "exec", "iceberg-rest", "ls", "/catalog"], check=False)
-    if "iceberg_catalog.db" not in p.stdout:
-        sh(["docker", "logs", "--tail", "30", "iceberg-rest"], check=False)
-        die("Iceberg 目录没有落到持久化卷（/catalog 下没有 iceberg_catalog.db）")
-    print("  ✓ Iceberg 目录已持久化到卷", flush=True)
+    if S <= 1:
+      say("1/7 用新配置重建湖仓栈（首次可能要几分钟）")
+      sh("docker info >/dev/null", check=True)
+      restart_lake()
+      p = sh(["docker", "exec", "iceberg-rest", "ls", "/catalog"], check=False)
+      if "iceberg_catalog.db" not in p.stdout:
+          sh(["docker", "logs", "--tail", "30", "iceberg-rest"], check=False)
+          die("Iceberg 目录没有落到持久化卷（/catalog 下没有 iceberg_catalog.db）")
+      print("  ✓ Iceberg 目录已持久化到卷", flush=True)
 
-    say("2/7 重启控制台服务")
+    say("2/7 重启控制台服务（加载最新代码）")
     sh("lsof -ti tcp:8400 | xargs kill 2>/dev/null; sleep 2", check=False)
     log = open(os.path.join(ROOT, "data", "server.log"), "a")
     subprocess.Popen(["node", "server.js"], cwd=ROOT, env=ENV, stdout=log, stderr=log, start_new_session=True)
@@ -129,10 +137,10 @@ def main():
     print(f"  ✓ 控制台已启动：{API}（日志 data/server.log）", flush=True)
     time.sleep(4)  # 等启动后的湖仓盘点
 
-    run_job("lakehouse.ingest", a.project, {"dataset": a.dataset}, f"3/7 数据集入湖 {a.dataset}")
-    run_job("lakehouse.loop", a.project, {"gate": a.gate}, f"4/7 闭环产物入湖（门禁 {a.gate}）")
-    run_job("quality.dbt", a.project, {}, "5/7 dbt 质量门禁")
-    run_job("lakehouse.read", a.project, {"dataset": a.dataset}, f"6/7 湖仓导出 {a.dataset}")
+    if S <= 3: run_job("lakehouse.ingest", a.project, {"dataset": a.dataset}, f"3/7 数据集入湖 {a.dataset}")
+    if S <= 4: run_job("lakehouse.loop", a.project, {"gate": a.gate}, f"4/7 闭环产物入湖（门禁 {a.gate}）")
+    if S <= 5: run_job("quality.dbt", a.project, {}, "5/7 dbt 质量门禁")
+    if S <= 6: run_job("lakehouse.read", a.project, {"dataset": a.dataset}, f"6/7 湖仓导出 {a.dataset}")
 
     if a.skip_verify:
         say("完成（跳过了持久化验证）")

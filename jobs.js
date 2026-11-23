@@ -559,7 +559,7 @@ const JOBS = [
   // ── 07 评测与仿真 ─────────────────────────────────────────────
   {
     id: "eval.harness",
-    stage: "sim",
+    stage: "eval",
     title: "lm-evaluation-harness 真实评测",
     blurb: "用官方 harness 跑 Qwen2.5-0.5B-Instruct 的 arc_easy 小样本，得到真实基准分数。",
     cmd: 'python3 "${PROJ}/scripts/eval_harness.py" --model "${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}" --tasks "${TASKS:-arc_easy}" --limit "${LIMIT:-5}" --out "${ARTIFACTS}/eval/harness.json"',
@@ -572,7 +572,7 @@ const JOBS = [
   },
   {
     id: "eval.coco-map",
-    stage: "sim",
+    stage: "eval",
     title: "COCO 真实 mAP 评测",
     blurb: "pycocotools 在真实 GT 上算 mAP@0.5 / mAP@0.5:0.95；有微调权重时同时评预训练基线并给出差值。",
     cmd: 'python3 "${PROJ}/scripts/eval_coco_map.py" --dataset "${IN_EXT:-${IN_EXTRAND:-${IN_LAKEHOUSE:-${IN_DATASET:-${ARTIFACTS}/coco_dataset}}}}" --out "${ARTIFACTS}/eval/coco/coco_metrics.json" --conf "${CONF:-0.001}" --iou "${IOU:-0.6}" --imgsz "${IMGSZ:-0}" --boot "${BOOT:-1000}" --seed "${SEED:-42}" --weights "${IN_WEIGHTS:-}" --baseline "${IN_CHAMPION:-}"',
@@ -587,7 +587,7 @@ const JOBS = [
   },
   {
     id: "eval.slices",
-    stage: "sim",
+    stage: "eval",
     title: "切片评测 + 坏例落表",
     blurb: "按面积/密集/低光照/类别组切分测试集，逐切片算 mAP 与 Δ（含 CI），并把逐图坏例落成 badcases.jsonl。",
     cmd: 'python3 "${PROJ}/scripts/eval_slices.py" --eval-dir "${IN_EVAL}" --out "${ARTIFACTS}/eval/slices/slices.json" --badcases-out "${ARTIFACTS}/eval/slices/badcases.jsonl" --boot "${SLICECI:-500}" --min-n-gt "${MINNGT:-20}"',
@@ -619,10 +619,10 @@ const JOBS = [
     stage: "dataset",
     title: "定向扩展建集（难例）",
     blurb: "在上一版数据集基础上追加难例池，test/val 固定不变，输出新版本数据集。",
-    cmd: 'python3 "${PROJ}/scripts/coco_build.py" --coco-dir "${DATACLOSE}/datasets/data/coco" --out "${ARTIFACTS}/coco_dataset_ext" --base-dataset "${IN_BASEEXT:-${IN_BASE}}" --add-pool "${IN_POOL}" --add-n "${ADD:-300}"',
+    cmd: 'python3 "${PROJ}/scripts/coco_build.py" --coco-dir "${DATACLOSE}/datasets/data/coco" --out "${ARTIFACTS}/coco_dataset_ext" --base-dataset "${IN_BASEEXT:-${IN_BASE}}" --add-pool "${IN_POOL}" --field-labeled "${IN_FIELD:-}" --add-n "${ADD:-300}"',
     cwd: "project",
     needs: ["dataset.coco", "mine.hard"],
-    inputs: [{ key: "base", label: "基准数据集版本", node: "dataset.coco", fallback: "coco_dataset", role: "dataset" }, { key: "baseext", label: "上一轮定向扩展集（可选，多轮闭环用，选中即作为基准）", node: "dataset.extend", fallback: "coco_dataset_ext", asset: "coco_dataset_ext", optional: true, role: "dataset" }, { key: "pool", label: "难例池", node: "mine.hard", fallback: "mining", asset: "hard_pool.jsonl" }],
+    inputs: [{ key: "base", label: "基准数据集版本", node: "dataset.coco", fallback: "coco_dataset", role: "dataset" }, { key: "baseext", label: "上一轮定向扩展集（可选，多轮闭环用，选中即作为基准）", node: "dataset.extend", fallback: "coco_dataset_ext", asset: "coco_dataset_ext", optional: true, role: "dataset" }, { key: "pool", label: "难例池", node: "mine.hard", fallback: "mining", asset: "hard_pool.jsonl" }, { key: "field", label: "真实回流（人工标注，可选；选中后优先追加，再用难例池补齐）", node: "annotate.import", fallback: "annotate/import", asset: "import", optional: true, role: "field" }],
     timeout: 1800,
     params: [{'key': 'add', 'label': '追加张数', 'default': 300, 'min': 20, 'max': 2000, 'hint': '最多追加的难例数', 'type': null}],
     produces: ["${ARTIFACTS}/coco_dataset_ext/"],
@@ -644,7 +644,7 @@ const JOBS = [
   },
   {
     id: "eval.metrics",
-    stage: "sim",
+    stage: "eval",
     title: "手算 mAP / IoU",
     blurb: "用 KITTI 真值 + 扰动模拟预测，逐类算 AP@0.5 与 AP@0.5:0.95，输出指标报告。",
     cmd: 'python3 "${PROJ}/scripts/eval_metrics.py" --out "${ARTIFACTS}/eval/metrics.json" --limit "${LIMIT:-200}" --seed "${SEED:-42}"',
@@ -656,7 +656,7 @@ const JOBS = [
   },
   {
     id: "eval.compare",
-    stage: "sim",
+    stage: "eval",
     title: "对照实验 + 置信区间",
     blurb: "同一模型同一评测器，在含重复与去重后数据集上对比 mAP，bootstrap 95% CI 与污染检查。",
     cmd: 'python3 "${PROJ}/scripts/eval_compare.py" --out "${ARTIFACTS}/eval/compare.json" --limit "${LIMIT:-150}" --dup "${DUP:-40}"',
@@ -668,7 +668,7 @@ const JOBS = [
   },
   {
     id: "eval.contamination",
-    stage: "sim",
+    stage: "eval",
     title: "评测集污染扫描",
     blurb: "MinHash 扫描训练语料与评测集的重复/近重复，给出污染率与处置建议。",
     cmd: 'python3 "${PROJ}/scripts/eval_contamination.py" --corpus "${INPUTS}/corpus.jsonl" --eval "${INPUTS}/questions.jsonl" --out "${ARTIFACTS}/eval/contamination.json" --threshold "${THRESHOLD:-0.8}"',
@@ -680,7 +680,7 @@ const JOBS = [
   },
   {
     id: "eval.regression",
-    stage: "sim",
+    stage: "eval",
     title: "发布门禁（真实模型）",
     blurb: "读 COCO 评测 + 切片评测，按「整体非劣性 + 目标切片显著提升 + 其它切片不退化」三条规则判定能否放量；失败即阻断。",
     cmd: 'python3 "${PROJ}/scripts/eval_regression.py" --metrics "${IN_METRICS}" --slices "${IN_SLICES:-}" --requirement "${IN_REQ:-}" --shift "${IN_SHIFT:-}" --target-slice "${TARGETSLICE:-}" --margin-overall "${MARGIN:-0.01}" --margin-other "${MARGINOTHER:-0.03}" --out "${ARTIFACTS}/eval/gate/regression.json"',
@@ -796,16 +796,72 @@ const JOBS = [
     id: "loop.report",
     stage: "loop",
     title: "生成回流监控报告",
-    blurb: "按当前项目汇总八站最近一次结论（判定 + 可信度）与主线闭环缺口（入湖→dbt→导出→训练→评测→门禁→发布→marts）。",
+    blurb: "按当前项目汇总九站最近一次结论（判定 + 可信度）与主线闭环缺口（入湖→dbt→导出→训练→评测→门禁→发布→marts）。",
     cmd: 'SDC_ARTIFACTS="${ARTIFACTS}" python3 "${PROJ}/scripts/monitor_report.py"',
     cwd: "project",
     timeout: 300,
     produces: ["${ARTIFACTS}/monitor-report.json"],
   },
+  // ── 真实回流 + 人工标注闭环 ─────────────────────────────────────
+  {
+    id: "field.ingest",
+    stage: "collect",
+    title: "真实回流数据接入（无标注）",
+    blurb: "把现场/车端回传的图片放进项目的回流收件箱，去重（含与当前数据集的近似重复）后按当前模型的不确定性排序，形成无真值的回流池。",
+    cmd: 'python3 "${PROJ}/scripts/field_ingest.py" --inbox "${ARTIFACTS}/../field_inbox" --dataset "${IN_EXT:-${IN_DATASET}}" --weights "${IN_WEIGHTS:-}" --out-dir "${ARTIFACTS}/field" --threshold "${THRESHOLD:-5}" --max-images "${MAXIMG:-2000}"',
+    cwd: "project",
+    needs: ["dataset.coco"],
+    inputs: [{ key: "dataset", label: "当前数据集（跨集去重）", node: "dataset.coco", fallback: "coco_dataset", role: "dataset" }, { key: "ext", label: "当前定向扩展集（可选，多轮时选它）", node: "dataset.extend", fallback: "coco_dataset_ext", asset: "coco_dataset_ext", optional: true, role: "dataset" }, { key: "weights", label: "当前模型（不确定性排序，默认最新微调权重）", node: "train.yolo-ft", fallback: "yolo_out", file: "run/run/weights/best.pt", optional: true, defaultLatest: true, role: "weights" }],
+    params: [{ key: "threshold", label: "近似重复阈值", default: 5, min: 0, max: 64, hint: "dHash 汉明距离 ≤ 该值视为重复" }, { key: "maximg", label: "最多接入张数", default: 2000, min: 1, max: 100000, hint: "" }],
+    timeout: 3600,
+    produces: ["${ARTIFACTS}/field/"],
+    note: "收件箱路径：data/projects/<项目>/field_inbox/（把回传图片直接拷进去）。回流池没有真值，下一步送人工标注。",
+  },
+  {
+    id: "annotate.export",
+    stage: "clean",
+    title: "送人工标注（CVAT）",
+    blurb: "按不确定性取回流池前 N 张，用当前模型生成预标注，打成 COCO 1.0 标注包；配置了 CVAT 账号时自动建任务、上传图片与预标注。",
+    cmd: 'python3 "${PROJ}/scripts/annotate_export.py" --pool "${IN_POOL}" --weights "${IN_WEIGHTS:-}" --out-dir "${ARTIFACTS}/annotate/export" --returned-dir "${ARTIFACTS}/../annotation_returned" --top "${TOP:-200}" --conf "${CONF:-0.25}"',
+    cwd: "project",
+    needs: ["field.ingest"],
+    inputs: [{ key: "pool", label: "回流池版本", node: "field.ingest", fallback: "field", asset: "field", role: "pool" }, { key: "weights", label: "预标注模型（默认最新微调权重）", node: "train.yolo-ft", fallback: "yolo_out", file: "run/run/weights/best.pt", optional: true, defaultLatest: true, role: "weights" }],
+    params: [{ key: "top", label: "送标张数", default: 200, min: 1, max: 5000, hint: "按不确定性从高到低" }, { key: "conf", label: "预标注置信度", default: 0.25, min: 0.05, max: 0.9, hint: "参考「预标注质检」推荐阈值" }],
+    timeout: 3600,
+    produces: ["${ARTIFACTS}/annotate/export/"],
+    note: "CVAT 地址与账号在 .env（CVAT_URL / CVAT_USER / CVAT_PASSWORD）。标完后按产物里的 README_标注说明.md 把导出的 instances_default.json 放到 data/projects/<项目>/annotation_returned/。",
+  },
+  {
+    id: "annotate.import",
+    stage: "clean",
+    title: "人工标注导回 + 一致性质检",
+    blurb: "导回人工标注，剔除非法框，统计覆盖率与预标注接受/改类/删除/补画；质检通过的图成为带真值的真实回流池，可追加进训练集。",
+    cmd: 'python3 "${PROJ}/scripts/annotate_import.py" --task-dir "${IN_TASK}" --out-dir "${ARTIFACTS}/annotate/import" --min-coverage "${MINCOV:-0.9}"',
+    cwd: "project",
+    needs: ["annotate.export"],
+    inputs: [{ key: "task", label: "标注任务版本", node: "annotate.export", fallback: "annotate/export", asset: "export", role: "task" }],
+    params: [{ key: "mincov", label: "最低覆盖率", default: 0.9, min: 0.1, max: 1, hint: "标注员处理过的图片占比，低于该值判不合格" }],
+    gateExitCode: 3,
+    timeout: 900,
+    produces: ["${ARTIFACTS}/annotate/import/"],
+    note: "退出码 3 = 质检不合格（运行成功、结果入账，判定由结论层给出）。",
+  },
+  {
+    id: "orchestrate.ds-sync",
+    stage: "loop",
+    title: "同步主线到 DolphinScheduler",
+    blurb: "把主线链路（入湖 → dbt → 导出 → 训练 → 评测 → 切片 / 域偏移 → 门禁 → 轮次 → 闭环入湖 → dbt）生成为 DolphinScheduler 工作流并上线；每个节点调用控制台作业接口，前置条件与门禁仍由控制台强制。",
+    cmd: 'python3 "${PROJ}/scripts/ds_sync.py" --out "${ARTIFACTS}/orchestrate/ds_sync.json"',
+    cwd: "project",
+    needs: [],
+    timeout: 300,
+    produces: ["${ARTIFACTS}/orchestrate/"],
+    note: "调度器在容器里，通过 SDC_API_FOR_DS（默认 host.docker.internal:8400）回调控制台；在 DS 控制台里手动触发或配定时。",
+  },
   // ── 第三档新增：域偏移 / 发布 / 闭环入湖 ─────────────────────────────
   {
     id: "eval.shift",
-    stage: "sim",
+    stage: "eval",
     title: "域偏移评测（低光 / 雾 / 运动模糊 / 压缩）",
     blurb: "在所选评测的同一测试集上施加确定性退化（GT 不变），挑战者 vs 基线做配对 bootstrap，输出 shift:<kind> 切片——对应自动驾驶的夜间与雨雾场景。",
     cmd: 'python3 "${PROJ}/scripts/eval_shift.py" --eval-dir "${IN_EVAL}" --kinds "${KINDS:-low_light,fog,motion_blur,jpeg}" --severity "${SEVERITY:-3}" --boot "${BOOT:-1000}" --cache-dir "${ARTIFACTS}/cache/shift" --out "${ARTIFACTS}/eval/shift/shift.json"',
@@ -865,6 +921,7 @@ const TRACK_OF = {
 };
 // 主线外的卡片归到扩展轨道（默认视图只显示主线），见检查报告「没有用的卡片」
 Object.assign(TRACK_OF, {
+  "orchestrate.ds-sync": "infra",
   "collect.nuscenes-normalize": "infra", "quality.nuscenes-phash": "infra", "collect.pointcloud": "infra",
   "collect.kitti": "infra", "eval.metrics": "infra", "eval.compare": "infra", "clean.kappa": "infra",
   "stream.up": "infra", "stream.down": "infra", "stream.produce": "infra", "stream.consume": "infra", "stream.spark": "infra", "stream.flink": "infra",
@@ -882,6 +939,7 @@ const KIND_OF = {
   "clean.cvat": "env", "sim.check": "env", "collect.inventory": "env", "loop.report": "env",
   // D9：只统计空输出/长度，不是质量评测；KITTI 教学卡（无真实预测）同属方法演示
   "train.eval-qwen": "demo", "train.eval-dry": "demo",
+  "orchestrate.ds-sync": "ops",
   "storage.up": "ops", "storage.down": "ops", "stream.up": "ops", "stream.down": "ops",
 };
 for (const j of JOBS) j.kind = KIND_OF[j.id] || "real";
@@ -889,6 +947,9 @@ for (const j of JOBS) j.kind = KIND_OF[j.id] || "real";
 // ── 链路导航（next）：这一步做完，下一步通常做什么。when=pass/fail 表示只在本步结论为该结果时推荐 ──
 // 「上一步」由服务端按 needs / inputs 与本表反推，不需要另写。
 const NEXT_OF = {
+  "field.ingest": [{ id: "annotate.export", why: "按不确定性取前 N 张送人工标注（带预标注）" }],
+  "annotate.export": [{ id: "annotate.import", why: "标注员在 CVAT 标完并导出后，导回并质检" }],
+  "annotate.import": [{ id: "dataset.extend", why: "质检通过：在定向扩展里选「真实回流」把这批图追加进训练集", when: "pass" }, { id: "annotate.export", why: "覆盖率不足：补标后重新导回", when: "fail" }],
   "data.coco": [{ id: "dataset.coco", why: "从 val2017 抽样，切 train / val / test，建版本化数据集" }],
   "dataset.coco": [
     { id: "lakehouse.ingest", why: "推荐：先入湖并过 dbt 质量门禁，下游从湖仓导出消费（可信度检查要求）" },

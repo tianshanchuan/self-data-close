@@ -1,7 +1,7 @@
 /* self-data-close · 前端应用（零依赖） */
 "use strict";
 
-// ── 静态数据：八站定义与文案 ─────────────────────────────────────
+// ── 静态数据：九站定义与文案 ─────────────────────────────────────
 const STAGES = [
   { id: "collect", code: "01", name: "采集与摄取" },
   { id: "storage", code: "02", name: "存储与湖仓" },
@@ -9,8 +9,9 @@ const STAGES = [
   { id: "clean", code: "04", name: "清洗与标注" },
   { id: "dataset", code: "05", name: "训练集构建" },
   { id: "train", code: "06", name: "训练" },
-  { id: "sim", code: "07", name: "评测与仿真" },
-  { id: "loop", code: "08", name: "监控回流" },
+  { id: "eval", code: "07", name: "评测" },
+  { id: "sim", code: "08", name: "仿真" },
+  { id: "loop", code: "09", name: "监控回流" },
 ];
 
 const STAGE_CONTENT = {
@@ -74,8 +75,18 @@ const STAGE_CONTENT = {
     ],
     note: "真实评测首次需下载约 1 GB 权重，作业已内置 HF 镜像。",
   },
+  eval: {
+    purpose: "在固定测试集上做挑战者 vs 基线（冠军或预训练）的配对评测：整体 mAP + bootstrap CI、切片、域偏移，最后由发布门禁判定能否放量。",
+    why: "训练指标不等于上线效果。只有同一测试集、同一分辨率、带置信区间的对比，才能回答「新模型是不是真的更好、好在哪、差在哪」。",
+    verify: [
+      "评测报告里的测试集哈希与训练集无重叠（泄漏检查通过）",
+      "ΔmAP 的 95% CI 与点估计一致，CI 跨 0 时不宣称提升",
+      "门禁结论能追溯到具体的评测、切片与需求单版本",
+    ],
+    note: "有发布过的冠军时默认以冠军为基线；切片与域偏移评测必须与评测版本一致，否则门禁拒绝判定。",
+  },
   sim: {
-    purpose: "在评测闭环里验证模型行为，并把仿真场景当作数据质量的最后一道闸。",
+    purpose: "在仿真场景里验证模型行为，把仿真失败当作数据质量的最后一道闸。",
     why: "离线指标通过不代表场景可用。仿真能把数据缺口变成可观察的失败案例，再回流成采集需求。",
     verify: [
       "评测脚本 dry-run 输出结论",
@@ -85,7 +96,7 @@ const STAGE_CONTENT = {
     note: "MetaDrive 未安装时只做环境检查；CARLA 不支持 macOS。",
   },
   loop: {
-    purpose: "汇总八站状态、作业运行与产物缺口，把断点变回下一轮的采集与筛选任务。",
+    purpose: "汇总九站状态、作业运行与产物缺口，把断点变回下一轮的采集与筛选任务。",
     why: "闭环的价值在回流。没有监控，数据管线只是一次性的脚本集合。",
     verify: [
       "报告中的站点状态与最近运行一致",
@@ -351,6 +362,8 @@ function stationState(id) {
     ok = Boolean((state.inventory?.artifacts || []).find((a) => a.name === "dataset"));
   } else if (id === "train") {
     ok = runs.some((r) => r.status === "success");
+  } else if (id === "eval") {
+    ok = runs.some((r) => r.status === "success");
   } else if (id === "sim") {
     ok = runs.some((r) => r.status === "success");
   } else if (id === "loop") {
@@ -469,9 +482,9 @@ function viewOverview() {
   return `
   <div class="overview-head">
     <div>
-      <div class="kicker"><span>闭环管线</span><span class="kicker-sep">/</span><span class="kicker-cn">八站</span></div>
+      <div class="kicker"><span>闭环管线</span><span class="kicker-sep">/</span><span class="kicker-cn">九站</span></div>
       <h1 class="page-title">数据铸造厂</h1>
-      <p class="page-lead">数据从采集到回流的八站都在这一个页面里：每站能看输入产出、能跑作业、能追日志。编排与调度直连 DolphinScheduler。</p>
+      <p class="page-lead">数据从采集到回流的九站都在这一个页面里：每站能看输入产出、能跑作业、能追日志。编排与调度直连 DolphinScheduler。</p>
     </div>
   </div>
 
@@ -1097,7 +1110,7 @@ function viewStage(id) {
 
   return `
   <div class="page-head">
-    <div class="kicker"><span>${s.code}</span><span class="kicker-sep">/ 08</span><span class="kicker-cn">${esc(s.name)}</span></div>
+    <div class="kicker"><span>${s.code}</span><span class="kicker-sep">/ ${String(STAGES.length).padStart(2, "0")}</span><span class="kicker-cn">${esc(s.name)}</span></div>
     <h1 class="page-title">${esc(s.name)}</h1>
     <p class="page-lead">${esc(c.purpose)}</p>
   </div>
@@ -1390,7 +1403,7 @@ function viewAbout() {
   <div class="page-head">
     <div class="kicker"><span>关于</span><span class="kicker-sep">/</span><span class="kicker-cn">设计说明与自检</span></div>
     <h1 class="page-title">关于与自检</h1>
-    <p class="page-lead">这是一个本地控制台：一个页面管住闭环数据的八站，直连本机的 DolphinScheduler 与 dataclose 环境包。设计上只押一个记忆点——左侧那条八站管线。</p>
+    <p class="page-lead">这是一个本地控制台：一个页面管住闭环数据的九站，直连本机的 DolphinScheduler 与 dataclose 环境包。设计上只押一个记忆点——左侧那条九站管线。</p>
   </div>
 
   <div class="about-grid">
@@ -1618,7 +1631,7 @@ function viewProjectDetail(id) {
     </div>
   </div>
   <section class="section">
-    <div class="section-head"><h2 class="section-title">闭环节点 ${kpChip("k-data-lineage")}</h2><span class="section-note">一个项目走完 8 站 · 点节点筛选下方资产</span></div>
+    <div class="section-head"><h2 class="section-title">闭环节点 ${kpChip("k-data-lineage")}</h2><span class="section-note">一个项目走完 9 站 · 点节点筛选下方资产</span></div>
     <div class="table-wrap"><table class="table"><thead><tr><th>节点</th><th class="num">作业</th><th class="num">资产</th><th class="num">版本</th><th>最近运行</th><th></th></tr></thead><tbody>${stagesHTML}</tbody></table></div>
   </section>
   <section class="section">
@@ -2424,7 +2437,7 @@ async function loadEvalData() {
   }
   if (pid !== state.currentProjectId) return; // 期间切了项目，丢弃
   out.sig = (state.projectDetail?.assets || [])
-    .filter((a) => a.stage === "sim")
+    .filter((a) => a.stage === "eval" || a.stage === "sim")
     .map((a) => a.id)
     .sort()
     .join(",");
@@ -2514,7 +2527,7 @@ function viewEval() {
     <div class="kicker"><span>评测工作台</span><span class="kicker-sep">/</span><span class="kicker-cn">指标 · 对照 · 污染 · 门禁</span></div>
     <h1 class="page-title">评测工作台</h1>
     <p class="page-lead">数据改动到底让模型变好没有？这里是四个证据面：指标本身、对照实验与置信区间、评测集污染、回归门禁。数据来自当前项目的评测资产，按版本入账。</p>
-    <div class="proj-stats" style="margin-top:var(--sp-3)"><span>当前项目 <b>${esc((state.projectDetail && state.projectDetail.project && state.projectDetail.project.name) || "—")}</b></span>${d ? `<span>评测资产 <b>${esc((state.projectDetail?.assets || []).filter((a) => a.stage === "sim").length)}</b> 项（按节点各取最新版）</span>` : ""}</div>
+    <div class="proj-stats" style="margin-top:var(--sp-3)"><span>当前项目 <b>${esc((state.projectDetail && state.projectDetail.project && state.projectDetail.project.name) || "—")}</b></span>${d ? `<span>评测资产 <b>${esc((state.projectDetail?.assets || []).filter((a) => a.stage === "eval" || a.stage === "sim").length)}</b> 项（按节点各取最新版）</span>` : ""}</div>
   </div>
   ${loading ? `<p class="io-empty">正在读取评测资产…</p>` : ""}
   <section class="section">
@@ -3100,7 +3113,7 @@ function renderView() {
     if (state.projectDetail === null) loadProjectDetail(state.currentProjectId);
     const d = state.projectDetail;
     if (d && d.assets && !state.evalLoading) {
-      const simAssets = d.assets.filter((a) => a.stage === "sim");
+      const simAssets = d.assets.filter((a) => a.stage === "eval" || a.stage === "sim");
       const sig = simAssets.map((a) => a.id).sort().join(",");
       const stale = !state.evalData || state.evalData.projectId !== state.currentProjectId || state.evalData.sig !== sig;
       if (!simAssets.length) state.evalData = null;
