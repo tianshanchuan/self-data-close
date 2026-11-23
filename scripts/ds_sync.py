@@ -123,7 +123,7 @@ def shell_for(job, inputs, project, allow_fail, params=None):
 API='{API_FOR_DS}'
 # 令牌来自工作流全局参数 SDC_TOKEN（同步时写入，节点脚本里不再出现明文）
 TOK='${{SDC_TOKEN}}'
-[ -n "$TOK" ] && [ "$TOK" != '${{SDC_TOKEN}}' ] || {{ echo "工作流全局参数 SDC_TOKEN 未设置：重新运行「同步主线到 DolphinScheduler」"; exit 1; }}
+[ -n "$TOK" ] && [ "$TOK" != '$''{{SDC_TOKEN}}' ] || {{ echo "工作流全局参数 SDC_TOKEN 未设置：重新运行「同步主线到 DolphinScheduler」"; exit 1; }}
 H="X-SDC-Token: $TOK"
 command -v curl >/dev/null 2>&1 || {{ echo "调度器容器里没有 curl（运行 scripts/ds_run.py 会自动安装）"; exit 1; }}
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
