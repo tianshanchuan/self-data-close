@@ -214,7 +214,8 @@ def main():
             continue
         sel = ", ".join(f"CAST({c} AS {ty}) AS {c}" for c, ty in zip(cols_of(t), types_of(t)))
         sql.append(f"CREATE OR REPLACE TEMPORARY VIEW sdc_loop_{t} USING json OPTIONS (path '/tmp/sdc_loop_{t}.jsonl');")
-        sql.append(f"INSERT INTO demo.marts.{t} SELECT {sel} FROM sdc_loop_{t};")
+        # 显式列名：表结构演进（补列在表尾）后也不会按位置错列
+        sql.append(f"INSERT INTO demo.marts.{t} ({', '.join(cols_of(t))}) SELECT {sel} FROM sdc_loop_{t};")
     print(f"写入 marts：{', '.join(f'{t}={len(r)}' for t, r in tables.items())}")
     if legacy_rounds:
         print(f"  轮次看板里有 {legacy_rounds} 条旧口径记录（无评测指纹，第三档前生成）：不入湖；重跑 loop.rounds 生成新口径轮次")
