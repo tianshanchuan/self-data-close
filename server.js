@@ -1185,6 +1185,13 @@ function renderConclusionHtml(run, conclusion) {
   const caveats = (conclusion.caveats || []).map((c) => `<li>${esc(c.zh)}</li>`).join("");
   const actions = (conclusion.nextActions || []).map((a) => `<a href="http://127.0.0.1:8400/#/run/${esc(conclusion.runId)}">${esc(a.label && (a.label.zh || a.label))}</a>`).join("");
   const llm = conclusion.llm || { status: "disabled" };
+  // 非「可信」报告：全页水印 + 顶部警示条，防止被当成业务结论转发
+  const untrustedMark = tr && tr.level !== "trusted"
+    ? `<div aria-hidden="true" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:64px;font-weight:700;color:rgba(192,57,43,.09);transform:rotate(-24deg);pointer-events:none;z-index:9">${esc(tr.label)} · 非可信结论</div>`
+    : "";
+  const untrustedBanner = tr && tr.level !== "trusted"
+    ? `<div style="background:#fde8e8;border:2px solid #c0392b;color:#7b1d1d;padding:10px 14px;margin:0 0 14px;font-weight:600;border-radius:6px">⚠ 本报告可信度为「${esc(tr.label)}」：没有满足可靠生产链路的全部条件，只能用于排查与学习，不能作为业务结论引用。未满足项见下方「可信度」列表。</div>`
+    : "";
   const aiBlock = llm.status === "ready" && llm.narration
     ? `<div class="ai"><div class="tag">AI 解读 · DeepSeek · ${esc(llm.narration ? "" : "")}仅供参考</div><p>${esc(llm.narration.zh.interpretation)}</p><p class="en">${esc(llm.narration.en.interpretation)}</p></div>`
     : `<div class="ai"><div class="tag">AI 解读</div><p>${esc(llm.reason || "未生成 AI 解读（LLM 未配置或生成失败），以上为确定性事实结论。")}</p></div>`;
@@ -1192,7 +1199,7 @@ function renderConclusionHtml(run, conclusion) {
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(conclusion.jobTitle)} · 运行结论 · ${esc(conclusion.runId)}</title>
 <style>${REPORT_CSS}</style></head>
-<body><div class="wrap">
+<body>${untrustedMark}<div class="wrap">${untrustedBanner}
   <div class="kicker">self-data-close · 运行结论报告 · ${esc(conclusion.runId)}</div>
   <h1>${esc(conclusion.jobTitle)}</h1>
   <div class="meta">
@@ -1233,6 +1240,7 @@ function startJob(job, extraEnv, params, inputs, preNotes, defaulted) {
   const project = getProject((extraEnv && extraEnv.projectId) || "default") || getProject("default");
   const run = makeRun(job, project.id, projectArtifacts(project.id), projectInputs(project.id), params, inputs);
   run.paramsDefaulted = defaulted || [];
+  bumpTrustGen();
   fs.mkdirSync(run.artifactsDir, { recursive: true });
   fs.mkdirSync(run.inputsDir, { recursive: true });
   const cwd = job.cwd === "dataclose" ? WORK : ROOT;
@@ -1387,6 +1395,7 @@ function appendLog(live, text) {
 async function finishRun(live, status, code, note) {
   if (live.finished) return;
   live.finished = true;
+  bumpTrustGen();
   const tail = note ? `\n[web] ${note}\n` : "";
   appendLog(live, `${tail}[web] 退出码 ${code} · 状态 ${status === "success" ? "成功" : "失败"} · 结束于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}\n`);
   live.run.status = status === "success" ? "success" : "error";
@@ -1397,6 +1406,14 @@ async function finishRun(live, status, code, note) {
       await snapshotAssets(live, live.run, JOB_MAP.get(live.run.jobId));
     } catch (e) {
       appendLog(live, `\n[web] 数据入账失败：${e.message}\n`);
+    }
+  }
+  // D4：湖仓类作业结束后先刷新湖内盘点，再算可信度
+  if (/^(lakehouse\.|storage\.|quality\.dbt$)/.test(live.run.jobId)) {
+    try {
+      await refreshLakeInventory();
+    } catch {
+      /* 盘点失败只影响可信度提示 */
     }
   }
   try {
@@ -2116,49 +2133,154 @@ function jobSummary(job, projectId) {
 // 运行前置条件（服务端强制，返回 null 或拒绝原因）
 // - requiresPass: [inputKey]：该输入的产出运行，其结论必须是 pass（门禁真正能挡住发布）
 // - lakehouseQuality: true：使用湖仓导出数据时，该数据对应的入湖之后必须有一次通过的 dbt 门禁
-function checkPreconditions(job, list, projectId) {
+// ── 前置条件（B1 needs 强制 · B3/B4 湖仓门禁 · D4 湖内实体探测 · 跨项目版本冲突）──────────
+const GLOBAL_NEEDS = new Set(["storage.up", "stream.up", "quality.dbt"]); // 湖仓/流式栈全局共享，不分项目
+const OPS_NEEDS = new Set(["storage.up", "stream.up"]); // 运维动作可能用 start.sh 在平台外完成：只提示不拦截
+const LAKE_EXCLUSIVE = /^(lakehouse\.|storage\.|quality\.dbt$)/;
+function isBusy(job, projectId) {
+  return state.runs.some((r) => r.jobId === job.id && r.status === "running" && (LAKE_EXCLUSIVE.test(job.id) || (r.projectId || "default") === projectId));
+}
+// 运行索引：避免到处 state.runs.find 线性查找（运行只追加，长度或数组变化即重建）
+let RUN_INDEX = null;
+let RUN_INDEX_SRC = null;
+let RUN_INDEX_N = -1;
+function runById(id) {
+  if (!RUN_INDEX || RUN_INDEX_SRC !== state.runs || RUN_INDEX_N !== state.runs.length) {
+    RUN_INDEX = new Map(state.runs.map((r) => [r.runId, r]));
+    RUN_INDEX_SRC = state.runs;
+    RUN_INDEX_N = state.runs.length;
+  }
+  return id ? RUN_INDEX.get(id) : undefined;
+}
+// 一次运行实际生效的数据集（可选输入生效者优先，与 _lake.dataset_identity 口径一致）
+function dsOf(run) {
+  const ins = effectiveInputs(run && run.inputs);
+  return ins.find((x) => x.role === "dataset" && x.optional) || ins.find((x) => x.role === "dataset") || null;
+}
+const sqlLit = (v) => "'" + String(v).replace(/'/g, "''") + "'";
+// 实时探测：该数据集版本是否仍在湖里（true / false / null=湖仓不可达）
+async function lakeHas(node, version) {
+  try {
+    const r = await trinoStatement(`SELECT count(*) FROM iceberg.raw.dataset_images WHERE dataset_node = ${sqlLit(node)} AND dataset_version = ${Number(version)}`);
+    return Number((r.rows[0] || [0])[0]) > 0;
+  } catch (e) {
+    if (/does not exist/i.test(String(e.message))) return false;
+    return null;
+  }
+}
+// 湖仓实体盘点（可信度检查用，后台每分钟刷新；湖仓作业结束后立即刷新）
+let LAKE_INV = { at: 0, ok: false, versions: new Set(), marts: null, error: "尚未探测" };
+async function refreshLakeInventory() {
+  try {
+    let versions = new Set();
+    try {
+      const r = await trinoStatement("SELECT dataset_node, dataset_version, count(*) FROM iceberg.raw.dataset_images GROUP BY 1, 2");
+      versions = new Set(r.rows.map((x) => `${x[0]}:${x[1]}`));
+    } catch (e) {
+      if (!/does not exist/i.test(String(e.message))) throw e;
+    }
+    let marts = 0;
+    try {
+      const m = await trinoStatement("SELECT count(*) FROM iceberg.marts.eval_runs");
+      marts = Number((m.rows[0] || [0])[0]);
+    } catch (e) {
+      if (!/does not exist/i.test(String(e.message))) throw e;
+    }
+    LAKE_INV = { at: Date.now(), ok: true, versions, marts, error: "" };
+  } catch (e) {
+    LAKE_INV = { at: Date.now(), ok: false, versions: new Set(), marts: null, error: String(e.message || e).slice(0, 120) };
+  }
+  bumpTrustGen();
+  return LAKE_INV;
+}
+// 湖仓质量门禁：该数据集版本的最近一次入湖之后，全局最近一次 dbt（不论成败）必须通过
+function lakeGate(projectId, ds) {
+  const tag = ds ? `${ds.node} v${ds.version}` : "该数据集";
+  const ingest = state.runs
+    .filter((x) => (x.projectId || "default") === projectId && x.jobId === "lakehouse.ingest" && x.status === "success")
+    .filter((x) => {
+      if (!ds) return true;
+      const d = dsOf(x);
+      return d && d.node === ds.node && d.version === ds.version;
+    })
+    .sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt)))[0];
+  if (!ingest) return { error: `前置条件未满足：${tag} 没有成功入湖记录（先运行「数据集入湖」）` };
+  if (state.runs.some((x) => x.jobId === "quality.dbt" && x.status === "running")) {
+    return { error: "前置条件未满足：dbt 质量门禁正在运行，等它结束再启动" };
+  }
+  // B3：dbt 检查的是整个湖仓（全部版本），湖仓不分项目——不再按项目过滤 dbt 运行
+  const dbt = state.runs
+    .filter((x) => x.jobId === "quality.dbt" && x.status !== "running" && String(x.startedAt) > String(ingest.endedAt))
+    .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
+  if (!dbt) return { error: `前置条件未满足：入湖 ${ingest.runId}（${tag}）之后还没有跑过 dbt 质量门禁，先运行「数据质量门禁（dbt tests）」` };
+  const dv = dbt.status === "success" && dbt.conclusion && dbt.conclusion.verdict;
+  if (dv !== "pass") {
+    return { error: `前置条件未满足：入湖 ${ingest.runId} 之后最近一次 dbt（${dbt.runId}）判定为「${dv || dbt.status}」——修复数据后重跑 dbt，通过才能继续` };
+  }
+  return { ingest, dbt, note: `湖仓质量门禁：dbt 运行 ${dbt.runId} 通过（入湖 ${ingest.runId} 之后）` };
+}
+async function checkPreconditions(job, list, projectId) {
   const notes = [];
+  // B1：needs 依赖强制执行（以输入形式绑定了版本的依赖视为已满足）
+  if (process.env.SDC_SKIP_NEEDS !== "1") {
+    const usedNodes = new Set(effectiveInputs(list).map((x) => x.node));
+    const missing = [];
+    for (const n of job.needs || []) {
+      if (usedNodes.has(n)) continue;
+      const ok = state.runs.some((x) => x.jobId === n && x.status === "success" && (GLOBAL_NEEDS.has(n) || (x.projectId || "default") === projectId));
+      if (ok) continue;
+      if (OPS_NEEDS.has(n)) notes.push(`依赖「${(JOB_MAP.get(n) || {}).title || n}」在平台内没有成功记录（若已在平台外启动可忽略）`);
+      else missing.push(n);
+    }
+    if (missing.length) {
+      return { error: `前置条件未满足：依赖作业 ${missing.map((n) => `「${(JOB_MAP.get(n) || {}).title || n}」`).join("、")} 在本项目还没有成功运行过，先运行它们（确需跳过可用 SDC_SKIP_NEEDS=1 启动服务）` };
+    }
+  }
   for (const key of job.requiresPass || []) {
     const i = (list || []).find((x) => x.key === key && x.source !== "unused");
     if (!i || !i.runId) return { error: `前置条件：需要选择 ${key} 的一个版本` };
-    const r = state.runs.find((x) => x.runId === i.runId);
+    const r = runById(i.runId);
     const v = r && r.conclusion && r.conclusion.verdict;
     if (v !== "pass") {
       return { error: `前置条件未满足：${key}=v${i.version}（运行 ${i.runId}）判定为「${v || "未知"}」，不是通过——拒绝执行 ${job.title}` };
     }
   }
-  // B2：凡是消费湖仓导出的作业都检查质量门禁（不再只有训练带 lakehouseQuality 标记）
+  // 湖仓对象前缀与分区按「节点/版本」命名、不含项目：禁止两个项目写同一个 (节点, 版本)
+  if (job.id === "lakehouse.ingest") {
+    const ds = dsOf({ inputs: list });
+    if (ds) {
+      const other = state.runs.find((x) => {
+        if (x.jobId !== "lakehouse.ingest" || x.status !== "success" || (x.projectId || "default") === projectId) return false;
+        const d = dsOf(x);
+        return d && d.node === ds.node && d.version === ds.version;
+      });
+      if (other) {
+        return { error: `湖仓按「节点/版本」存放、不区分项目：项目 ${other.projectId} 已把 ${ds.node} v${ds.version} 入湖（运行 ${other.runId}），本项目再入湖会覆盖它。请在原项目操作，或先产出新版本` };
+      }
+    }
+  }
+  // B4：湖仓导出本身就要求「入湖之后 dbt 通过」，并实时确认该版本仍在湖里（D4）
+  if (job.id === "lakehouse.read") {
+    const ds = dsOf({ inputs: list });
+    const g = lakeGate(projectId, ds);
+    if (g.error) return { error: g.error };
+    if (ds) {
+      const has = await lakeHas(ds.node, ds.version);
+      if (has === null) return { error: "前置条件未满足：湖仓不可达（Trino 无响应），先启动湖仓栈" };
+      if (has === false) return { error: `前置条件未满足：湖仓里已找不到 ${ds.node} v${ds.version}（湖仓可能被重置过），请重新入湖并跑 dbt` };
+    }
+    notes.push(g.note);
+  }
+  // 凡是消费湖仓导出的作业都检查质量门禁
   const lh = (list || []).find((x) => x.node === "lakehouse.read" && x.source !== "unused" && x.path);
   if (!lh && job.lakehouseQuality) {
     notes.push("训练/评测数据未经湖仓质量门禁（未使用湖仓导出输入）");
   }
   if (lh) {
-    {
-      const readRun = state.runs.find((x) => x.runId === lh.runId);
-      const ds = readRun && effectiveInputs(readRun.inputs).find((x) => x.role === "dataset" && x.optional) ||
-        (readRun && effectiveInputs(readRun.inputs).find((x) => x.role === "dataset"));
-      const ingest = state.runs
-        .filter((x) => (x.projectId || "default") === projectId && x.jobId === "lakehouse.ingest" && x.status === "success")
-        .filter((x) => !ds || effectiveInputs(x.inputs).some((y) => y.node === ds.node && y.version === ds.version))
-        .sort((a, b) => String(b.endedAt).localeCompare(String(a.endedAt)))[0];
-      if (!ingest) return { error: `前置条件未满足：湖仓导出 v${lh.version} 对应的数据集没有成功入湖记录` };
-      // B1：取入湖之后「最近一次」dbt（不论成败）。之前只看成功的运行，dbt 失败后会退回去用更早那次通过的结果
-      const dbt = state.runs
-        .filter((x) => (x.projectId || "default") === projectId && x.jobId === "quality.dbt" && x.status !== "running")
-        .filter((x) => String(x.startedAt) > String(ingest.endedAt))
-        .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
-      const dv = dbt && dbt.status === "success" && dbt.conclusion && dbt.conclusion.verdict;
-      if (state.runs.some((x) => (x.projectId || "default") === projectId && x.jobId === "quality.dbt" && x.status === "running")) {
-        return { error: "前置条件未满足：dbt 质量门禁正在运行，等它结束再启动" };
-      }
-      if (!dbt) {
-        return { error: `前置条件未满足：湖仓数据（入湖运行 ${ingest.runId}）之后没有通过的 dbt 质量门禁，先运行「数据质量门禁（dbt tests）」` };
-      }
-      if (dv !== "pass") {
-        return { error: `前置条件未满足：入湖 ${ingest.runId} 之后最近一次 dbt（${dbt.runId}）判定为「${dv || dbt.status}」——修复数据后重跑 dbt，通过才能继续` };
-      }
-      notes.push(`湖仓质量门禁：dbt 运行 ${dbt.runId} 通过（入湖 ${ingest.runId} 之后）`);
-    }
+    const readRun = runById(lh.runId);
+    const g = lakeGate(projectId, readRun ? dsOf(readRun) : null);
+    if (g.error) return { error: g.error.replace("前置条件未满足：", `前置条件未满足（湖仓导出 v${lh.version}）：`) };
+    notes.push(g.note);
   }
   return { notes };
 }
@@ -2194,7 +2316,7 @@ function lineageRuns(run, maxDepth = 12) {
       for (const i of effectiveInputs(r.inputs)) {
         if (!i.runId || seen.has(i.runId)) continue;
         seen.add(i.runId);
-        const u = state.runs.find((x) => x.runId === i.runId);
+        const u = runById(i.runId);
         if (u) {
           out.push(u);
           next.push(u);
@@ -2300,18 +2422,54 @@ function trustAudit(run, c) {
   } else {
     add("files", "可复现（输入文件仍在）", "ok", `链路上 ${chain.length} 次运行引用的输入文件都在`);
   }
+  // ⑧ 湖仓实体仍在（D4：湖仓被重置后，历史入湖链路不能再算可信）
+  const lakeChain = chain.filter((r) => r.jobId === "lakehouse.ingest" || r.jobId === "lakehouse.read");
+  const loopChain = chain.filter((r) => r.jobId === "lakehouse.loop");
+  if (lakeChain.length || loopChain.length) {
+    if (!LAKE_INV.at) {
+      add("lake", "湖仓实体仍在", "warn", "尚未探测湖仓（服务刚启动），稍后刷新");
+    } else if (!LAKE_INV.ok) {
+      add("lake", "湖仓实体仍在", "warn", `湖仓不可达（${LAKE_INV.error}），无法确认链路引用的湖内数据仍在`);
+    } else {
+      const gone = lakeChain.filter((r) => {
+        const d = dsOf(r);
+        return d && !LAKE_INV.versions.has(`${d.node}:${d.version}`);
+      });
+      const martsGone = loopChain.length > 0 && !(LAKE_INV.marts > 0);
+      if (gone.length || martsGone) {
+        const parts = [];
+        if (gone.length) parts.push(`湖里已找不到 ${gone.map((r) => { const d = dsOf(r); return `${d.node} v${d.version}（${nm(r)}）`; }).join("、")}`);
+        if (martsGone) parts.push("marts 闭环表为空");
+        add("lake", "湖仓实体仍在", "fail", parts.join("；") + "——湖仓被重置过，需重新入湖、重跑闭环入湖与 dbt");
+      } else {
+        add("lake", "湖仓实体仍在", "ok", `链路引用的 ${lakeChain.length + loopChain.length} 次湖仓写入/读取，对应数据仍在湖里`);
+      }
+    }
+  }
   // ⑥ 结论规则
   add("rule", "结论规则", "ok", `专属结论规则（${(c.engine && c.engine.version) || "—"}）`);
   const level = checks.some((x) => x.status === "fail") ? "untrusted" : checks.some((x) => x.status === "warn") ? "partial" : "trusted";
   return { level, label: TRUST_LABEL[level], checks, chainRuns: chain.length, checkedAt: now };
 }
+// B8：可信度缓存——运行开始/结束、湖仓盘点刷新时整体失效，避免列表接口每次全量重算
+let TRUST_GEN = 0;
+const TRUST_CACHE = new Map();
+function bumpTrustGen() {
+  TRUST_GEN += 1;
+}
 function withTrust(run, c) {
   if (!c) return c;
+  const hit = TRUST_CACHE.get(run.runId);
+  if (hit && hit.gen === TRUST_GEN && hit.c === c && Date.now() - hit.at < 60000) {
+    c.trust = hit.trust;
+    return c;
+  }
   try {
     c.trust = trustAudit(run, c);
   } catch (e) {
     c.trust = { level: "none", label: "检查失败", checks: [], error: e.message };
   }
+  TRUST_CACHE.set(run.runId, { gen: TRUST_GEN, c, at: Date.now(), trust: c.trust });
   return c;
 }
 
@@ -2319,7 +2477,7 @@ function withTrust(run, c) {
 function upstreamOf(runId, depth, seen) {
   const visited = seen || new Set();
   if (!runId || !depth || depth <= 0 || visited.has(runId)) return [];
-  const r = state.runs.find((x) => x.runId === runId);
+  const r = runById(runId);
   if (!r) return [];
   const next = new Set(visited);
   next.add(runId);
@@ -2334,7 +2492,7 @@ function upstreamOf(runId, depth, seen) {
     path: i.path || "",
     runId: i.runId || null,
     // producedBy：产出这个输入资产的作业；consumedBy：使用它的那次运行的作业
-    producedBy: (state.runs.find((x) => x.runId === i.runId) || {}).jobId || null,
+    producedBy: (runById(i.runId) || {}).jobId || null,
     consumedBy: r.jobId,
     upstream: upstreamOf(i.runId, depth - 1, next),
   }));
@@ -2542,7 +2700,7 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir) {
     if (sup.supersedes) target = out.list.find((x) => x.key === sup.supersedes);
     else if (sup.optional && sup.role) target = out.list.find((x) => x !== sup && x.role === sup.role && !x.optional);
     if (!target) continue;
-    const upRun = state.runs.find((r) => r.runId === sup.runId);
+    const upRun = runById(sup.runId);
     const upInputs = (upRun && upRun.inputs) || [];
     const upIn =
       upInputs.find((x) => x.role && x.role === (sup.role || target.role) && x.source !== "unused") ||
@@ -2589,9 +2747,6 @@ async function route(req, res) {
   if (req.method === "POST" && runMatch) {
     const job = JOB_MAP.get(runMatch[1]);
     if (!job) return sendError(res, 404, "作业不存在");
-    if (state.runs.some((r) => r.jobId === job.id && r.status === "running")) {
-      return sendError(res, 409, "该作业正在运行，请先停止或等待结束");
-    }
     let extra = {};
     try {
       const raw = await readBody(req);
@@ -2599,9 +2754,9 @@ async function route(req, res) {
     } catch {
       /* 忽略 */
     }
-    // 复核并发（readBody await 期间可能有别的请求通过了上面的检查）
-    if (state.runs.some((r) => r.jobId === job.id && r.status === "running")) {
-      return sendError(res, 409, "该作业正在运行，请先停止或等待结束");
+    // B11：并发按（项目, 作业）判定；湖仓类作业操作共享湖仓，全局互斥
+    if (isBusy(job, extra.projectId || "default")) {
+      return sendError(res, 409, LAKE_EXCLUSIVE.test(job.id) ? "湖仓作业全局互斥：该作业正在运行（可能在其他项目），请等待结束" : "该作业在本项目正在运行，请先停止或等待结束");
     }
     const extraEnv = { projectId: extra.projectId || "default" };
     // 运行参数：只接受 job.params 里声明过的键。
@@ -2658,7 +2813,7 @@ async function route(req, res) {
     } catch (e) {
       return sendError(res, 400, e.message);
     }
-    const pre = checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
+    const pre = await checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
     if (pre.error) return sendError(res, 400, pre.error);
     const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes, defaulted);
     return sendJson(res, 200, { ok: true, run });
@@ -2688,7 +2843,7 @@ async function route(req, res) {
   // 运行详情
   const detailMatch = p.match(/^\/api\/runs\/([\w\-]+)$/);
   if (req.method === "GET" && detailMatch) {
-    const run = state.runs.find((r) => r.runId === detailMatch[1]);
+    const run = runById(detailMatch[1]);
     if (!run) return sendError(res, 404, "运行不存在");
     const live = liveRuns.get(run.runId);
     let tail = "";
@@ -2720,7 +2875,7 @@ async function route(req, res) {
   // 重新生成 LLM 解读（配置密钥后无需重跑作业）
   const llmMatch = p.match(/^\/api\/runs\/([\w\-]+)\/conclusion\/llm$/);
   if (req.method === "POST" && llmMatch) {
-    const run = state.runs.find((r) => r.runId === llmMatch[1]);
+    const run = runById(llmMatch[1]);
     if (!run) return sendError(res, 404, "运行不存在");
     const c = run.conclusion || loadStoredConclusion(run.runId);
     if (!c) return sendError(res, 400, "该运行还没有事实结论");
@@ -2740,11 +2895,12 @@ async function route(req, res) {
   // 运行结论（确定性事实层；LLM 解读异步补齐）
   const conclMatch = p.match(/^\/api\/runs\/([\w\-]+)\/conclusion$/);
   if (req.method === "GET" && conclMatch) {
-    const run = state.runs.find((r) => r.runId === conclMatch[1]);
+    const run = runById(conclMatch[1]);
     if (!run) return sendError(res, 404, "运行不存在");
     try {
+      const had = Boolean(run.conclusion);
       const c = ensureConclusion(run);
-      saveState();
+      if (!had) saveState(); // B8：只有新生成结论时才落盘，读接口不再每次重写状态文件
       return sendJson(res, 200, { ok: true, conclusion: c, llmConfigured: LLM.isConfigured() });
     } catch (e) {
       return sendError(res, 500, `结论生成失败：${e.message}`);
@@ -2754,7 +2910,7 @@ async function route(req, res) {
   // 独立 HTML 报告（导出，可离线打开）
   const reportMatch = p.match(/^\/api\/runs\/([\w\-]+)\/report\.html$/);
   if (req.method === "GET" && reportMatch) {
-    const run = state.runs.find((r) => r.runId === reportMatch[1]);
+    const run = runById(reportMatch[1]);
     if (!run) return sendError(res, 404, "运行不存在");
     try {
       const c = ensureConclusion(run);
@@ -2798,7 +2954,7 @@ async function route(req, res) {
   // 日志全文下载
   const logTextMatch = p.match(/^\/api\/runs\/([\w\-]+)\/log$/);
   if (req.method === "GET" && logTextMatch) {
-    const run = state.runs.find((r) => r.runId === logTextMatch[1]);
+    const run = runById(logTextMatch[1]);
     if (!run) return sendError(res, 404, "运行不存在");
     try {
       const st = fs.statSync(run.logFile);
@@ -2824,7 +2980,7 @@ async function route(req, res) {
   // 日志流（SSE）
   const streamMatch = p.match(/^\/api\/runs\/([\w\-]+)\/stream$/);
   if (req.method === "GET" && streamMatch) {
-    const run = state.runs.find((r) => r.runId === streamMatch[1]);
+    const run = runById(streamMatch[1]);
     if (!run) return sendError(res, 404, "运行不存在");
     const from = Number(url.searchParams.get("from") || 0);
     res.writeHead(200, {
@@ -2905,7 +3061,7 @@ async function route(req, res) {
       return sendJson(res, 200, { ok: true });
     }
     // 没有活的子进程：如果状态还停在 running（如服务重启后的僵尸），直接标记中断
-    const run = state.runs.find((r) => r.runId === killMatch[1]);
+    const run = runById(killMatch[1]);
     if (!run) return sendError(res, 404, "该运行不存在");
     if (run.status !== "running") return sendJson(res, 200, { ok: true });
     run.status = "error";
@@ -3334,6 +3490,14 @@ setTimeout(() => {
     })
     .catch(() => {});
 }, 2500);
+
+// D4：湖仓实体盘点（启动时与每分钟一次）
+setTimeout(() => {
+  refreshLakeInventory().catch(() => {});
+}, 1500);
+setInterval(() => {
+  refreshLakeInventory().catch(() => {});
+}, 60000).unref();
 
 const server = http.createServer((req, res) => {
   Promise.resolve()

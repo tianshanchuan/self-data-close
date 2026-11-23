@@ -104,7 +104,8 @@ const JOBS = [
     stage: "quality",
     title: "nuScenes 图像去重",
     blurb: "对 CAM_FRONT 图像做感知哈希去重，输出重复组（真实多相机数据的筛选演示）。",
-    cmd: 'python3 projects/stage1-multimodal/phash_dedup.py --dir "${DATACLOSE}/datasets/data/samples/CAM_FRONT" --threshold "${THRESHOLD:-5}"',
+    cmd: 'python3 projects/stage1-multimodal/phash_dedup.py --dir "${DATACLOSE}/datasets/data/samples/CAM_FRONT" --threshold "${THRESHOLD:-5}" --out "${ARTIFACTS}/nuscenes/phash_dedup.json"',
+    produces: ["${ARTIFACTS}/nuscenes/phash_dedup.json"],
     cwd: "dataclose",
     needs: ["collect.nuscenes"],
     params: [{'key': 'threshold', 'label': '汉明距离阈值', 'default': 5, 'min': 0, 'max': 64, 'hint': '越小越严格，≤5 视为重复', 'type': null}],
@@ -150,7 +151,7 @@ const JOBS = [
     id: "storage.down",
     stage: "storage",
     title: "停止湖仓栈",
-    blurb: "停止湖仓容器但保留数据卷，下次启动数据仍在。",
+    blurb: "停止湖仓容器（docker compose down）。MinIO 对象与 Iceberg 目录均已挂卷持久化，下次启动数据仍在；可信度检查会实时核对湖内数据。",
     cmd: "./stop.sh lakehouse",
     cwd: "dataclose",
     timeout: 300,
@@ -307,7 +308,8 @@ const JOBS = [
     stage: "quality",
     title: "帧级感知哈希去重",
     blurb: "用 dHash 找出汉明距离不超过阈值的近似重复帧，降低冗余样本。",
-    cmd: 'python3 projects/stage1-multimodal/phash_dedup.py --dir "${ARTIFACTS}/frames" --threshold "${THRESHOLD:-5}"',
+    cmd: 'python3 projects/stage1-multimodal/phash_dedup.py --dir "${ARTIFACTS}/frames" --threshold "${THRESHOLD:-5}" --out "${ARTIFACTS}/frames_phash_dedup.json"',
+    produces: ["${ARTIFACTS}/frames_phash_dedup.json"],
     cwd: "dataclose",
     needs: ["collect.extract-frames"],
     params: [{'key': 'threshold', 'label': '汉明距离阈值', 'default': 5, 'min': 0, 'max': 64, 'hint': '越小越严格，≤5 视为重复', 'type': null}],
@@ -542,8 +544,8 @@ const JOBS = [
   {
     id: "train.eval-qwen",
     stage: "train",
-    title: "小模型真实评测",
-    blurb: "加载 Qwen2.5-0.5B-Instruct 对问题集逐条生成并统计，验证数据到指标的链路。",
+    title: "小模型生成冒烟（非质量评测）",
+    blurb: "加载 Qwen2.5-0.5B-Instruct 对问题集逐条生成，只统计空输出数与平均长度——验证模型能加载能生成，不衡量回答质量；质量评测用 lm-evaluation-harness。",
     cmd: 'python3 projects/stage3-eval-sim/eval_small_model.py --input "${INPUTS}/questions.jsonl" --model "${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}" --max-new-tokens "${NEWTOK:-48}"',
     cwd: "dataclose",
     env: { HF_ENDPOINT: "https://hf-mirror.com" },
@@ -794,8 +796,8 @@ const JOBS = [
     id: "loop.report",
     stage: "loop",
     title: "生成回流监控报告",
-    blurb: "汇总八站状态、最近运行与产物缺口，输出可对比的监控报告。",
-    cmd: 'python3 "${PROJ}/scripts/monitor_report.py"',
+    blurb: "按当前项目汇总八站最近一次结论（判定 + 可信度）与主线闭环缺口（入湖→dbt→导出→训练→评测→门禁→发布→marts）。",
+    cmd: 'SDC_ARTIFACTS="${ARTIFACTS}" python3 "${PROJ}/scripts/monitor_report.py"',
     cwd: "project",
     timeout: 300,
     produces: ["${ARTIFACTS}/monitor-report.json"],
@@ -861,6 +863,13 @@ const TRACK_OF = {
   "storage.up": "infra", "storage.down": "infra", "stream.up": "infra", "stream.down": "infra",
   "sim.check": "infra", "collect.inventory": "infra",
 };
+// 主线外的卡片归到扩展轨道（默认视图只显示主线），见检查报告「没有用的卡片」
+Object.assign(TRACK_OF, {
+  "collect.nuscenes-normalize": "infra", "quality.nuscenes-phash": "infra", "collect.pointcloud": "infra",
+  "collect.kitti": "infra", "eval.metrics": "infra", "eval.compare": "infra", "clean.kappa": "infra",
+  "stream.up": "infra", "stream.down": "infra", "stream.produce": "infra", "stream.consume": "infra", "stream.spark": "infra", "stream.flink": "infra",
+  "collect.synth-video": "infra", "collect.extract-frames": "infra", "collect.normalize": "infra", "quality.phash": "infra", "spark.binary": "infra", "storage.seed": "infra",
+});
 for (const j of JOBS) j.track = TRACK_OF[j.id] || "ad";
 
 // ── 卡片性质（kind）：real=真实链路 / demo=模拟或演示（结论不代表真实质量）/ env=环境检查 / ops=运维动作 ──
@@ -870,7 +879,9 @@ const KIND_OF = {
   "stream.produce": "demo", "stream.consume": "demo", "stream.spark": "demo", "stream.flink": "demo",
   // make_inputs.py 生成的演示语料（模板句 + 注入重复）；下游 LLM 卡读它时，可信度检查会沿依赖判为「不可作结论」
   "quality.inputs": "demo",
-  "clean.cvat": "env", "sim.check": "env", "collect.inventory": "env",
+  "clean.cvat": "env", "sim.check": "env", "collect.inventory": "env", "loop.report": "env",
+  // D9：只统计空输出/长度，不是质量评测；KITTI 教学卡（无真实预测）同属方法演示
+  "train.eval-qwen": "demo", "train.eval-dry": "demo",
   "storage.up": "ops", "storage.down": "ops", "stream.up": "ops", "stream.down": "ops",
 };
 for (const j of JOBS) j.kind = KIND_OF[j.id] || "real";
@@ -885,7 +896,7 @@ const NEXT_OF = {
   ],
   "lakehouse.ingest": [{ id: "quality.dbt", why: "入湖后必须跑一次 dbt 质量门禁，通过才允许下游读取" }],
   "quality.dbt": [
-    { id: "lakehouse.read", why: "门禁通过：从湖仓导出这个数据集版本，供训练 / 评测使用", when: "pass" },
+    { id: "lakehouse.read", why: "门禁通过：从湖仓导出这个数据集版本（服务端强制：入湖之后最近一次 dbt 必须通过，且该版本仍在湖里）", when: "pass" },
     { id: "lakehouse.ingest", why: "门禁不通过：修复数据后重新入湖", when: "fail" },
   ],
   "lakehouse.read": [
@@ -915,7 +926,7 @@ const NEXT_OF = {
     { id: "mine.hard", why: "门禁不通过：按需求单挖难例，进入下一轮闭环", when: "fail" },
     { id: "loop.rounds", why: "记录本轮（通过与否都要记）" },
   ],
-  "loop.rounds": [{ id: "lakehouse.loop", why: "把评测、切片、门禁、轮次等闭环产物写入湖仓 marts" }],
+  "loop.rounds": [{ id: "release.promote", why: "本轮门禁通过时：晋升冠军（下一轮评测才会以冠军为基线）", when: "pass" }, { id: "lakehouse.loop", why: "把评测、切片、门禁、轮次等闭环产物写入湖仓 marts" }],
   "lakehouse.loop": [{ id: "quality.dbt", why: "对 marts 跑 dbt 断言（Δ∈CI、门禁可追溯、轮次合法）" }],
   "release.promote": [{ id: "eval.coco-map", why: "下一轮的挑战者以新冠军为基线评测" }],
   "mine.hard": [

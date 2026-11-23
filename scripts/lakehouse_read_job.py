@@ -99,7 +99,7 @@ def main():
         json.dump(report, f, ensure_ascii=False, indent=2)
 
     # 供宿主机导出用：逐对象清单
-    with open("/tmp/sdc_images_export.jsonl", "w", encoding="utf-8") as f:
+    with open(sys.argv[4] if len(sys.argv) > 4 else "/tmp/sdc_images_export.jsonl", "w", encoding="utf-8") as f:
         for r in image_rows:
             f.write(json.dumps({"file_name": r["file_name"], "split": r["split"],
                                 "s3_uri": r["s3_uri"], "bytes": r["bytes"]},

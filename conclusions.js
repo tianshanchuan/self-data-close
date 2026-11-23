@@ -10,7 +10,7 @@ const path = require("node:path");
 const L = (zh, en) => ({ zh, en });
 
 // 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
-const ENGINE = { fact: "rule", version: "2026-11c" };
+const ENGINE = { fact: "rule", version: "2026-11d" };
 const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", sim: "07 评测与仿真", loop: "08 监控回流" };
 
 function readJson(file) {
@@ -278,8 +278,11 @@ BUILDERS["quality.dbt"] = (art) => {
   if (!g) return null;
   const err = g.error || 0;
   const warn = g.warn || 0;
+  const total = (g.pass || 0) + warn + err;
+  // B2：零断言、dbt 异常退出、报告未判通过——一律不算通过
+  const broken = total === 0 || g.passed === false || (g.exitCode != null && g.exitCode !== 0);
   return {
-    verdict: err > 0 ? "fail" : warn > 0 ? "warn" : "pass",
+    verdict: err > 0 || broken ? "fail" : warn > 0 ? "warn" : "pass",
     headline: L(
       `dbt 门禁 ${g.pass + g.warn + g.error} 条断言：PASS ${g.pass} · WARN ${g.warn} · ERROR ${g.error}`,
       `dbt gate: ${g.pass + g.warn + g.error} assertions — PASS ${g.pass} · WARN ${g.warn} · ERROR ${g.error}`
@@ -965,7 +968,12 @@ BUILDERS["loop.requirement"] = (art) => {
       `需求单把“弱切片 ${req.target_slice || "—"}”转成可执行的补数任务：需补 ${req.need_items || 0} 张，挖掘规则「${req.target_rule || "按最弱切片"}」，验收指标：①整体非劣性 ②目标切片 CI 下界>0 ③其它切片不退化。下一步由 mine.hard 按需求挖掘，再由 dataset.extend 定向建集。`,
       `The requirement turns the weak slice (${req.target_slice || "—"}) into an actionable task: ${req.need_items || 0} images, rule "${req.target_rule || "weakest slice"}", acceptance = overall non-inferiority + target slice CI lower > 0 + other slices not degrading.`
     ),
-    caveats: [L("需求单是建议，最终补数仍受候选池规模与预算约束。", "The requirement is a proposal; candidates and budget still bound it.")],
+    caveats: [
+      L("需求单是建议，最终补数仍受候选池规模与预算约束。", "The requirement is a proposal; candidates and budget still bound it."),
+      ...(!(req.related_badcases > 0)
+        ? [L(`目标切片 ${req.target_slice || "—"} 在坏例台账里没有对应坏例（台账 ${req.badcase_total || 0} 条）：需求来自合成退化评测，不是来自真实回流坏例，补数收益需由门禁复核。`, `No ledger bad cases map to the target slice; the requirement comes from synthetic degradation, not real bad cases.`)]
+        : []),
+    ],
     nextActions: [
       { label: L("难例挖掘", "Mine hard examples"), jobId: "mine.hard", reason: L("按需求挖掘候选图", "Mine candidates per requirement") },
     ],
@@ -982,7 +990,7 @@ BUILDERS["loop.rounds"] = (art) => {
     verdict: last.gate && last.gate.passed ? "pass" : "warn",
     headline: L(
       `第 ${last.round} 轮：整体 Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}，目标切片 ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}，门禁 ${last.gate && last.gate.status ? last.gate.status : "—"}`,
-      `Round ${last.round}: overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}, gate ${last.gate && last.gate.status ? last.gate.status : "—"}`
+      `Round ${last.round}: overall Δ=${last.eval && last.eval.delta != null ? last.eval.delta : "—"}, target slice ${last.target_slice && last.target_slice.slice ? last.target_slice.slice : "—"} Δ=${last.target_slice && last.target_slice.delta != null ? last.target_slice.delta : "—"}, gate ${last.gate ? (last.gate.passed ? "PASS" : "FAIL") : "—"}`
     ),
     metrics: [
       metric("轮次", "Rounds", rounds.length),

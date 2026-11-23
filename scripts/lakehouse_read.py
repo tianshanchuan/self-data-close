@@ -25,6 +25,7 @@ from _lake import dataset_identity
 CONTAINER = "spark-iceberg"
 SPARK_SUBMIT = "/opt/spark/bin/spark-submit"
 S3_ENDPOINT = "http://127.0.0.1:9000"
+S3_ENDPOINT = os.environ.get("MINIO_ENDPOINT", S3_ENDPOINT)
 S3_KEY = os.environ.get("MINIO_ACCESS_KEY", "admin")
 S3_SECRET = os.environ.get("MINIO_SECRET_KEY", "password")
 BUCKET = "warehouse"
@@ -32,6 +33,11 @@ BUCKET = "warehouse"
 
 def run(cmd, timeout=600):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+RID = os.environ.get("SDC_RUN_ID") or str(os.getpid())
+TMP_REPORT = f"/tmp/sdc_read_report_{RID}.json"
+TMP_EXPORT = f"/tmp/sdc_images_export_{RID}.jsonl"
 
 
 def main():
@@ -59,23 +65,23 @@ def main():
 
     print("提交 PySpark 并行读取任务（Iceberg 表 + MinIO 对象）…")
     spark = run(["docker", "exec", CONTAINER, SPARK_SUBMIT, "--master", "local[4]",
-                 "/tmp/lakehouse_read_job.py", "/tmp/sdc_read_report.json", node, str(version)], timeout=600)
+                 "/tmp/lakehouse_read_job.py", TMP_REPORT, node, str(version), TMP_EXPORT], timeout=600)
     out = (spark.stdout or "") + (spark.stderr or "")
     print(out[-2500:])
     if spark.returncode != 0:
         raise SystemExit(f"PySpark 读取失败（退出码 {spark.returncode}）")
 
-    res = run(["docker", "cp", f"{CONTAINER}:/tmp/sdc_read_report.json",
-               "/tmp/sdc_read_report.json"], timeout=60)
+    res = run(["docker", "cp", f"{CONTAINER}:{TMP_REPORT}",
+               TMP_REPORT], timeout=60)
     if res.returncode != 0:
         raise SystemExit("拷贝读取报告失败")
-    with open("/tmp/sdc_read_report.json", encoding="utf-8") as f:
+    with open(TMP_REPORT, encoding="utf-8") as f:
         read_report = json.load(f)
-    res2 = run(["docker", "cp", f"{CONTAINER}:/tmp/sdc_images_export.jsonl",
-                "/tmp/sdc_images_export.jsonl"], timeout=60)
+    res2 = run(["docker", "cp", f"{CONTAINER}:{TMP_EXPORT}",
+                TMP_EXPORT], timeout=60)
     if res2.returncode != 0:
         raise SystemExit("拷贝对象清单失败")
-    rows = [json.loads(line) for line in open("/tmp/sdc_images_export.jsonl", encoding="utf-8") if line.strip()]
+    rows = [json.loads(line) for line in open(TMP_EXPORT, encoding="utf-8") if line.strip()]
 
     # ── 宿主机并行物化导出目录 ──
     import pyarrow.fs as afs

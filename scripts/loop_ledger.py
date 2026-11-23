@@ -123,7 +123,13 @@ def cmd_requirement(args):
                 rows[r["slice"]] = r
     weak = [r for r in rows.values() if r["slice"] != "all" and r.get("delta") is not None and not r.get("insufficient")]
     weak.sort(key=lambda r: r["delta"])
-    target = args.target_slice or (weak[0]["slice"] if weak else "")
+    # B6：自动选目标切片时，优先选「台账里有坏例」的弱切片（Δ<0），让需求对准真实回流坏例；
+    # 都没有坏例支撑时才退回最弱切片（多为合成退化 shift:*），并在需求单里标明来源
+    def _related(sname):
+        return sum(1 for r in ledger if sname in (r.get("slices") or []))
+    backed = [r for r in weak if r["delta"] < 0 and _related(r["slice"]) > 0]
+    target_from = "参数" if args.target_slice else ("有坏例支撑的最弱切片" if backed else "最弱切片（台账无对应坏例）")
+    target = args.target_slice or ((backed or weak)[0]["slice"] if (backed or weak) else "")
     if args.target_slice and args.target_slice not in rows:
         print(f"目标切片 {args.target_slice} 不在切片评测结果里（可选：{', '.join(k for k in rows if k != 'all')}）")
         sys.exit(2)
@@ -133,7 +139,8 @@ def cmd_requirement(args):
         "task": "数据需求单",
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "target_slice": target,
-        "target_from": "参数" if args.target_slice else "最弱切片",
+        "target_from": target_from,
+        "synthetic_only": bool(target) and len(related) == 0,
         "target_rule": RULES.get(target, "按最弱切片挖掘"),
         "degrade": ({"kind": t.get("kind"), "severity": t.get("severity", 3)} if target.startswith("shift:") else None),
         "baseline": {"delta": t.get("delta"), "delta_ci": t.get("delta_ci"), "n_gt": t.get("n_gt"), "mAP50_ft": t.get("mAP50_ft")},

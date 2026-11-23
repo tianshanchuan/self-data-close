@@ -1,12 +1,28 @@
 #!/usr/bin/env python3
-"""数据质量门禁：对 Iceberg 表跑 dbt tests（not_null / unique），解析结果写门禁报告。"""
+"""数据质量门禁：对 Iceberg 表跑 dbt tests，解析结果写门禁报告。
+
+通过条件（B2）：dbt 退出码 0、解析到 Done 汇总、实际执行断言数 > 0、ERROR=0。
+任何一条不满足都判失败——「一条断言都没跑」不能算通过。
+报告同时记录门禁时刻湖里有哪些数据集版本（门禁对象是整个湖仓）。
+"""
 import argparse
 import json
-import sys
 import os
 import re
 import subprocess
+import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
+def lake_versions():
+    try:
+        from _lake import trino_query
+        rows = trino_query("SELECT dataset_node, dataset_version, count(*) FROM iceberg.raw.dataset_images GROUP BY 1, 2 ORDER BY 1, 2")
+        return [{"node": r[0], "version": int(r[1]), "images": int(r[2])} for r in rows]
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:200]}
 
 
 def main():
@@ -23,28 +39,43 @@ def main():
     tail = "\n".join([l for l in out.strip().splitlines() if l.strip()][-12:])
     print(tail)
 
-    m = re.search(r"Done\.\s*PASS=(\d+)\s+WARN=(\d+)\s+ERROR=(\d+)", out)
+    m = re.search(r"Done\.\s*PASS=(\d+)\s+WARN=(\d+)\s+ERROR=(\d+)(?:\s+SKIP=(\d+))?", out)
+    reasons = []
     if m:
         passed, warn, err = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        skip = int(m.group(4) or 0)
     else:
-        passed = len(re.findall(r"\bPASS\b", out))
-        err = len(re.findall(r"\bERROR\b", out)) + (0 if proc.returncode == 0 else 1)
-        warn = len(re.findall(r"\bWARN\b", out))
+        passed = warn = skip = 0
+        err = 1
+        reasons.append("没有解析到 dbt 的 Done 汇总行（dbt 未正常执行）")
+    total = passed + warn + err
+    if proc.returncode != 0:
+        reasons.append(f"dbt 退出码 {proc.returncode}")
+    if total == 0:
+        reasons.append("实际执行的断言数为 0（表不存在、模型被跳过或选择器为空）")
+    if err:
+        reasons.append(f"{err} 条断言错误")
+    ok = proc.returncode == 0 and bool(m) and total > 0 and err == 0
     report = {
         "task": "数据质量门禁（dbt tests）",
-        "passed": err == 0,
+        "passed": ok,
         "pass": passed,
         "warn": warn,
         "error": err,
+        "skip": skip,
+        "assertions": total,
+        "failReasons": reasons,
         "exitCode": proc.returncode,
+        "scope": "lakehouse-global",
+        "lakeVersions": lake_versions(),
         "elapsedMs": int((time.time() - t0) * 1000),
         "detail": tail,
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     json.dump(report, open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    print(f"门禁：{'通过' if report['passed'] else '失败'}（PASS={passed} WARN={warn} ERROR={err}）")
+    print(f"门禁：{'通过' if ok else '失败'}（断言 {total}：PASS={passed} WARN={warn} ERROR={err} SKIP={skip}）" + ("" if ok else "；原因：" + "；".join(reasons)))
     print(f"写入 {args.out}（{report['elapsedMs']}ms）")
-    if not report["passed"]:
+    if not ok:
         sys.exit(1)
 
 

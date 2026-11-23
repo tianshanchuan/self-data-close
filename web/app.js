@@ -145,7 +145,7 @@ const state = {
   evalData: null,
   evalLoading: false,
   runReport: { id: null, loading: false, error: null, run: null, conclusion: null },
-  stageTrack: "all",
+  stageTrack: "main", // 默认只显示主线卡片；演示/扩展卡片在「全部」「扩展」里
   paramsOpen: {},
 };
 
