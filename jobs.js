@@ -800,7 +800,7 @@ const JOBS = [
     stage: "loop",
     title: "流水线总报告",
     blurb: "汇总一次编排流水线实例里所有节点的报告：总判定、节点逐项、关键指标链、可信度问题汇总、与上一次运行对比；每个实例一份带版本的报告，并写入湖仓。",
-    cmd: 'python3 "${PROJ}/scripts/pipeline_report.py" --manifest "${SDC_PIPELINE_MANIFEST}" --out-dir "${ARTIFACTS}/pipeline/report"',
+    cmd: 'python3 "${PROJ}/scripts/pipeline_report.py" --manifest "${ARTIFACTS}/../pipeline_manifests/instance-${INSTANCE}.json" --out-dir "${ARTIFACTS}/pipeline/report"',
     cwd: "project",
     needs: [],
     params: [{ key: "instance", label: "工作流实例号", default: "latest", type: "text", hint: "latest = 最近一个已结束的实例；调度器节点自动传入本实例" }],

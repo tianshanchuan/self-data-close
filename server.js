@@ -3192,11 +3192,14 @@ async function launchPipelineReport(projectId, instanceId, source) {
   if (!/^\d+$/.test(String(instanceId || ""))) throw new Error("需要工作流实例号");
   if (isBusy(job, projectId)) throw Object.assign(new Error("流水线总报告正在生成，等它结束再试"), { status: 409 });
   const man = await buildPipelineManifest(projectId, instanceId);
-  const file = path.join(RUNTMP, `pipeline-manifest-${projectId}-${instanceId}-${Date.now()}.json`);
-  fs.mkdirSync(RUNTMP, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(man, null, 1));
+  // 清单写到项目目录下按实例号命名（命令按 ${INSTANCE} 取），每次生成前覆盖为最新
+  const dir = path.join(projectDir(projectId), "pipeline_manifests");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `instance-${instanceId}.json`);
+  fs.writeFileSync(file + ".tmp", JSON.stringify(man, null, 1));
+  fs.renameSync(file + ".tmp", file);
   const resolved = resolveRunInputs(job, projectId, {}, projectArtifacts(projectId));
-  const run = startJob(job, { projectId, SDC_PIPELINE_MANIFEST: file, INSTANCE: String(instanceId), ...resolved.env }, { instance: String(instanceId) }, resolved.list, [`报告对象：${man.workflow.name} 实例 #${instanceId}（${source}）`], []);
+  const run = startJob(job, { projectId, INSTANCE: String(instanceId), ...resolved.env }, { instance: String(instanceId) }, resolved.list, [`报告对象：${man.workflow.name} 实例 #${instanceId}（${source}）`], []);
   run.orch = Object.assign(run.orch || {}, { instance: String(instanceId), workflow: man.workflow.code, source });
   saveState();
   return run;
