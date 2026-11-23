@@ -390,6 +390,30 @@ const JOBS = [
     note: "真实检测框（首次下载 yolov8n.pt 约 6MB）；运行前可改「图片数」：抽检 N 张或留空跑全量。预览里框叠加在图上，可对照验收。",
   },
   {
+    id: "clean.prelabel-qa",
+    stage: "clean",
+    title: "预标注质检（预标注 vs 审核后标注）",
+    blurb: "把模型预标注框和审核后的标注逐框比对：多少框可直接接受、要改类、要删、要从零补画；按工时模型算出预标注相对从零标注省多少人工，并给出推送到标注平台的置信度阈值。",
+    cmd: 'python3 "${PROJ}/scripts/prelabel_qa.py" --prelabels "${IN_PRELABELS}" --dataset "${IN_LAKEHOUSE:-${IN_DATASET}}" --out-dir "${ARTIFACTS}/clean/prelabel_qa" --iou "${IOU:-0.5}" --sec-draw "${SECDRAW:-7}" --sec-check "${SECCHECK:-1}" --sec-fix "${SECFIX:-3}" --sec-delete "${SECDELETE:-1.5}"',
+    cwd: "project",
+    needs: ["clean.yolo"],
+    inputs: [
+      { key: "prelabels", label: "预标注版本", node: "clean.yolo", fallback: "prelabels.jsonl", asset: "prelabels.jsonl", role: "prelabels" },
+      { key: "dataset", label: "数据集版本（其标注视为审核后的结果；应与预标注所用的数据集同一版本）", node: "dataset.coco", fallback: "coco_dataset", role: "dataset" },
+      { key: "lakehouse", label: "湖仓导出数据集（可选，选中即取代数据集版本）", node: "lakehouse.read", fallback: "lakehouse/export/coco_dataset", asset: "coco_dataset", optional: true, role: "dataset" },
+    ],
+    timeout: 600,
+    produces: ["${ARTIFACTS}/clean/prelabel_qa/"],
+    params: [
+      { key: "iou", label: "框匹配 IoU", default: 0.5, min: 0.1, max: 0.95, hint: "预标注框与审核后框的 IoU 达到该值算同一个目标" },
+      { key: "secdraw", label: "从零画一框（秒）", default: 7, min: 1, max: 120, hint: "工时模型：没有预标注时画一个框的平均耗时" },
+      { key: "seccheck", label: "确认一框（秒）", default: 1, min: 0.1, max: 30, hint: "检查并接受一个正确预标注框" },
+      { key: "secfix", label: "改类一框（秒）", default: 3, min: 0.1, max: 60, hint: "框位置对、只改类别" },
+      { key: "secdelete", label: "删一框（秒）", default: 1.5, min: 0.1, max: 30, hint: "删除一个误检框" },
+    ],
+    note: "本平台用 COCO 真值充当「审核后的标注」；真实业务中换成标注员修正后的导出即可，脚本不变。工时参数按团队实测值改。",
+  },
+  {
     id: "clean.yolo-smoke",
     stage: "clean",
     title: "YOLO 预标注（冒烟 / 管道自检）",
@@ -907,6 +931,12 @@ const NEXT_OF = {
     { id: "train.yolo-ft", why: "在「配置」里选对照集训练（与定向组同配方、同种子）" },
   ],
   "storage.up": [{ id: "lakehouse.ingest", why: "湖仓栈起来后，把数据集入湖" }],
+  "clean.yolo-smoke": [{ id: "clean.yolo", why: "管道确认能跑通后，用真实模型生成预标注（冒烟框是占位框，不能往下游送）" }],
+  "clean.yolo": [{ id: "clean.prelabel-qa", why: "和审核后的标注比对，量化预标注质量与能省多少人工" }],
+  "clean.prelabel-qa": [
+    { id: "dataset.coco", why: "质检通过：审核后的标注进入建集（本平台的建集直接用审核后的真值）", when: "pass" },
+    { id: "clean.yolo", why: "质检不通过：换更强的预标注模型或调高置信度阈值后重跑", when: "fail" },
+  ],
 };
 for (const j of JOBS) j.next = NEXT_OF[j.id] || [];
 module.exports = JOBS;

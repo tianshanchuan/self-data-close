@@ -1104,6 +1104,75 @@ BUILDERS["lakehouse.loop"] = (art) => {
   };
 };
 
+BUILDERS["clean.prelabel-qa"] = (art) => {
+  const r = readJson(path.join(art, "clean", "prelabel_qa", "prelabel_qa.json"));
+  if (!r || !r.recommended) return null;
+  const b = r.recommended;
+  const pct = (x) => `${num((x || 0) * 100, 1)}%`;
+  // 判定：省工时 ≥30% 且召回 ≥0.4 → 通过；省工时 ≤0（预标注反而更费人工）→ 不通过；其余 → 关注
+  const verdict = b.saving <= 0 ? "fail" : b.saving >= 0.3 && b.recall >= 0.4 ? "pass" : "warn";
+  const worst = (r.worst_classes || []).slice(0, 5);
+  const rows = (r.thresholds || []).slice().sort((x, y) => x.conf - y.conf);
+  return {
+    verdict,
+    gate: L("通过：推荐阈值下省工时 ≥30% 且召回 ≥0.4；不通过：省工时 ≤0", "PASS: saving ≥30% and recall ≥0.4 at the recommended threshold; FAIL: saving ≤0"),
+    headline: L(
+      `预标注质检：推荐阈值 conf≥${b.conf} 时精确率 ${num(b.precision, 3)}、召回率 ${num(b.recall, 3)}，人工 ${b.hours_prelabel}h vs 从零 ${b.hours_scratch}h，省 ${pct(b.saving)}`,
+      `Prelabel QA: at conf≥${b.conf}, precision ${num(b.precision, 3)}, recall ${num(b.recall, 3)}; ${b.hours_prelabel}h vs ${b.hours_scratch}h from scratch (${pct(b.saving)} saved)`
+    ),
+    metrics: [
+      metric("质检图片", "Images", r.images_matched),
+      metric("推荐阈值", "Threshold", b.conf),
+      metric("精确率", "Precision", num(b.precision, 3)),
+      metric("召回率", "Recall", num(b.recall, 3)),
+      metric("免修改图片", "No-edit images", num(b.images_no_edit_share, 3), { display: pct(b.images_no_edit_share) }),
+      metric("省工时", "Labor saved", num(b.saving, 3), { display: pct(b.saving) }),
+    ],
+    interpretation: L(
+      `把 ${r.images_matched} 张图的预标注与审核后的标注逐框比对（IoU≥${r.iou}）。推荐阈值 conf≥${b.conf} 下：${b.tp} 个框可直接接受，${b.relabel} 个只需改类，${b.fp} 个误检要删，${b.fn} 个漏检要从零画；` +
+        `只有 ${pct(b.images_no_edit_share)} 的图完全不用改。按工时模型（画框 ${r.cost_model.sec_draw}s、确认 ${r.cost_model.sec_check}s、改类 ${r.cost_model.sec_fix}s、删框 ${r.cost_model.sec_delete}s），` +
+        `预标注 + 人工修正约 ${b.hours_prelabel}h，从零标注约 ${b.hours_scratch}h，省 ${pct(b.saving)}。` +
+        `省下来的主要来自直接接受的框；漏检（${b.fn} 个）是剩余工时的大头，召回最低的类别是 ${worst.map((w) => `${w.class}（${num(w.recall, 2)}）`).join("、") || "—"}，` +
+        `说明小件、细长、被遮挡的物体预标注帮不上忙，这些类别应该优先换更强的预标注模型或单独安排标注。` +
+        `阈值越高精确率越高、但漏检越多，所以省工时最多的阈值偏低——推送到标注平台时用 conf≥${b.conf}。`,
+      `Compared prelabels with reviewed labels on ${r.images_matched} images (IoU≥${r.iou}). At conf≥${b.conf}: ${b.tp} accepted, ${b.relabel} relabel, ${b.fp} delete, ${b.fn} draw from scratch. ` +
+        `Estimated ${b.hours_prelabel}h vs ${b.hours_scratch}h from scratch (${pct(b.saving)} saved). Misses dominate remaining effort; weakest classes: ${worst.map((w) => w.class).join(", ") || "—"}.`
+    ),
+    caveats: [
+      L("「审核后的标注」在本平台是 COCO 真值；真实业务里换成标注员修正后的导出，结论才代表你的数据。", "Reviewed labels here are COCO ground truth; use your annotators' corrected export in production."),
+      L("工时模型的秒数是经验值，按团队实测改参数后结论会变；比较不同预标注模型时保持同一套参数即可。", "Per-action seconds are assumptions; keep them fixed when comparing prelabel models."),
+      ...(r.conf_floor > 0.01 ? [L(`预标注生成时已按 conf≥${num(r.conf_floor, 2)} 过滤，更低的阈值无法评估。`, `Prelabels were pre-filtered at conf≥${num(r.conf_floor, 2)}.`)] : []),
+      ...(r.sample_share < 0.99 ? [L(`只质检了数据集中 ${pct(r.sample_share)} 的图（预标注抽检）。`, `Only ${pct(r.sample_share)} of the dataset was prelabeled.`)] : []),
+    ],
+    nextActions: [
+      verdict === "fail"
+        ? { label: L("换模型重跑预标注", "Re-run prelabel"), jobId: "clean.yolo", reason: L("预标注比从零标注还费人工", "Prelabels cost more than labeling from scratch") }
+        : { label: L("进入建集", "Build dataset"), jobId: "dataset.coco", reason: L("审核后的标注进入建集", "Reviewed labels go into the dataset") },
+    ],
+    cost: { images: r.images_matched, elapsedMs: r.elapsedMs || 0 },
+    charts: [
+      chart("qa-thr", {
+        kind: "grouped-bar",
+        title: L("不同置信度阈值：精确率 / 召回率 / 省工时", "Precision / recall / saving by threshold"),
+        categories: rows.map((x) => L(`≥${x.conf}`, `≥${x.conf}`)),
+        series: [
+          { name: L("精确率", "precision"), values: rows.map((x) => num(x.precision, 3) || 0) },
+          { name: L("召回率", "recall"), values: rows.map((x) => num(x.recall, 3) || 0), color: "var(--chart-2)" },
+          { name: L("省工时", "saving"), values: rows.map((x) => num(x.saving, 3) || 0), color: "var(--chart-3)" },
+        ],
+        digits: 3,
+      }),
+      chart("qa-worst", {
+        kind: "bar",
+        title: L("召回最低的类别（真值 ≥20 框）", "Lowest-recall classes (≥20 GT)"),
+        categories: worst.map((w) => L(w.class, w.class)),
+        series: [{ name: L("召回率", "recall"), values: worst.map((w) => num(w.recall, 3) || 0) }],
+        digits: 2,
+      }),
+    ],
+  };
+};
+
 const COVERED = Object.keys(BUILDERS);
 
 module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED };
