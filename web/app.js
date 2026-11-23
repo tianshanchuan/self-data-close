@@ -1352,7 +1352,7 @@ function viewObserve() {
       const dot = r.status === "running" ? "dot-live" : r.status === "success" ? "dot-ok" : "dot-err";
       const cb = r.conclusion;
       const concl = cb
-        ? `${verdictBadge(cb.verdict)}${trustBadge(cb.trust)} <a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">报告</a>`
+        ? `${verdictBadge(cb.verdict)}${trustBadge(cb.trust)}${cb.grade === "exploratory" ? `<span class="badge trust-partial" title="生产级认证：该结论未达到「可靠生产链路」标准（如代码未提交、探索级输入、非编排实例），只可用于探索，不能作为发布依据">探索级</span>` : ""} <a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">报告</a>`
         : `<a class="btn btn-quiet btn-sm" href="#/run/${esc(r.runId)}">结论 →</a>`;
       return `<tr>
         <td class="num">${hhmmss(r.startedAt)}</td>
@@ -1712,7 +1712,8 @@ function orchPipelineHTML() {
 }
 // ── dbt 用例管理页 #/dbt/<项目>[?instance=N] ─────────────────────────────
 async function loadDbtCases(pid, instance, opts = {}) {
-  if (!opts.soft) state.dbtCases = { pid, instance, loading: true, filter: (state.dbtCases && state.dbtCases.filter) || "all", open: (state.dbtCases && state.dbtCases.open) || null };
+  // detail（用例定义/代码）与实例、加载时机无关，非 soft 重置也保留——否则换实例后已展开的行会永远停在「正在读取…」
+  if (!opts.soft) state.dbtCases = { pid, instance, loading: true, filter: (state.dbtCases && state.dbtCases.filter) || "all", open: (state.dbtCases && state.dbtCases.open) || null, detail: (state.dbtCases && state.dbtCases.detail) || {} };
   try {
     const q = new URLSearchParams({ project: pid });
     if (instance) q.set("instance", instance);
@@ -1803,7 +1804,7 @@ function viewDbtCases(pid, instance) {
         <button class="btn btn-quiet btn-xs" type="button" data-case-run="${esc(c.id)}"${d.runningCase ? " disabled" : ""}>执行</button>
         ${c.origin === "custom" && d.devMode ? `<button class="btn btn-quiet btn-xs" type="button" data-case-toggle="${esc(c.id)}" data-enable="${c.enabled ? "0" : "1"}">${c.enabled ? "停用" : "启用"}</button>` : ""}
       </span>
-      ${open ? `<div class="crow-detail">${dt ? caseDetailHTML(dt, c, gateNodes) : `<p class="muted">正在读取…</p>`}</div>` : ""}
+      ${open ? `<div class="crow-detail">${dt && dt.error ? `<div class="error-board"><p>详情读取失败：${esc(dt.error)}</p><button class="btn btn-quiet btn-xs" type="button" data-case-retry="${esc(c.id)}">重试</button></div>` : dt ? caseDetailHTML(dt, c, gateNodes) : `<p class="muted">正在读取…</p>`}</div>` : ""}
     </li>`;
   };
   const groupsHTML = order.map((k) => {
@@ -1843,17 +1844,21 @@ function caseDetailHTML(c, meta, gateNodes) {
       <div><h4>执行记录</h4>${runs.length ? `<ol class="cdet-runs">${runs.map((r) => `<li><span class="cdot is-${CASE_DOT[r.status] || "none"}"></span><b>${esc((CASE_ST[r.status] || [r.status])[0])}</b>${r.failures ? ` · ${esc(r.failures)} 行违规` : ""}<span class="muted"> ${esc(r.node)} · ${esc(r.scope)} · ${esc(fmtDateTime(r.at))}</span>${r.version && r.version !== c.version ? ` <span class="tag is-warn">旧版用例</span>` : ""} <a href="#/run/${esc(r.runId)}">日志</a></li>`).join("")}</ol>` : `<p class="muted">本实例还没有这条用例的执行记录。</p>`}</div>
     </div>`;
 }
-async function openDbtCase(id) {
+async function openDbtCase(id, force) {
   const st = state.dbtCases;
-  st.open = st.open === id ? null : id;
+  // force=true：换实例 / 重进页面后恢复展开（st.open 已等于 id，不能再按 toggle 逻辑关掉）
+  st.open = force ? id : (st.open === id ? null : id);
   st.detail = st.detail || {};
+  // 上次读取失败的不缓存：清掉占位，这次展开重新拉取
+  if (st.detail[id] && st.detail[id].error) delete st.detail[id];
   renderView();
   if (!st.open || st.detail[id]) return;
   try {
     const { case: c } = await getJSON(`/api/dbt/cases/${encodeURIComponent(id)}`);
     st.detail[id] = c;
   } catch (e) {
-    st.detail[id] = { id, path: "", version: "", code: "读取失败：" + e.message };
+    // 只存错误占位（带 error 标记），渲染成「重试」按钮，不把错误文本塞进 SQL 代码块
+    st.detail[id] = { id, error: e.message };
   }
   if (st.open === id) renderView();
 }
@@ -1865,10 +1870,15 @@ async function runDbtCase(id) {
     if (st.instance) body.orch = { instance: st.instance, source: "用例管理" };
     const r = await postJSON(`/api/jobs/quality.dbt-case/run`, body);
     toast(`已开始执行 ${id}${st.instance ? `（实例 #${st.instance} 的数据版本）` : ""}`, "ok");
+    // 轮询兜底：最多 100 次（约 5 分钟）；运行记录查不到（服务重启/被清理）也不会永久轮询
+    let tries = 0;
     const poll = setInterval(async () => {
+      if (++tries > 100) { clearInterval(poll); toast("执行状态轮询超时，请手动刷新查看结果", "warn"); return; }
       const d = await getJSON(`/api/runs/${r.run.runId}`).catch(() => null);
-      if (d && d.run && d.run.status !== "running") {
+      if (!d || !d.run) return;
+      if (d.run.status !== "running") {
         clearInterval(poll);
+        if (st.detail) delete st.detail[id]; // 清掉旧详情缓存：重新展开能看到这次执行
         loadDbtCases(st.pid, st.instance, { soft: true });
       }
     }, 3000);
@@ -1908,9 +1918,13 @@ async function newDbtCase() {
     const r = await postJSON(`/api/dbt/cases`, { projectId: st.pid, name: name.trim(), sql, instance: st.instance });
     if (!r.ok) return toast("校验没通过：" + (r.errors || []).join("；"), "err");
     toast("已开始试跑：完成后自动保存（出错会撤回）", "ok");
+    // 轮询兜底：最多 100 次（约 5 分钟），运行记录丢失时也不会永久轮询
+    let tries = 0;
     const poll = setInterval(async () => {
+      if (++tries > 100) { clearInterval(poll); toast("试跑状态轮询超时，请手动刷新确认用例是否保存", "warn"); return; }
       const d = await getJSON(`/api/runs/${r.runId}`).catch(() => null);
-      if (d && d.run && d.run.status !== "running") {
+      if (!d || !d.run) return;
+      if (d.run.status !== "running") {
         clearInterval(poll);
         const kept = d.run.dryRunCase && d.run.dryRunCase.kept;
         toast(kept ? `用例 ${name} 已保存（记得提交 git）` : `试跑没有成功执行，已撤回 ${name}：看运行日志`, kept ? "ok" : "err");
@@ -1926,6 +1940,7 @@ function bindDbtCases(root) {
   if (!st || !root.querySelector(".dbtc")) return;
   root.querySelectorAll("[data-case-filter]").forEach((b) => b.addEventListener("click", () => { st.filter = b.dataset.caseFilter; renderView(); }));
   root.querySelectorAll("[data-case-open]").forEach((b) => b.addEventListener("click", () => openDbtCase(b.dataset.caseOpen)));
+  root.querySelectorAll("[data-case-retry]").forEach((b) => b.addEventListener("click", () => openDbtCase(b.dataset.caseRetry, true)));
   root.querySelectorAll("[data-case-run]").forEach((b) => b.addEventListener("click", () => runDbtCase(b.dataset.caseRun)));
   root.querySelectorAll("[data-case-toggle]").forEach((b) => b.addEventListener("click", () => toggleDbtCase(b.dataset.caseToggle, b.dataset.enable === "1")));
   root.querySelectorAll("[data-case-edit]").forEach((b) =>
@@ -1954,6 +1969,14 @@ function bindDbtCases(root) {
     };
     q.addEventListener("input", apply);
     if (st.q) apply();
+  }
+  // 换实例 / 重进页面后恢复展开：st.open 还在但详情可能没拉过（非 soft 重置现在保留缓存，缺了才补拉）
+  if (st.open && root.querySelector(".crow.is-open") && !st.detail[st.open]) openDbtCase(st.open, true);
+  // 编辑窗口倒计时：到点自动 soft 刷新，让「编辑中 · xx:xx 前」和按钮状态如实过期，而不是残留到下一次手动刷新
+  const d = st.data || {};
+  if (d.devMode && d.editUntil && !d.alwaysEdit) {
+    const wait = d.editUntil - Date.now() + 800;
+    if (!st._editTimer && wait > 0 && wait < 31 * 60 * 1000) st._editTimer = setTimeout(() => { st._editTimer = null; loadDbtCases(st.pid, st.instance, { soft: true }); }, wait);
   }
 }
 // 阶段导航：按节点作业归类，点击滚到该阶段第一张卡片
@@ -2609,7 +2632,8 @@ function closeCodeDrawer() {
   const bd = root.querySelector(".drawer-backdrop");
   if (bd) bd.classList.remove("is-open");
   setTimeout(() => {
-    if (!root.querySelector(".code-drawer.is-open")) root.innerHTML = "";
+    // 同 closeAssetDrawer：有别的抽屉打开时不清空 drawer-root
+    if (!root.querySelector(".code-drawer.is-open") && !root.querySelector(".is-open")) root.innerHTML = "";
   }, 260);
   state.code.open = null;
 }
@@ -3052,7 +3076,8 @@ function closeAssetDrawer() {
   const bd = root.querySelector(".drawer-backdrop");
   if (bd) bd.classList.remove("is-open");
   setTimeout(() => {
-    if (!root.querySelector(".asset-drawer.is-open")) root.innerHTML = "";
+    // 只在本抽屉确实关了、且没有别的抽屉（如运行日志抽屉）正在打开时才清空，避免 260ms 定时器误伤新开抽屉
+    if (!root.querySelector(".asset-drawer.is-open") && !root.querySelector(".is-open")) root.innerHTML = "";
   }, 260);
 }
 

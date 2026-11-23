@@ -1191,6 +1191,18 @@ function conclusionBrief(run) {
 async function buildAndStoreConclusion(run) {
   const job = JOB_MAP.get(run.jobId);
   const conclusion = CONCLUSIONS.buildConclusion(run, job);
+  // 记录式设计的显式标注：门禁不通过时 loop.rounds / lakehouse.loop 照常执行（记录本轮、写入 marts），
+  // 但这两类节点的结论必须带上「本轮数据未通过门禁」提示，防止被当成质量合格的数据结论引用
+  if (run.jobId === "loop.rounds" || run.jobId === "lakehouse.loop") {
+    const gi = (run.inputs || []).find((i) => (i.role === "gate" || i.node === "eval.regression") && i.runId);
+    const g = gi && runById(gi.runId);
+    if (g && (g.gateFailed || (g.conclusion && g.conclusion.verdict === "fail"))) {
+      conclusion.caveats = (conclusion.caveats || []).concat([CONCLUSIONS.L(
+        "本轮发布门禁不通过：该节点只是按记录式设计把本轮结果写入台账/湖仓，数据本身未达到发布标准，不能作为合格数据结论引用。",
+        "The release gate failed this round: this node only records the round / writes marts by design; the data did not meet the release bar and must not be cited as a passing conclusion."
+      )]);
+    }
+  }
   withTrust(run, conclusion); // 先算可信度，LLM 解读要拿到它
   run.conclusion = conclusion;
   storeConclusion(run, conclusion);
@@ -2374,10 +2386,13 @@ const GLOBAL_NEEDS = new Set(["storage.up", "stream.up", "quality.dbt"]); // 湖
 const OPS_NEEDS = new Set(["storage.up", "stream.up"]); // 运维动作可能用 start.sh 在平台外完成：只提示不拦截
 const LAKE_EXCLUSIVE = /^(lakehouse\.|storage\.|quality\.dbt$|quality\.dbt-case$)/;
 // A1：湖仓类作业（入湖 / dbt / 导出 / 闭环入湖 / 栈启停）共用同一个湖仓，彼此全局互斥——
-// 之前只判「同一个作业 id」，入湖与 dbt、导出可以并发，调度器重入或手动连点时会读到写了一半的表
+// 之前只判「同一个作业 id」，入湖与 dbt、导出可以并发，调度器重入或手动连点时会读到写了一半的表。
+// TOCTOU 补丁：isBusy 检查与 startJob 之间隔着 await checkPreconditions（含 Trino 探测），
+// 两个并发请求可能同时通过检查后并行启动——LAKE_PENDING 在 await 前先占坑，await 期间其他湖仓请求直接 409。
+const LAKE_PENDING = new Set();
 function isBusy(job, projectId) {
   if (LAKE_EXCLUSIVE.test(job.id)) {
-    return state.runs.some((r) => r.status === "running" && LAKE_EXCLUSIVE.test(r.jobId));
+    return LAKE_PENDING.size > 0 || state.runs.some((r) => r.status === "running" && LAKE_EXCLUSIVE.test(r.jobId));
   }
   return state.runs.some((r) => r.jobId === job.id && r.status === "running" && (r.projectId || "default") === projectId);
 }
@@ -3419,9 +3434,20 @@ let DBT_CAT_CACHE = { at: 0, sig: "", data: null };
 // 改动写进 git 跟踪的文件，未提交前跑出的门禁按「代码未提交」降为探索级。
 const DBT_EDIT = { until: 0, by: null };
 const dbtEditOn = () => DEV_MODE || Date.now() < DBT_EDIT.until;
+const DBT_AUDIT_LOG = path.join(DATA, "dbt_case_audit.log");
 function dbtAudit(action, detail) {
   try {
-    fs.appendFileSync(path.join(DATA, "dbt_case_audit.log"), JSON.stringify({ at: new Date().toISOString(), action, ...detail }) + "\n");
+    // 简单轮转：超过 512KB 时只保留最近一半行，避免无限增长
+    try {
+      const st = fs.statSync(DBT_AUDIT_LOG);
+      if (st.size > 512 * 1024) {
+        const lines = fs.readFileSync(DBT_AUDIT_LOG, "utf8").split("\n");
+        fs.writeFileSync(DBT_AUDIT_LOG, lines.slice(Math.floor(lines.length / 2)).join("\n"));
+      }
+    } catch {
+      /* 首次写入或读不出大小：直接追加 */
+    }
+    fs.appendFileSync(DBT_AUDIT_LOG, JSON.stringify({ at: new Date().toISOString(), action, ...detail }) + "\n");
   } catch {
     /* 审计落盘失败不阻断 */
   }
@@ -3499,7 +3525,7 @@ async function dbtCasesApi(req, res, url, p) {
       const cases = cat.cases.map((c) => ({ id: c.id, kind: c.kind, origin: c.origin, targets: c.targets, scoped: c.scoped, doc: c.doc, version: c.version, enabled: c.enabled,
         disabled: c.disabled, test: c.test || null, runs: byCase[c.id] || [], stale: (byCase[c.id] || []).some((x) => x.version && x.version !== c.version) }));
       return sendJson(res, 200, { ok: true, instance: inst || null, suiteVersion: cat.suiteVersion, cases, devMode: dbtEditOn(), editUntil: DEV_MODE ? null : DBT_EDIT.until ? new Date(DBT_EDIT.until).toISOString() : null, alwaysEdit: DEV_MODE, gateNodes, template: DBT_LIB.TEMPLATE,
-        runningCase: (state.runs.find((r) => r.jobId === "quality.dbt-case" && r.status === "running") || {}).runId || null });
+        runningCase: (state.runs.find((r) => r.jobId === "quality.dbt-case" && r.status === "running" && (r.projectId || "default") === pid) || {}).runId || null });
     }
     if (req.method === "POST" && p === "/api/dbt/cases/edit-mode") {
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
@@ -3517,8 +3543,9 @@ async function dbtCasesApi(req, res, url, p) {
       return sendJson(res, 200, { ok: true, case: c });
     }
     if (req.method === "POST" && one && one[2]) {
-      if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      // 编辑窗口校验放在读 body 之后：请求跨越窗口过期时刻时不再写入
+      if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const c = dbtCatalog().cases.find((x) => x.id === one[1]);
       const ok = DBT_LIB.canToggle(c, Boolean(body.enable), body.reason);
       if (!ok.ok) return sendError(res, 400, ok.error);
@@ -3526,16 +3553,19 @@ async function dbtCasesApi(req, res, url, p) {
       st.disabled = st.disabled || {};
       if (body.enable) delete st.disabled[c.id];
       else st.disabled[c.id] = { reason: String(body.reason).trim().slice(0, 300), by: process.env.USER || "console", at: new Date().toISOString() };
-      fs.writeFileSync(DBT_STATE + ".tmp", JSON.stringify(st, null, 2) + "\n");
-      fs.renameSync(DBT_STATE + ".tmp", DBT_STATE);
+      // 唯一临时文件名：并发 toggle 时各写各的 tmp，避免同名 tmp 互相覆盖后 rename 错内容
+      const stTmp = `${DBT_STATE}.${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+      fs.writeFileSync(stTmp, JSON.stringify(st, null, 2) + "\n");
+      fs.renameSync(stTmp, DBT_STATE);
       dbtAudit(body.enable ? "enable" : "disable", { case: c.id, reason: body.reason || null });
       DBT_CAT_CACHE.sig = "";
       bumpTrustGen();
       return sendJson(res, 200, { ok: true, enabled: Boolean(body.enable), note: "dbt/case_state.json 已更新：提交 git 后，下一次门禁按新清单执行" });
     }
     if (req.method === "POST" && p === "/api/dbt/cases") {
-      if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      // 编辑窗口校验放在读 body 之后：请求跨越窗口过期时刻时不再写入
+      if (!dbtEditOn()) return sendError(res, 403, "先在用例管理页点「开启编辑」（30 分钟后自动关闭）");
       const pidB = body.projectId || pid;
       if (!getProject(pidB)) return sendError(res, 404, "项目不存在");
       const name = String(body.name || "").trim();
@@ -3721,24 +3751,35 @@ async function route(req, res) {
         return sendError(res, e.status || 400, e.message);
       }
     }
+    // 湖仓互斥占坑：必须在第一个 await 之前完成占坑与复查（见 LAKE_PENDING 注释）
+    const lakeExclusive = LAKE_EXCLUSIVE.test(job.id);
+    if (lakeExclusive) {
+      if (LAKE_PENDING.size) return sendError(res, 409, "另一个湖仓作业正在启动（前置条件检查中），等它结束再试");
+      LAKE_PENDING.add(job.id);
+    }
     let resolvedInputs = { env: {}, list: [] };
     try {
-      resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId), orchTag && orchTag.instance);
-    } catch (e) {
-      return sendError(res, 400, e.message);
+      try {
+        resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId), orchTag && orchTag.instance);
+      } catch (e) {
+        return sendError(res, 400, e.message);
+      }
+      const pre = await checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
+      if (pre.error) {
+        // 编排里的条件节点（如发布）：前置条件不满足 = 本实例不该执行，记为「跳过」而不是让整个实例失败
+        if (orchTag && job.skipInOrchWhenBlocked) return sendJson(res, 200, { ok: true, skipped: true, reason: pre.error });
+        return sendError(res, 400, pre.error);
+      }
+      const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes, defaulted);
+      if (orchTag) {
+        run.orch = orchTag;
+        saveState();
+      }
+      return sendJson(res, 200, { ok: true, run });
+    } finally {
+      // startJob 已同步把 run 标为 running，互斥由 isBusy 接管；这里释放占坑（错误/跳过路径也要释放）
+      if (lakeExclusive) LAKE_PENDING.delete(job.id);
     }
-    const pre = await checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
-    if (pre.error) {
-      // 编排里的条件节点（如发布）：前置条件不满足 = 本实例不该执行，记为「跳过」而不是让整个实例失败
-      if (orchTag && job.skipInOrchWhenBlocked) return sendJson(res, 200, { ok: true, skipped: true, reason: pre.error });
-      return sendError(res, 400, pre.error);
-    }
-    const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes, defaulted);
-    if (orchTag) {
-      run.orch = orchTag;
-      saveState();
-    }
-    return sendJson(res, 200, { ok: true, run });
   }
 
   // 运行列表
@@ -4216,7 +4257,15 @@ async function route(req, res) {
     } catch {
       return sendError(res, 404, "文件不存在");
     }
+    // data/ 可能是指向项目外的软链接（数据目录外迁）：realpath 后把 data 真实位置也加入允许根，
+    // 否则 data 内图片的 realpath 不在 ROOT/WORK 下会被误判 403
     const roots = [fs.realpathSync(ROOT), fs.realpathSync(WORK)];
+    try {
+      const dataReal = fs.realpathSync(DATA);
+      if (!roots.includes(dataReal)) roots.push(dataReal);
+    } catch {
+      /* data/ 不存在：跳过 */
+    }
     if (!roots.some((r) => abs === r || abs.startsWith(r + path.sep))) {
       return sendError(res, 403, "路径不在允许的目录内");
     }

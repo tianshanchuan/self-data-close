@@ -286,7 +286,9 @@ STAGES = [
 ]
 TRUST_COLS = [("pinned", "输入版本绑定"), ("code", "代码可追溯"), ("quality", "数据质量门禁"), ("leakage", "训练/测试泄漏"), ("dsver", "同一数据集版本"),
               ("method", "方法与数据真实性"), ("files", "输入文件仍在"), ("snapshot", "快照可复核"), ("lake", "湖仓实体仍在"), ("rule", "结论规则"), ("recon", "报告与 marts 对账")]
-VSCORE = {"fail": 3, "warn": 2, "insufficient": 2, "pass": 1, "done": 1}
+# verdict 权重：done（仅执行，无数据结论）不再与 pass 同权重——只有执行、没校验数据合格性的阶段
+# 不能顶替「通过」，整段全是 done 时判 insufficient（数据不足），如实反映「跑完了但没证明」
+VSCORE = {"fail": 3, "warn": 2, "insufficient": 2, "pass": 1, "done": 0}
 
 
 def sentences(txt, n=2):

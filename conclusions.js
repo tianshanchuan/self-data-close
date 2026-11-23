@@ -1373,4 +1373,4 @@ BUILDERS["clean.prelabel-qa"] = (art) => {
 
 const COVERED = Object.keys(BUILDERS);
 
-module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED, ENGINE };
+module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED, ENGINE, L, genericConclusion };

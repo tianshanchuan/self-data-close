@@ -21,6 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from _lake import dataset_identity
+from _common import write_json_atomic
 
 CONTAINER = "spark-iceberg"
 SPARK_SUBMIT = "/opt/spark/bin/spark-submit"
@@ -186,8 +187,7 @@ def main():
     if mismatch:
         report["error"] = f"导出图片数与湖仓登记不一致：{report['materialized']['images']} != {read_report['imageRows']}"
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    with open(args.out, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
+    write_json_atomic(args.out, report)
     print(f"导出完成：images={report['materialized']['images']} "
           f"annotations={report['materialized']['annotations']} "
           f"bytes={report['materialized']['bytes']} -> {args.export}")

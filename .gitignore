@@ -1,4 +1,6 @@
 data/
+# data 可能是一个指向项目外数据目录的软链接（数据外迁）：软链接不带斜杠，需要单独忽略
+/data
 # 密钥与本地环境配置（DeepSeek API Key 在 data/llm.env；即使以后不再忽略 data/ 也不能提交）
 *.env
 .env*

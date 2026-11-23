@@ -46,5 +46,23 @@ class Stages(unittest.TestCase):
         self.assertEqual(got["store"], ["dbt-marts"])
 
 
+class StageVerdicts(unittest.TestCase):
+    """done（仅执行）不再与 pass 同权重：只有执行、没校验数据合格性的阶段判 insufficient。"""
+
+    @staticmethod
+    def node(name, verdict):
+        return {"name": name, "jobId": name, "runId": "r1", "verdict": verdict}
+
+    def test_all_done_stage_is_insufficient_not_pass(self):
+        verdict, _ = pr.stage_summary("other", [self.node("a", "done"), self.node("b", "done")], {})
+        self.assertEqual(verdict, "insufficient")
+
+    def test_done_does_not_mask_pass_and_fail_dominates(self):
+        verdict, _ = pr.stage_summary("other", [self.node("a", "done"), self.node("b", "pass")], {})
+        self.assertEqual(verdict, "pass")
+        verdict, _ = pr.stage_summary("other", [self.node("a", "pass"), self.node("b", "fail")], {})
+        self.assertEqual(verdict, "fail")
+
+
 if __name__ == "__main__":
     unittest.main()
