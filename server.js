@@ -1074,7 +1074,11 @@ async function buildAndStoreConclusion(run) {
 
 // 旧口径的通用结论（无专属规则却判了 pass）：读取时按新规则重建
 function isStaleGeneric(run, c) {
-  return c && !CONCLUSIONS.COVERED.includes(run.jobId) && c.verdict !== "done" && run.status === "success";
+  if (!c) return false;
+  // 结论规则升级后，旧版本规则生成的结论自动重建（否则改了规则，旧报告仍显示旧口径）
+  const ver = CONCLUSIONS.ENGINE && CONCLUSIONS.ENGINE.version;
+  if (ver && c.engine && c.engine.version && c.engine.version !== ver) return true;
+  return !CONCLUSIONS.COVERED.includes(run.jobId) && c.verdict !== "done" && run.status === "success";
 }
 
 function ensureConclusion(run, opts = {}) {

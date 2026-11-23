@@ -9,7 +9,8 @@ const path = require("node:path");
 
 const L = (zh, en) => ({ zh, en });
 
-const ENGINE = { fact: "rule", version: "2026-11b" };
+// 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
+const ENGINE = { fact: "rule", version: "2026-11c" };
 const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", sim: "07 评测与仿真", loop: "08 监控回流" };
 
 function readJson(file) {
@@ -1187,4 +1188,4 @@ BUILDERS["clean.prelabel-qa"] = (art) => {
 
 const COVERED = Object.keys(BUILDERS);
 
-module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED };
+module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED, ENGINE };
