@@ -157,7 +157,9 @@ const state = {
   evalLoading: false,
   runReport: { id: null, loading: false, error: null, run: null, conclusion: null },
   stageTrack: "main",
-  orch: { projectId: null, data: null, loading: false, workflow: null, instance: null }, // 默认只显示主线卡片；演示/扩展卡片在「全部」「扩展」里
+  orch: { projectId: null, data: null, loading: false, workflow: null, instance: null },
+  pipeReports: { projectId: null, list: null, loading: false, compare: [] },
+  pipeReport: null, // { pid, version, loading, data, error } // 默认只显示主线卡片；演示/扩展卡片在「全部」「扩展」里
   paramsOpen: {},
 };
 
@@ -1650,7 +1652,211 @@ function orchPipelineHTML() {
       <button class="btn btn-primary btn-sm" data-orch-run="${esc(wf.code)}" data-orch-name="${esc(wf.name)}" type="button"${running || wf.release !== "ONLINE" ? " disabled" : ""} title="${running ? "已有实例在运行" : wf.release !== "ONLINE" ? "工作流未上线" : "通过调度器按依赖跑完整条工作流"}">${ICON.play} 运行整条工作流</button>
       ${dsLink ? `<a class="btn btn-quiet btn-sm" href="${dsLink}" target="_blank" rel="noreferrer">在调度器里打开 ↗</a>` : ""}
     </div>
-    <div class="orch-flow" role="list" aria-label="${esc(wf.name)} 节点">${colHTML}</div>`);
+    <div class="orch-flow" role="list" aria-label="${esc(wf.name)} 节点">${colHTML}</div>
+    ${pipeSummaryHTML(sel, d)}
+    ${pipeHistoryHTML(wf)}`);
+}
+const PIPE_VERDICT = { pass: { cls: "is-ok", zh: "通过" }, warn: { cls: "is-warn", zh: "完成·需关注" }, fail: { cls: "is-err", zh: "失败" } };
+function pipeVerdictHTML(v) {
+  const m = PIPE_VERDICT[v] || { cls: "is-idle", zh: v || "—" };
+  return `<span class="pipe-verdict ${m.cls}">${esc(m.zh)}</span>`;
+}
+function pipeSummaryHTML(sel, d) {
+  if (!sel) return "";
+  const pid = state.orch.projectId;
+  const rp = d.report;
+  const body = rp
+    ? `${pipeVerdictHTML(rp.verdict)}<span class="pipe-sum-head">${esc(rp.headline || "")}</span>
+       <span class="pipe-sum-kpis"><b>${esc(rp.counts ? `${rp.counts.ok}/${rp.counts.total}` : "—")}</b> 节点成功 · Δ <b>${esc(rp.delta != null ? rp.delta : "—")}</b> · 门禁 <b>${rp.gatePassed == null ? "—" : rp.gatePassed ? "通过" : "不通过"}</b> · 可信度问题 <b>${esc(rp.warnings)}</b></span>
+       <a class="btn btn-primary btn-sm" href="#/pipeline/${esc(pid)}/${esc(rp.version)}">打开总报告 v${esc(rp.version)}</a>`
+    : d.reportRunning
+      ? `<span class="pipe-verdict is-live">生成中</span><span class="pipe-sum-head">实例 #${esc(sel.id)} 的总报告正在生成…</span><a class="btn btn-quiet btn-sm" href="#/run/${esc(d.reportRunning)}">看运行</a>`
+      : ORCH_RUNNING.test(String(sel.state))
+        ? `<span class="pipe-verdict is-idle">未生成</span><span class="pipe-sum-head">实例还在运行，跑完后自动生成总报告（中途失败也会补一份）。</span>`
+        : `<span class="pipe-verdict is-idle">未生成</span><span class="pipe-sum-head">实例 #${esc(sel.id)} 还没有总报告。</span><button class="btn btn-quiet btn-sm" type="button" data-pipe-gen="${esc(sel.id)}">生成总报告</button>`;
+  return `<div class="pipe-sum" data-pipe-sum>${`<span class="pipe-sum-title">流水线总报告 · 实例 #${esc(sel.id)}</span>`}${body}</div>`;
+}
+function pipeHistoryHTML(wf) {
+  const st = state.pipeReports;
+  const pid = state.orch.projectId;
+  if (st.projectId !== pid || (!st.list && !st.loading)) {
+    setTimeout(() => loadPipeReports(pid), 0);
+    return `<div class="pipe-hist" data-pipe-hist><p class="io-empty">正在读取历次报告…</p></div>`;
+  }
+  if (!st.list) return `<div class="pipe-hist" data-pipe-hist><p class="io-empty">正在读取历次报告…</p></div>`;
+  const list = st.list.filter((r) => !wf || !r.workflowCode || r.workflowCode === wf.code);
+  if (!list.length) return `<div class="pipe-hist" data-pipe-hist><h3 class="pipe-hist-title">历次运行报告</h3><p class="io-empty">这条工作流还没有总报告：运行一次整条工作流，结束后自动生成。</p></div>`;
+  const cmp = st.compare || [];
+  const rows = list
+    .map((r) => `<tr class="${r.supersededBy ? "is-superseded" : ""}">
+      <td><input type="checkbox" data-pipe-cmp="${esc(r.version)}"${cmp.includes(r.version) ? " checked" : ""} aria-label="选中对比"></td>
+      <td><a href="#/pipeline/${esc(pid)}/${esc(r.version)}">v${esc(r.version)}</a>${r.supersededBy ? ` <span class="muted">已被 v${esc(r.supersededBy)} 取代</span>` : ""}</td>
+      <td>#${esc(r.instance)}</td>
+      <td>${esc(String(r.startTime || "").slice(5, 16))}</td>
+      <td>${pipeVerdictHTML(r.verdict)}</td>
+      <td class="num">${esc(r.counts ? `${r.counts.ok}/${r.counts.total}` : "—")}</td>
+      <td class="num">${esc(r.delta != null ? r.delta : "—")}</td>
+      <td>${r.gatePassed == null ? "—" : r.gatePassed ? "通过" : "不通过"}</td>
+      <td>${r.round ? `第 ${esc(r.round)} 轮${r.replica ? "（复现）" : ""}` : "—"}</td>
+      <td class="num">${esc(r.warnings)}</td>
+      <td>${r.lake ? "✓" : "—"}</td></tr>`)
+    .join("");
+  return `<div class="pipe-hist" data-pipe-hist>
+    <div class="pipe-hist-bar"><h3 class="pipe-hist-title">历次运行报告</h3><span class="muted">每个实例一份，带版本；勾两份可对比</span><span class="orch-spacer"></span>
+      <button class="btn btn-quiet btn-sm" type="button" data-pipe-cmp-go${cmp.length === 2 ? "" : " disabled"}>对比所选（${cmp.length}/2）</button></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th></th><th>报告</th><th>实例</th><th>开始</th><th>判定</th><th class="num">节点</th><th class="num">Δ</th><th>门禁</th><th>轮次</th><th class="num">问题</th><th>入湖</th></tr></thead><tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+async function loadPipeReports(pid) {
+  const st = state.pipeReports;
+  if (st.loading && st.projectId === pid) return;
+  if (st.projectId !== pid) Object.assign(st, { projectId: pid, list: null, compare: [] });
+  st.loading = true;
+  try {
+    const d = await getJSON(`/api/projects/${encodeURIComponent(pid)}/pipeline-reports`);
+    st.list = d.reports || [];
+  } catch {
+    st.list = st.list || [];
+  }
+  st.loading = false;
+  const box = document.querySelector("[data-pipe-hist]");
+  if (box && state.orch.data && state.orch.data.workflows) {
+    const wf = state.orch.data.workflows.find((w) => w.code === (state.orch.workflow || state.orch.data.workflow));
+    const tmp = document.createElement("div");
+    tmp.innerHTML = pipeHistoryHTML(wf);
+    box.replaceWith(tmp.firstElementChild);
+    bindPipeEvents(document);
+  }
+}
+function bindPipeEvents(root) {
+  root.querySelectorAll("[data-pipe-cmp]").forEach((cb) =>
+    cb.addEventListener("change", () => {
+      const v = Number(cb.dataset.pipeCmp);
+      const st = state.pipeReports;
+      st.compare = cb.checked ? st.compare.filter((x) => x !== v).concat(v).slice(-2) : st.compare.filter((x) => x !== v);
+      root.querySelectorAll("[data-pipe-cmp]").forEach((x) => (x.checked = st.compare.includes(Number(x.dataset.pipeCmp))));
+      const go = root.querySelector("[data-pipe-cmp-go]");
+      if (go) {
+        go.disabled = st.compare.length !== 2;
+        go.textContent = `对比所选（${st.compare.length}/2）`;
+      }
+    })
+  );
+  const go = root.querySelector("[data-pipe-cmp-go]");
+  if (go) go.addEventListener("click", () => {
+    const [a, b] = state.pipeReports.compare.slice().sort((x, y) => x - y);
+    location.hash = `#/pipeline/${state.orch.projectId}/${b}?vs=${a}`;
+  });
+  root.querySelectorAll("[data-pipe-gen]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await postJSON(`/api/jobs/pipeline.report/run`, { projectId: state.orch.projectId, instance: b.dataset.pipeGen });
+        toast(`已开始生成实例 #${b.dataset.pipeGen} 的总报告`, "ok");
+        setTimeout(() => loadOrchestration(state.orch.projectId), 1500);
+      } catch (e) {
+        b.disabled = false;
+        toast("生成失败：" + e.message, "err");
+      }
+    })
+  );
+}
+// ── 流水线总报告页 #/pipeline/<项目>/<版本>[?vs=<版本>] ──
+async function loadPipeReport(pid, version, vs) {
+  state.pipeReport = { pid, version, vs, loading: true };
+  try {
+    const [d, b] = await Promise.all([
+      getJSON(`/api/projects/${encodeURIComponent(pid)}/pipeline-reports/${version}`),
+      vs ? getJSON(`/api/projects/${encodeURIComponent(pid)}/pipeline-reports/${vs}`) : Promise.resolve(null),
+    ]);
+    if (!state.pipeReport || state.pipeReport.version !== version || state.pipeReport.vs !== vs) return;
+    Object.assign(state.pipeReport, { loading: false, data: d, other: b });
+  } catch (e) {
+    Object.assign(state.pipeReport, { loading: false, error: e.message });
+  }
+  renderView();
+}
+const P_STATE = { SUCCESS: "成功", FAILURE: "失败", KILL: "已终止", STOP: "已停止", NEED_FAULT_TOLERANCE: "需容错" };
+function pfmt(s) {
+  if (s == null) return "—";
+  return s >= 60 ? `${Math.floor(s / 60)} 分 ${String(s % 60).padStart(2, "0")} 秒` : `${s} 秒`;
+}
+function viewPipelineReport(pid, version, vs) {
+  const st = state.pipeReport;
+  const back = `<p class="crumb"><a href="#/data/${esc(pid)}">← 项目台账 · 编排流水线</a></p>`;
+  if (!st || st.loading || st.pid !== pid || st.version !== version || st.vs !== vs) return `<div class="report">${back}<h1 class="page-title">流水线总报告</h1><p class="empty-hint">正在读取…</p></div>`;
+  if (st.error) return `<div class="report">${back}<h1 class="page-title">流水线总报告</h1><div class="error-board"><p>${esc(st.error)}</p></div></div>`;
+  const r = st.data.report;
+  const k = r.key || {};
+  const c = r.counts || {};
+  const ST = { ok: "✓", warn: "!", fail: "✗" };
+  const nodes = (r.nodes || [])
+    .map((n, i) => `<tr><td class="num">${i + 1}</td><td>${esc(n.name)}</td><td><code>${esc(n.jobId)}</code></td>
+      <td class="${/SUCCESS/.test(n.state) ? "ok" : n.state ? "err" : "muted"}">${esc(P_STATE[n.state] || n.state || "未执行")}${n.retries ? ` · 重跑 ${esc(n.retries)}` : ""}</td>
+      <td class="num">${esc(pfmt(n.duration_s))}</td><td>${esc(VERDICT_ZH[n.verdict] || n.verdict || "—")}</td><td>${esc(TRUST_ZH[n.trustLevel] || n.trustLevel || "—")}</td>
+      <td>${esc(n.headline || "—")}</td><td>${n.runId ? `<a href="#/run/${esc(n.runId)}">节点报告</a>` : ""}</td></tr>`)
+    .join("");
+  const chain = [
+    ["入湖", k.ingest_headline], ["dbt（数据集）", k.dbt_headline], ["训练", k.train_headline],
+    ["评测", k.delta != null ? `微调 ${k.map50_ft} vs 基线 ${k.map50_bl}，Δ=${k.delta}${k.ci ? `，95% CI [${k.ci[0]}, ${k.ci[1]}]` : ""}` : null],
+    ["门禁", k.gate_headline], ["轮次", k.round ? `第 ${k.round} 轮 · ${k.round_action || ""}` : null], ["marts", k.marts_headline], ["dbt（marts）", k.dbt_marts_headline],
+  ].filter((x) => x[1]).map((x) => `<li><b>${esc(x[0])}</b>：${esc(x[1])}</li>`).join("");
+  const selfc = (r.self_checks || []).map((s) => `<li class="trust-${esc(s.status)}"><span class="mark">${ST[s.status] || "—"}</span><b>${esc(s.label)}</b>：${esc(s.detail)}</li>`).join("");
+  const warns = (r.warnings || []).length
+    ? `<div class="table-wrap"><table class="table"><thead><tr><th>问题</th><th>级别</th><th>涉及节点</th><th>示例</th></tr></thead><tbody>${r.warnings
+        .map((w) => `<tr><td>${esc(w.label)}</td><td class="${w.status === "fail" ? "err" : "warn"}">${w.status === "fail" ? "失败" : "警告"}</td><td>${esc(w.count)} 个：${esc(w.nodes.join("、"))}</td><td>${esc(w.sample || "")}</td></tr>`)
+        .join("")}</tbody></table></div>`
+    : `<p class="muted">各节点可信度检查没有警告。</p>`;
+  // 对比：显式选了两份就比那两份，否则用报告里的「上一次」
+  let cmpHTML;
+  const o = st.other && st.other.report;
+  if (o) {
+    const ok = o.key || {};
+    const row = (lab, a, b) => `<tr><td>${esc(lab)}</td><td>${esc(a == null ? "—" : a)}</td><td>${esc(b == null ? "—" : b)}</td><td class="num">${typeof a === "number" && typeof b === "number" ? esc((b - a).toFixed(4)) : ""}</td></tr>`;
+    const ow = new Set((o.warnings || []).map((w) => w.label));
+    const cw = new Set((r.warnings || []).map((w) => w.label));
+    cmpHTML = `<p>对比 v${esc(st.vs)}（实例 #${esc(o.instance.id)}）→ v${esc(version)}（实例 #${esc(r.instance.id)}）${ok.experiment_key && ok.experiment_key === k.experiment_key ? "：<b>同一组实验的复现</b>，指标差异只反映随机性" : ok.experiment_key && k.experiment_key ? "：不同实验" : ""}</p>
+      <div class="table-wrap"><table class="table"><thead><tr><th>指标</th><th>v${esc(st.vs)}</th><th>v${esc(version)}</th><th class="num">变化</th></tr></thead><tbody>
+      ${row("判定", (PIPE_VERDICT[o.verdict] || {}).zh, (PIPE_VERDICT[r.verdict] || {}).zh)}${row("节点成功", `${o.counts.ok}/${o.counts.total}`, `${c.ok}/${c.total}`)}
+      ${row("整体 ΔmAP50", ok.delta, k.delta)}${row("微调 mAP50", ok.map50_ft, k.map50_ft)}${row("基线 mAP50", ok.map50_bl, k.map50_bl)}
+      ${row("门禁", ok.gate_passed == null ? null : ok.gate_passed ? "通过" : "不通过", k.gate_passed == null ? null : k.gate_passed ? "通过" : "不通过")}
+      ${row("耗时", pfmt(o.duration_s), pfmt(r.duration_s))}</tbody></table></div>
+      <p>新出现的警告：${esc([...cw].filter((x) => !ow.has(x)).join("、") || "无")}；已消除的警告：${esc([...ow].filter((x) => !cw.has(x)).join("、") || "无")}</p>`;
+  } else if (r.compare) {
+    const cm = r.compare;
+    cmpHTML = `<p>上一次：实例 #${esc(cm.prev_instance)}（报告 ${esc(cm.prev_generated || "—")}）${cm.note ? ` —— ${esc(cm.note)}` : ""}</p>
+      <div class="table-wrap"><table class="table"><thead><tr><th>指标</th><th>上一次</th><th>本次</th><th class="num">变化</th></tr></thead><tbody>${cm.rows
+        .map((x) => `<tr><td>${esc(x.field)}</td><td>${esc(x.prev == null ? "—" : x.prev)}</td><td>${esc(x.cur == null ? "—" : x.cur)}</td><td class="num">${esc(x.change == null ? "" : x.change)}</td></tr>`)
+        .join("")}</tbody></table></div>
+      <p>新出现的警告：${esc(cm.new_warnings.join("、") || "无")}；已消除的警告：${esc(cm.cleared_warnings.join("、") || "无")}</p>`;
+  } else cmpHTML = `<p class="muted">这是该工作流的第一份报告，没有可对比的上一次运行。</p>`;
+  const sup = st.data.supersededBy ? `<p class="callout warn">本报告已被 v${esc(st.data.supersededBy)} 取代（同一实例重新生成过）。</p>` : "";
+  return `<div class="report pipe-report">${back}
+    <h1 class="page-title">流水线总报告 v${esc(version)} · ${esc(r.workflow)} · 实例 #${esc(r.instance.id)}</h1>
+    <div class="report-head"><div class="meta">${pipeVerdictHTML(r.verdict)}
+      <span>实例${esc(P_STATE[r.instance.state] || r.instance.state)}</span><span>${esc(r.instance.startTime || "")} → ${esc(r.instance.endTime || "—")}（${esc(pfmt(r.duration_s))}）</span>
+      <span>生成于 ${esc(r.generatedAt)}</span><span>${r.lake && r.lake.ok ? "已入湖" : "未入湖"}</span></div>
+      <div class="actions"><a class="btn btn-quiet btn-sm" href="${esc(st.data.md)}" download="pipeline-report-v${esc(version)}-instance-${esc(r.instance.id)}.md">下载 Markdown</a>
+      ${st.data.runId ? `<a class="btn btn-quiet btn-sm" href="#/run/${esc(st.data.runId)}">报告节点运行</a>` : ""}</div></div>
+    ${sup}
+    <h2 class="section-title">一、总判定</h2>
+    <p class="pipe-lead">${esc(r.headline)}</p>
+    <div class="report-kpis">
+      <div class="report-kpi"><div class="v">${esc(c.ok)}/${esc(c.total)}</div><div class="l">节点成功</div></div>
+      <div class="report-kpi"><div class="v">${esc(c.failed)}</div><div class="l">失败</div></div>
+      <div class="report-kpi"><div class="v">${esc(c.missing)}</div><div class="l">未执行</div></div>
+      <div class="report-kpi"><div class="v">${esc(c.trusted)} / ${esc(c.partial)} / ${esc(c.untrusted)}</div><div class="l">可信 / 部分 / 不可作结论</div></div>
+      <div class="report-kpi"><div class="v">${esc(k.delta != null ? k.delta : "—")}</div><div class="l">整体 ΔmAP50</div></div>
+      <div class="report-kpi"><div class="v">${k.gate_passed == null ? "—" : k.gate_passed ? "通过" : "不通过"}</div><div class="l">门禁</div></div>
+    </div>
+    ${r.blocker ? `<p class="callout err">卡点：<b>${esc(r.blocker.name)}</b>（${esc(r.blocker.jobId)}）—— ${esc(r.blocker.headline || P_STATE[r.blocker.state] || r.blocker.state || "")}</p>` : ""}
+    <h2 class="section-title">二、节点逐项</h2>
+    <div class="table-wrap"><table class="table"><thead><tr><th class="num">#</th><th>节点</th><th>作业</th><th>状态</th><th class="num">耗时</th><th>判定</th><th>可信度</th><th>关键结论</th><th></th></tr></thead><tbody>${nodes}</tbody></table></div>
+    <h2 class="section-title">三、关键指标链</h2><ul class="pipe-chain">${chain || "<li>没有可用的指标。</li>"}</ul>
+    <h2 class="section-title">四、可信度问题汇总</h2><h3 class="pipe-sub">报告自检</h3><ul class="pipe-checks">${selfc}</ul><h3 class="pipe-sub">节点可信度问题（去重合并）</h3>${warns}
+    <h2 class="section-title">五、与${o ? "所选报告" : "上一次运行"}对比</h2>${cmpHTML}
+    <p class="muted" style="margin-top:var(--sp-6)">入湖：${esc((r.lake && r.lake.note) || "—")}</p>
+  </div>`;
 }
 let orchReq = 0;
 async function loadOrchestration(pid, opts = {}) {
@@ -1704,6 +1910,18 @@ function patchOrchestration() {
   const wf = (d.workflows || []).find((w) => w.code === (state.orch.workflow || d.workflow));
   const running = (d.instances || []).some((x) => wf && x.workflow === wf.code && ORCH_RUNNING.test(String(x.state)));
   if (btn) btn.disabled = running || !wf || wf.release !== "ONLINE";
+  const sum = sec.querySelector("[data-pipe-sum]");
+  const fresh = pipeSummaryHTML(d.instance, d);
+  if (sum && fresh) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = fresh;
+    if (sum.outerHTML !== tmp.firstElementChild.outerHTML) {
+      const hadReport = sum.querySelector('a[href^="#/pipeline/"]');
+      sum.replaceWith(tmp.firstElementChild);
+      bindPipeEvents(sec);
+      if (!hadReport && d.report) loadPipeReports(state.orch.projectId); // 新报告出来了：刷新历史列表
+    }
+  } else if (!sum && fresh) ok = false;
   return ok;
 }
 async function runOrchestration(code, name) {
@@ -3296,6 +3514,13 @@ function renderView() {
       else if (stale) loadEvalData();
     }
   }
+  const pipeMatch = h.match(/^#\/pipeline\/([\w-]+)\/(\d+)(?:\?vs=(\d+))?$/);
+  if (pipeMatch) {
+    const pv = Number(pipeMatch[2]);
+    const pvs = pipeMatch[3] ? Number(pipeMatch[3]) : null;
+    const ps = state.pipeReport;
+    if (!ps || ps.pid !== pipeMatch[1] || ps.version !== pv || ps.vs !== pvs) loadPipeReport(pipeMatch[1], pv, pvs);
+  }
   const runReportMatch = h.match(/^#\/run\/([\w-]+)$/);
   if (runReportMatch && (!state.runReport || state.runReport.id !== runReportMatch[1] || (!state.runReport.loading && !state.runReport.run && !state.runReport.error)) && !state.runReport?.loading) {
     loadRunReport(runReportMatch[1]);
@@ -3317,6 +3542,8 @@ function renderView() {
     setMain(viewLabs());
   } else if (h === "#/knowledge") {
     setMain(viewKnowledge());
+  } else if (pipeMatch) {
+    setMain(viewPipelineReport(pipeMatch[1], Number(pipeMatch[2]), pipeMatch[3] ? Number(pipeMatch[3]) : null));
   } else if (runReportMatch) {
     setMain(viewRunReport(runReportMatch[1]));
   } else if (dataDetail) {
@@ -3451,6 +3678,7 @@ function bindViewEvents() {
     })
   );
   main.querySelectorAll("[data-orch-run]").forEach((b) => b.addEventListener("click", () => runOrchestration(b.dataset.orchRun, b.dataset.orchName)));
+  bindPipeEvents(main);
   main.querySelectorAll("[data-run-job]").forEach((b) =>
     b.addEventListener("click", () => runJob(b.dataset.runJob, b.closest(".job")))
   );

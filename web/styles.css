@@ -1834,3 +1834,27 @@ a.orch-strip:hover { text-decoration: underline; }
 .job.job-compact:has(.orch-strip.is-live) { border-color: var(--signal); animation: orch-pulse 1.6s ease-in-out infinite; }
 @keyframes orch-pulse { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .job.job-compact:has(.orch-strip.is-live) { animation: none; } }
+
+/* ── 流水线总报告 ── */
+.pipe-sum { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-top: var(--sp-4); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line-strong); border-radius: var(--r-panel); background: var(--surface); }
+.pipe-sum-title { font-weight: 600; font-size: var(--fs-ui); }
+.pipe-sum-head { flex: 1 1 320px; color: var(--ink-soft); font-size: var(--fs-ui); }
+.pipe-sum-kpis { font-size: var(--fs-label); color: var(--muted); }
+.pipe-sum-kpis b { color: var(--ink); font-family: var(--font-mono); }
+.pipe-verdict { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: var(--fs-micro); font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
+.pipe-verdict.is-ok { color: var(--ok); } .pipe-verdict.is-warn { color: var(--warn); } .pipe-verdict.is-err { color: var(--err); }
+.pipe-verdict.is-live { color: var(--signal); } .pipe-verdict.is-idle { color: var(--muted); }
+.pipe-hist { margin-top: var(--sp-4); }
+.pipe-hist-bar { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+.pipe-hist-title { font-size: var(--fs-ui); font-weight: 600; margin: 0; }
+.pipe-hist tr.is-superseded td { color: var(--muted); }
+.pipe-report .pipe-lead { font-size: var(--fs-body); margin: var(--sp-2) 0 var(--sp-4); }
+.pipe-report .pipe-sub { font-size: var(--fs-ui); margin: var(--sp-4) 0 var(--sp-2); }
+.pipe-report .pipe-chain, .pipe-report .pipe-checks { padding-left: var(--sp-5); line-height: 1.7; }
+.pipe-report .pipe-checks { list-style: none; padding-left: 0; }
+.pipe-report .pipe-checks .mark { display: inline-block; width: 1.4em; font-weight: 700; }
+.pipe-report .pipe-checks .trust-ok .mark { color: var(--ok); } .pipe-report .pipe-checks .trust-warn .mark { color: var(--warn); } .pipe-report .pipe-checks .trust-fail .mark { color: var(--err); }
+.pipe-report td.ok { color: var(--ok); } .pipe-report td.err { color: var(--err); } .pipe-report td.warn { color: var(--warn); }
+.pipe-report .callout { padding: var(--sp-3) var(--sp-4); border-radius: var(--r-panel); border: 1px solid var(--line-strong); margin: var(--sp-3) 0; }
+.pipe-report .callout.err { border-color: var(--err); } .pipe-report .callout.warn { border-color: var(--warn); }
+.pipe-report .report-head .actions { display: flex; gap: var(--sp-2); }

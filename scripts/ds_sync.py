@@ -36,6 +36,8 @@ PIPELINE = [
     ("rounds", "loop.rounds", {}, ["gate"], True),
     ("marts", "lakehouse.loop", {}, ["rounds"], False),
     ("dbt-marts", "quality.dbt", {}, ["marts"], False),
+    # 流水线总报告：汇总本实例所有节点的报告（中途失败时调度器会结束实例、跑不到这里，由控制台在实例结束后自动补报告）
+    ("report", "pipeline.report", {}, ["dbt-marts"], True),
 ]
 
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
@@ -70,7 +72,10 @@ class DSClient:
 
 
 def shell_for(job, inputs, project, allow_fail):
-    body = json.dumps({"projectId": project, "inputs": inputs}, ensure_ascii=False)
+    # 实例号 / 节点编码由调度器在执行前替换（内置参数），控制台据此把运行绑定到本次实例
+    body = json.dumps({"projectId": project, "inputs": inputs,
+                       "orch": {"instance": "${system.workflow.instance.id}", "task": "${system.task.definition.code}",
+                                "workflow": "${system.workflow.definition.code}"}}, ensure_ascii=False)
     ok_set = "pass|warn|fail" if allow_fail else "pass|warn"
     return f"""set -u
 API='{API_FOR_DS}'; TOK='{TOKEN}'

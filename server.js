@@ -850,6 +850,7 @@ async function snapshotAssets(live, run, job) {
     // 版本保留：每个 node 保留最近 KEEP_VERSIONS 个版本目录，且「被任何运行当作输入引用过」的版本永不删除
     // （之前只留最近 3 个、不看引用，第二轮训练时把第一轮被评测引用的权重 v10 删掉了，结论无法复现）
     try {
+      if (job.keepAll) throw new Error("keepAll"); // 流水线总报告等：每个版本对应一次流水线运行，永不清理
       const keep = referencedVersions(project.id, job.id);
       const vers = fs
         .readdirSync(nodeRoot, { withFileTypes: true })
@@ -3033,7 +3034,8 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
     .map((x) => ({ id: x.id, name: x.name, workflow: String(x.processDefinitionCode), state: x.state, startTime: x.startTime, endTime: x.endTime }));
   // 当前工作流：显式选择 > 最近一次实例所属的工作流 > 节点最多的工作流
   const byNodes = workflows.slice().sort((a, b) => b.tasks.length - a.tasks.length)[0];
-  const curWf = workflows.find((w) => w.code === String(workflowCode || "")) || workflows.find((w) => instList[0] && w.code === instList[0].workflow) || byNodes;
+  const instWf = instanceId && instanceId !== "none" ? (instList.find((x) => String(x.id) === String(instanceId)) || {}).workflow : null;
+  const curWf = workflows.find((w) => w.code === String(workflowCode || "")) || workflows.find((w) => w.code === instWf) || workflows.find((w) => instList[0] && w.code === instList[0].workflow) || byNodes;
   const mine = curWf ? instList.filter((x) => x.workflow === curWf.code) : [];
   const pick = instanceId === "none" ? null : instanceId ? mine.find((x) => String(x.id) === String(instanceId)) : mine[0];
   let nodes = null;
@@ -3049,6 +3051,11 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
     for (const [code, t] of Object.entries(latest)) {
       const key = `${pick.id}:${t.id}`;
       let runId = ORCH_CACHE.get(key) || null;
+      if (!runId) {
+        // 新版节点脚本把实例号 / 节点编码随作业请求带过来：直接按标记找（同一节点重跑取最新）
+        const tagged = state.runs.filter((r) => r.orch && String(r.orch.instance) === String(pick.id) && String(r.orch.task) === code);
+        if (tagged.length) runId = tagged[tagged.length - 1].runId;
+      }
       if (!runId && t.state !== "SUBMITTED_SUCCESS") {
         try {
           const lg = await dsJson(`/log/detail?taskInstanceId=${t.id}&skipLineNum=0&limit=200`);
@@ -3077,7 +3084,155 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
       };
     }
   }
-  return { reachable: true, dsProjectCode: String(pc), ui: DS_UI, workflows, workflow: curWf ? curWf.code : null, instances: instList, instance: pick || null, nodes };
+  const reports = pipelineReports(projectId);
+  for (const x of instList) {
+    const rp = reports.find((r) => String(r.instance) === String(x.id));
+    if (rp) x.report = { version: rp.version, verdict: rp.verdict };
+  }
+  const report = pick ? reports.find((r) => String(r.instance) === String(pick.id)) || null : null;
+  return { reachable: true, dsProjectCode: String(pc), ui: DS_UI, workflows, workflow: curWf ? curWf.code : null, instances: instList, instance: pick || null, nodes, report, reportRunning: pick ? pipelineReportRunning(projectId, pick.id) : null };
+}
+
+// ── 流水线总报告：一次工作流实例 = 一份带版本的报告（资产 pipeline.report/vN）──────────────
+const PIPE_JOB = "pipeline.report";
+const PIPE_CACHE = new Map(); // assetId -> 报告摘要（报告版本不可变）
+const ORCH_TERMINAL = /^(SUCCESS|FAILURE|STOP|KILL|PAUSE|NEED_FAULT_TOLERANCE)$/;
+function pipelineReports(projectId) {
+  const list = [];
+  for (const a of readAssets(projectId).filter((x) => x.node === PIPE_JOB && x.name === "report")) {
+    let s = PIPE_CACHE.get(a.id);
+    if (!s) {
+      const r = (() => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(ROOT, a.path, "report.json"), "utf8"));
+        } catch {
+          return null;
+        }
+      })();
+      if (!r) continue;
+      s = {
+        version: a.version, assetId: a.id, runId: a.runId, instance: r.instance && r.instance.id, instanceState: r.instance && r.instance.state,
+        workflow: r.workflow, workflowCode: r.workflowCode, verdict: r.verdict, verdictZh: r.verdict_zh, headline: r.headline, generatedAt: r.generatedAt,
+        startTime: r.instance && r.instance.startTime, duration: r.duration_s, counts: r.counts, delta: r.key && r.key.delta, ci: r.key && r.key.ci,
+        gatePassed: r.key ? r.key.gate_passed : null, round: r.key && r.key.round, replica: r.key && r.key.replica, experiment: r.key && r.key.experiment_key,
+        warnings: (r.warnings || []).length, selfFail: (r.self_checks || []).filter((c) => c.status === "fail").length, lake: r.lake && r.lake.ok,
+      };
+      PIPE_CACHE.set(a.id, s);
+    }
+    list.push(s);
+  }
+  list.sort((a, b) => b.version - a.version);
+  // 同一实例重新生成过：最新版本为准，旧版本标为被取代（仍可打开）
+  const seen = new Map();
+  for (const s of list) {
+    const k = String(s.instance);
+    if (seen.has(k)) {
+      s.supersededBy = seen.get(k);
+      seen.get(k + ":host").regenerated = (seen.get(k + ":host").regenerated || 0) + 1;
+    } else {
+      seen.set(k, s.version);
+      seen.set(k + ":host", s);
+    }
+  }
+  return list.filter((s) => !s.supersededBy).concat(list.filter((s) => s.supersededBy));
+}
+function pipelineReportRunning(projectId, instanceId) {
+  const r = state.runs.find((x) => x.jobId === PIPE_JOB && x.status === "running" && (x.projectId || "default") === projectId && x.orch && String(x.orch.instance) === String(instanceId));
+  return r ? r.runId : null;
+}
+async function buildPipelineManifest(projectId, instanceId) {
+  const o = await orchestrationOf(projectId, String(instanceId));
+  if (!o.instance || String(o.instance.id) !== String(instanceId)) throw new Error(`调度器里找不到本项目工作流的实例 #${instanceId}（只看最近 20 个实例）`);
+  const wf = o.workflows.find((w) => w.code === o.workflow);
+  const assets = readAssets(projectId);
+  const tasks = [];
+  for (const t of wf.tasks.slice().sort((a, b) => a.level - b.level)) {
+    if (t.jobId === PIPE_JOB) continue; // 报告节点自身不进清单
+    const n = (o.nodes || {})[t.code] || null;
+    const run = n && n.runId ? runById(n.runId) : null;
+    let c = null;
+    if (run && run.status !== "running") {
+      try {
+        c = ensureConclusion(run, { llm: false });
+      } catch {
+        c = run.conclusion || null;
+      }
+    }
+    tasks.push({
+      name: t.name, code: t.code, jobId: t.jobId, level: t.level,
+      state: n ? n.state : null, startTime: n ? n.startTime : null, endTime: n ? n.endTime : null, retries: n ? n.retries : 0,
+      runId: run ? run.runId : null, runStatus: run ? run.status : null, orchInstance: run && run.orch ? run.orch.instance : null,
+      verdict: c ? c.verdict : null, headline: c && c.headline ? c.headline.zh : null, metrics: c ? c.metrics || [] : [],
+      trustLevel: c && c.trust ? c.trust.level : null, trust: c && c.trust ? { level: c.trust.level, checks: c.trust.checks || [] } : null,
+      codeVersion: run ? run.code || null : null,
+      inputs: run ? effectiveInputs(run.inputs).map((i) => ({ key: i.key, node: i.node, role: i.role || null, version: i.version, runId: i.runId || null, producedBy: (runById(i.runId) || {}).jobId || null })) : [],
+      assets: run ? assets.filter((a) => a.runId === run.runId).map((a) => ({ node: a.node, version: a.version, name: a.name, path: a.path })) : [],
+    });
+  }
+  const others = tasks.filter((t) => t.state);
+  const terminal = ORCH_TERMINAL.test(String(o.instance.state)) || (tasks.length > 0 && tasks.every((t) => t.state && ORCH_TERMINAL.test(String(t.state)))) ||
+    // 实例还在跑（报告节点本身在执行）：其余节点都已结束即视为终态
+    (others.length > 0 && others.every((t) => !/RUNNING|SUBMITTED|DISPATCH|DELAY|READY|SERIAL_WAIT/.test(String(t.state))));
+  const prev = pipelineReports(projectId).find((r) => !r.supersededBy && r.workflowCode === wf.code && String(r.instance) !== String(instanceId) && Number(r.instance) < Number(instanceId));
+  let previous = null;
+  if (prev) {
+    try {
+      const pr = JSON.parse(fs.readFileSync(path.join(ROOT, (assets.find((a) => a.id === prev.assetId) || {}).path || "", "report.json"), "utf8"));
+      previous = { instance: prev.instance, run: prev.runId, generatedAt: pr.generatedAt, key: pr.key, warnings: (pr.warnings || []).map((w) => ({ label: w.label })), version: prev.version };
+    } catch {
+      previous = null;
+    }
+  }
+  return { projectId, root: ROOT, workflow: { code: wf.code, name: wf.name }, instance: o.instance, terminal, tasks, previous, builtAt: new Date().toISOString() };
+}
+// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底都走这里
+async function launchPipelineReport(projectId, instanceId, source) {
+  const job = JOB_MAP.get(PIPE_JOB);
+  if (!job) throw new Error("作业 pipeline.report 不存在");
+  if (!/^\d+$/.test(String(instanceId || ""))) throw new Error("需要工作流实例号");
+  if (isBusy(job, projectId)) throw Object.assign(new Error("流水线总报告正在生成，等它结束再试"), { status: 409 });
+  const man = await buildPipelineManifest(projectId, instanceId);
+  const file = path.join(RUNTMP, `pipeline-manifest-${projectId}-${instanceId}-${Date.now()}.json`);
+  fs.mkdirSync(RUNTMP, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(man, null, 1));
+  const resolved = resolveRunInputs(job, projectId, {}, projectArtifacts(projectId));
+  const run = startJob(job, { projectId, SDC_PIPELINE_MANIFEST: file, INSTANCE: String(instanceId), ...resolved.env }, { instance: String(instanceId) }, resolved.list, [`报告对象：${man.workflow.name} 实例 #${instanceId}（${source}）`], []);
+  run.orch = Object.assign(run.orch || {}, { instance: String(instanceId), workflow: man.workflow.code, source });
+  saveState();
+  return run;
+}
+// 失败兜底：调度器在节点失败时会结束整个实例，报告节点就跑不到。控制台每分钟查一次带标记运行所属的实例，
+// 已结束且还没有报告的（最近 24 小时内）自动补一份。
+const PIPE_AUTO_TRIED = new Set();
+async function pipelineAutoReport() {
+  const since = Date.now() - 24 * 3600 * 1000;
+  const want = new Map();
+  for (const r of state.runs) {
+    if (!r.orch || !r.orch.instance || r.jobId === PIPE_JOB) continue;
+    if (Date.parse(r.startedAt || 0) < since) continue;
+    want.set(`${r.projectId || "default"}:${r.orch.instance}`, { projectId: r.projectId || "default", instance: String(r.orch.instance) });
+  }
+  for (const [k, w] of want) {
+    if (PIPE_AUTO_TRIED.has(k)) continue;
+    if (pipelineReports(w.projectId).some((x) => String(x.instance) === w.instance)) continue;
+    if (pipelineReportRunning(w.projectId, w.instance)) continue;
+    if (state.runs.some((r) => r.status === "running" && r.orch && String(r.orch.instance) === w.instance)) continue;
+    let o;
+    try {
+      o = await orchestrationOf(w.projectId, w.instance);
+    } catch {
+      return; // 调度器不可达：下一分钟再试
+    }
+    if (!o.instance || String(o.instance.id) !== w.instance || !ORCH_TERMINAL.test(String(o.instance.state))) continue;
+    PIPE_AUTO_TRIED.add(k);
+    try {
+      const run = await launchPipelineReport(w.projectId, w.instance, `实例结束（${o.instance.state}）后控制台自动补报告`);
+      console.log(`[pipeline] 实例 #${w.instance} 已结束（${o.instance.state}），自动生成总报告：run ${run.runId}`);
+    } catch (e) {
+      console.error(`[pipeline] 实例 #${w.instance} 自动报告失败：${e.message}`);
+    }
+    return; // 一次只补一份
+  }
 }
 async function route(req, res) {
   const url = new URL(req.url, "http://localhost");
@@ -3170,6 +3325,30 @@ async function route(req, res) {
       extraParams[k] = n;
     }
     if (paramErrors.length) return sendError(res, 400, `参数不合法：${paramErrors.join("；")}`);
+    // 编排标记：调度器节点把实例号 / 节点编码带过来（未替换的 ${system.*} 占位符不是数字，忽略）
+    const orchTag = extra.orch && /^\d+$/.test(String(extra.orch.instance || "")) ? {
+      instance: String(extra.orch.instance),
+      task: /^\d+$/.test(String(extra.orch.task || "")) ? String(extra.orch.task) : null,
+      workflow: /^\d+$/.test(String(extra.orch.workflow || "")) ? String(extra.orch.workflow) : null,
+      source: "调度器节点",
+    } : null;
+    if (job.id === PIPE_JOB) {
+      const inst = (orchTag && orchTag.instance) || (String(extraParams.instance || "") !== "latest" ? extraParams.instance : null);
+      try {
+        let target = inst;
+        if (!target) {
+          const o = await orchestrationOf(extraEnv.projectId);
+          const done = (o.instances || []).find((x) => x.workflow === o.workflow && ORCH_TERMINAL.test(String(x.state)));
+          if (!done) return sendError(res, 400, "没有已结束的工作流实例可出报告");
+          target = String(done.id);
+        }
+        const run = await launchPipelineReport(extraEnv.projectId, target, orchTag ? "调度器报告节点" : "控制台手动");
+        if (orchTag && orchTag.task) run.orch.task = orchTag.task;
+        return sendJson(res, 200, { ok: true, run });
+      } catch (e) {
+        return sendError(res, e.status || 400, e.message);
+      }
+    }
     let resolvedInputs = { env: {}, list: [] };
     try {
       resolvedInputs = resolveRunInputs(job, extraEnv.projectId, extra.inputs, projectArtifacts(extraEnv.projectId));
@@ -3179,6 +3358,10 @@ async function route(req, res) {
     const pre = await checkPreconditions(job, resolvedInputs.list, extraEnv.projectId);
     if (pre.error) return sendError(res, 400, pre.error);
     const run = startJob(job, { ...extraEnv, ...resolvedInputs.env }, extraParams, resolvedInputs.list, pre.notes, defaulted);
+    if (orchTag) {
+      run.orch = orchTag;
+      saveState();
+    }
     return sendJson(res, 200, { ok: true, run });
   }
 
@@ -3665,6 +3848,26 @@ async function route(req, res) {
   }
 
 
+  // 流水线总报告：列表 / 单份（含 Markdown 下载地址）
+  const prListMatch = p.match(/^\/api\/projects\/([\w-]+)\/pipeline-reports$/);
+  if (req.method === "GET" && prListMatch) {
+    if (!getProject(prListMatch[1])) return sendError(res, 404, "项目不存在");
+    return sendJson(res, 200, { ok: true, reports: pipelineReports(prListMatch[1]) });
+  }
+  const prOneMatch = p.match(/^\/api\/projects\/([\w-]+)\/pipeline-reports\/(\d+)$/);
+  if (req.method === "GET" && prOneMatch) {
+    const a = readAssets(prOneMatch[1]).find((x) => x.node === PIPE_JOB && x.name === "report" && x.version === Number(prOneMatch[2]));
+    if (!a) return sendError(res, 404, "报告版本不存在");
+    try {
+      const report = JSON.parse(fs.readFileSync(path.join(ROOT, a.path, "report.json"), "utf8"));
+      const meta = pipelineReports(prOneMatch[1]).find((x) => x.version === a.version) || {};
+      return sendJson(res, 200, { ok: true, version: a.version, assetId: a.id, runId: a.runId, supersededBy: meta.supersededBy || null, regenerated: meta.regenerated || 0,
+        md: `/api/assets/${encodeURIComponent(a.id)}/file?rel=report.md`, report });
+    } catch (e) {
+      return sendError(res, 500, `报告读取失败：${e.message}`);
+    }
+  }
+
   // 编排视图（只读）与整条工作流启动
   const orchMatch = p.match(/^\/api\/projects\/([\w-]+)\/orchestration$/);
   if (req.method === "GET" && orchMatch) {
@@ -3930,6 +4133,10 @@ setTimeout(() => {
 }, 1500);
 setInterval(() => {
   refreshLakeInventory().catch(() => {});
+}, 60000).unref();
+setInterval(() => {
+  if (process.env.SDC_PIPELINE_AUTO === "0") return;
+  pipelineAutoReport().catch((e) => console.error(`[pipeline] 自动报告检查失败：${e.message}`));
 }, 60000).unref();
 
 const server = http.createServer((req, res) => {

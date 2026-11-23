@@ -10,7 +10,7 @@ const path = require("node:path");
 const L = (zh, en) => ({ zh, en });
 
 // 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
-const ENGINE = { fact: "rule", version: "2026-11i" };
+const ENGINE = { fact: "rule", version: "2026-11j" };
 const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", eval: "07 评测", sim: "08 仿真", loop: "09 监控回流" };
 
 function readJson(file) {
@@ -1129,6 +1129,41 @@ BUILDERS["loop.rounds"] = (art) => {
         y1: null,
       }),
     ],
+  };
+};
+
+BUILDERS["pipeline.report"] = (art) => {
+  const r = readJson(path.join(art, "pipeline", "report", "report.json"));
+  if (!r || !Array.isArray(r.nodes)) return null;
+  const c = r.counts || {};
+  const k = r.key || {};
+  const selfFail = (r.self_checks || []).filter((x) => x.status === "fail");
+  const selfWarn = (r.self_checks || []).filter((x) => x.status === "warn");
+  return {
+    verdict: r.verdict,
+    headline: L(`实例 #${r.instance && r.instance.id} · ${r.verdict_zh}：${r.headline}`, `Instance #${r.instance && r.instance.id}: ${r.verdict}`),
+    metrics: [
+      metric("节点成功", "Nodes OK", `${c.ok}/${c.total}`),
+      metric("部分可信", "Partial", c.partial),
+      metric("整体 ΔmAP50", "Overall Δ", k.delta != null ? k.delta : null, { display: k.delta != null ? String(k.delta) : "—" }),
+      metric("门禁", "Gate", k.gate_passed == null ? "—" : k.gate_passed ? "通过" : "不通过", { good: k.gate_passed === true }),
+      metric("可信度问题", "Trust issues", (r.warnings || []).length),
+      metric("入湖", "Lakehouse", r.lake && r.lake.ok ? "已写入" : "未写入", { good: Boolean(r.lake && r.lake.ok) }),
+    ],
+    interpretation: L(
+      `本报告汇总调度器工作流「${r.workflow}」实例 #${r.instance && r.instance.id} 的 ${c.total} 个节点。` +
+        (r.blocker ? `流水线停在「${r.blocker.name}」。` : "") +
+        ((r.warnings || []).length ? `去重后的可信度问题：${r.warnings.map((w) => `${w.label}（${w.count} 个节点）`).join("；")}。` : "各节点没有可信度问题。") +
+        (r.compare ? ` 与上一次（实例 #${r.compare.prev_instance}）相比：${r.compare.note || "见对比表"}。` : " 这是该工作流的第一份报告。"),
+      `Summary of ${c.total} nodes in instance #${r.instance && r.instance.id}.`
+    ),
+    caveats: [
+      ...selfFail.map((x) => L(`报告自检失败 · ${x.label}：${x.detail}`, `Self-check failed: ${x.label}`)),
+      ...selfWarn.map((x) => L(`报告自检提醒 · ${x.label}：${x.detail}`, `Self-check warning: ${x.label}`)),
+      ...(r.lake && !r.lake.ok ? [L(r.lake.note, "Not written to lakehouse")] : []),
+    ],
+    nextActions: [],
+    charts: [],
   };
 };
 
