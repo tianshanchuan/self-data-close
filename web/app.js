@@ -832,7 +832,7 @@ function jobCardHTML(job, opts = {}) {
       : last.status === "error"
         ? `上次运行 ${hhmmss(last.startedAt)} 失败${last.exitCode != null ? ` · 退出码 ${last.exitCode}` : " · 已中断"}${last.note ? `（${esc(last.note)}）` : ""}`
         : `正在运行 · ${fmtDur(elapsed(last))}`
-    : "尚未运行";
+    : job.lastRunLabel || "尚未运行";
   const codeEntry = state.code.byJob[job.id] || null;
   const hasConclusion = Boolean(last && last.status !== "running");
   const actions = isRunning
@@ -844,7 +844,7 @@ function jobCardHTML(job, opts = {}) {
     </div>`;
   const warn = job.warn ? `<span class="chip chip-run" title="${esc(job.warn)}">注意</span>` : "";
   const needs = needsTitles.length ? `前置：${esc(needsTitles.join("、"))}` : "";
-  return `<article class="job${isRunning ? " is-running" : ""}${compact ? " job-compact" : ""}" data-job-card="${esc(job.id)}"${opts.node ? ` data-orch-node="${esc(opts.node)}"` : ""}>
+  return `<article class="job${isRunning ? " is-running" : ""}${compact ? " job-compact" : ""}" data-job-card="${esc(job.id)}"${opts.node ? ` data-orch-node="${esc(opts.node)}" data-orch-sig="${esc(orchCardSig(opts.node))}"` : ""}>
     ${opts.strip || ""}
     <div class="job-head">
       <h3 class="job-title" title="${esc(job.title)}">${esc(job.title)}</h3>
@@ -1606,6 +1606,33 @@ function orchStripHTML(code) {
     ? `<a class="orch-strip ${orchClass(n.state)}" data-orch-strip="${esc(code)}" href="#/run/${esc(n.runId)}" title="${esc(n.headline || "打开这次运行的报告")}">${esc(label)}</a>`
     : `<div class="orch-strip ${orchClass(n.state)}" data-orch-strip="${esc(code)}">${esc(label)}</div>`;
 }
+// 叠加实例时，卡片的「上次运行 / 运行·停止 / 本轮结论」都取本实例这个节点的运行，不取该作业全局最近一次
+function orchOverlay() {
+  const o = state.orch;
+  return o.data && o.data.instance && (!o.workflow || o.data.instance.workflow === o.workflow) ? o.data : null;
+}
+function orchJobView(job, code) {
+  const d = orchOverlay();
+  if (!d) return job;
+  const n = d.nodes ? d.nodes[code] : null;
+  const r = orchNodeRun(n);
+  const view = Object.assign({}, job, { lastRun: r || null, running: Boolean(r && r.status === "running") });
+  if (!r) view.lastRunLabel = !n ? `实例 #${d.instance.id}：该节点未执行` : n.runId ? `实例 #${d.instance.id}：运行 ${n.runId} 的记录读取中` : `实例 #${d.instance.id}：调度器状态${ORCH_STATE_LABEL[n.state] || n.state}，还没从节点日志里找到对应的作业运行`;
+  return view;
+}
+// 节点对应的作业运行：服务端带了完整运行信息就用它；只带了 runId（旧服务端）就从运行列表里找，再不行按 runId + 状态拼一个
+function orchNodeRun(n) {
+  if (!n || !n.runId) return null;
+  if (n.run) return n.run;
+  const r = (state.runs || []).find((x) => x.runId === n.runId);
+  if (r) return r;
+  return { runId: n.runId, status: n.runStatus || (/SUCCESS/.test(String(n.state)) ? "success" : /FAIL|KILL|STOP/.test(String(n.state)) ? "error" : "running"), startedAt: n.startTime ? n.startTime.replace(" ", "T") + "+08:00" : null, endedAt: n.endTime ? n.endTime.replace(" ", "T") + "+08:00" : null };
+}
+function orchCardSig(code) {
+  const d = orchOverlay();
+  const r = d && d.nodes && orchNodeRun(d.nodes[code]);
+  return d ? `${d.instance.id}:${r ? r.runId + ":" + r.status : "-"}` : "none";
+}
 function orchPipelineHTML() {
   const o = state.orch;
   const head = (inner) => `<section class="section" id="orch-section">
@@ -1632,7 +1659,7 @@ function orchPipelineHTML() {
         .map((t) => {
           const job = state.jobs.find((j) => j.id === t.jobId);
           if (!job) return `<div class="job job-compact is-missing">节点 ${esc(t.name)}：作业 ${esc(t.jobId)} 不存在</div>`;
-          return jobCardHTML(job, { compact: true, node: t.code, strip: orchStripHTML(t.code) });
+          return jobCardHTML(orchJobView(job, t.code), { compact: true, node: t.code, strip: orchStripHTML(t.code) });
         })
         .join("");
       return `${i ? `<div class="orch-arrow" aria-hidden="true">→</div>` : ""}<div class="orch-col" data-level="${lv}">${cards}</div>`;
@@ -1649,7 +1676,12 @@ function orchPipelineHTML() {
       <label class="orch-field">实例 <select data-orch-inst>${instOpts}</select></label>
       <span class="orch-meta" data-orch-meta>${instLine}</span>
       <span class="orch-spacer"></span>
-      <button class="btn btn-primary btn-sm" data-orch-run="${esc(wf.code)}" data-orch-name="${esc(wf.name)}" type="button"${running || wf.release !== "ONLINE" ? " disabled" : ""} title="${running ? "已有实例在运行" : wf.release !== "ONLINE" ? "工作流未上线" : "通过调度器按依赖跑完整条工作流"}">${ICON.play} 运行整条工作流</button>
+      ${(() => {
+        const busy = insts.find((x) => ORCH_RUNNING.test(String(x.state)));
+        const btn = `<button class="btn btn-primary btn-sm" data-orch-run="${esc(wf.code)}" data-orch-name="${esc(wf.name)}" type="button"${busy || wf.release !== "ONLINE" ? " disabled" : ""} title="${busy ? `新起一个实例；实例 #${esc(busy.id)} 正在运行，主线节点共用湖仓与训练资源，同一时间只跑一个实例` : wf.release !== "ONLINE" ? "工作流未上线" : "通过调度器新起一个实例，按依赖跑完整条工作流"}">${ICON.play} 新起一次运行</button>`;
+        const note = busy ? `<span class="orch-busy">实例 #${esc(busy.id)} 运行中，结束后可新起${!sel || String(sel.id) !== String(busy.id) ? ` · <a href="javascript:void 0" data-orch-goto="${esc(busy.id)}">切到 #${esc(busy.id)}</a>` : ""}</span>` : "";
+        return btn + note;
+      })()}
       ${dsLink ? `<a class="btn btn-quiet btn-sm" href="${dsLink}" target="_blank" rel="noreferrer">在调度器里打开 ↗</a>` : ""}
     </div>
     <div class="orch-flow" role="list" aria-label="${esc(wf.name)} 节点">${colHTML}</div>
@@ -1799,7 +1831,7 @@ function viewPipelineReport(pid, version, vs) {
   const chain = [
     ["入湖", k.ingest_headline], ["dbt（数据集）", k.dbt_headline], ["训练", k.train_headline],
     ["评测", k.delta != null ? `微调 ${k.map50_ft} vs 基线 ${k.map50_bl}，Δ=${k.delta}${k.ci ? `，95% CI [${k.ci[0]}, ${k.ci[1]}]` : ""}` : null],
-    ["门禁", k.gate_headline], ["轮次", k.round ? `第 ${k.round} 轮 · ${k.round_action || ""}` : null], ["marts", k.marts_headline], ["dbt（marts）", k.dbt_marts_headline],
+    ["切片", k.slices_headline], ["域偏移", k.shift_headline], ["门禁", k.gate_headline], ["坏例台账", k.ledger_headline], ["需求单", k.requirement_headline], ["轮次", k.round ? `第 ${k.round} 轮 · ${k.round_action || ""}` : null], ["marts", k.marts_headline], ["dbt（marts）", k.dbt_marts_headline],
   ].filter((x) => x[1]).map((x) => `<li><b>${esc(x[0])}</b>：${esc(x[1])}</li>`).join("");
   const selfc = (r.self_checks || []).map((s) => `<li class="trust-${esc(s.status)}"><span class="mark">${ST[s.status] || "—"}</span><b>${esc(s.label)}</b>：${esc(s.detail)}</li>`).join("");
   const warns = (r.warnings || []).length
@@ -1849,6 +1881,9 @@ function viewPipelineReport(pid, version, vs) {
       <div class="report-kpi"><div class="v">${esc(k.delta != null ? k.delta : "—")}</div><div class="l">整体 ΔmAP50</div></div>
       <div class="report-kpi"><div class="v">${k.gate_passed == null ? "—" : k.gate_passed ? "通过" : "不通过"}</div><div class="l">门禁</div></div>
     </div>
+    ${r.instance.note ? `<p class="muted">${esc(r.instance.note)}</p>` : ""}
+    ${r.findings && r.findings.points ? `<h3 class="pipe-sub">本次结论</h3><ul class="pipe-chain">${r.findings.points.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${r.findings && r.findings.next && r.findings.next.length ? `<h3 class="pipe-sub">下一步</h3><ul class="pipe-chain">${r.findings.next.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
     ${r.blocker ? `<p class="callout err">卡点：<b>${esc(r.blocker.name)}</b>（${esc(r.blocker.jobId)}）—— ${esc(r.blocker.headline || P_STATE[r.blocker.state] || r.blocker.state || "")}</p>` : ""}
     <h2 class="section-title">二、节点逐项</h2>
     <div class="table-wrap"><table class="table"><thead><tr><th class="num">#</th><th>节点</th><th>作业</th><th>状态</th><th class="num">耗时</th><th>判定</th><th>可信度</th><th>关键结论</th><th></th></tr></thead><tbody>${nodes}</tbody></table></div>
@@ -1896,6 +1931,10 @@ function patchOrchestration() {
   const wfSel = sec.querySelector("[data-orch-wf]");
   if (!wfSel || (state.orch.workflow && wfSel.value !== state.orch.workflow)) return false;
   let ok = true;
+  // 某张卡片在本实例里的运行变了（开始 / 结束 / 换了实例）：整页重画，按钮由 bindViewEvents 统一绑定一次
+  for (const card of sec.querySelectorAll("[data-orch-node]")) {
+    if (card.dataset.orchSig !== orchCardSig(card.dataset.orchNode)) return false;
+  }
   sec.querySelectorAll("[data-orch-strip]").forEach((el) => {
     const tmp = document.createElement("div");
     tmp.innerHTML = orchStripHTML(el.dataset.orchStrip);
@@ -1909,7 +1948,7 @@ function patchOrchestration() {
   const btn = sec.querySelector("[data-orch-run]");
   const wf = (d.workflows || []).find((w) => w.code === (state.orch.workflow || d.workflow));
   const running = (d.instances || []).some((x) => wf && x.workflow === wf.code && ORCH_RUNNING.test(String(x.state)));
-  if (btn) btn.disabled = running || !wf || wf.release !== "ONLINE";
+  if (btn && btn.disabled !== (running || !wf || wf.release !== "ONLINE")) return false; // 占用状态变了：整页重画（按钮旁的说明一起更新）
   const sum = sec.querySelector("[data-pipe-sum]");
   const fresh = pipeSummaryHTML(d.instance, d);
   if (sum && fresh) {
@@ -3679,6 +3718,12 @@ function bindViewEvents() {
   );
   main.querySelectorAll("[data-orch-run]").forEach((b) => b.addEventListener("click", () => runOrchestration(b.dataset.orchRun, b.dataset.orchName)));
   bindPipeEvents(main);
+  main.querySelectorAll("[data-orch-goto]").forEach((a) =>
+    a.addEventListener("click", () => {
+      state.orch.instance = a.dataset.orchGoto;
+      loadOrchestration(state.orch.projectId);
+    })
+  );
   main.querySelectorAll("[data-run-job]").forEach((b) =>
     b.addEventListener("click", () => runJob(b.dataset.runJob, b.closest(".job")))
   );

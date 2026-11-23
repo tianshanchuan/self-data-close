@@ -25,6 +25,9 @@ VERDICT_ZH = {"pass": "通过", "warn": "关注", "fail": "不通过", "done": "
 TRUST_ZH = {"trusted": "可信", "partial": "部分可信", "untrusted": "不可作结论", "none": "无数据结论", None: "—"}
 
 
+RULE_ZH = {"overall-non-inferiority": "整体非劣性", "target-slice": "目标切片提升", "other-slices": "其它切片不退化", "shift": "域偏移不退化"}
+
+
 def load(p):
     try:
         return json.load(open(p, encoding="utf-8"))
@@ -81,6 +84,18 @@ def key_chain(nodes, assets_root):
         k["gate_verdict"] = g.get("verdict")
         k["gate_passed"] = g.get("verdict") == "pass"
         k["gate_headline"] = g.get("headline")
+        for a in g.get("assets") or []:
+            j = load(os.path.join(assets_root, a["path"], "regression.json")) if a.get("path") else None
+            if j and j.get("rules"):
+                k["gate_rules"] = [{"rule": x.get("rule"), "passed": x.get("passed"), "skipped": x.get("skipped"), "detail": x.get("detail")} for x in j["rules"]]
+                fails = [x for x in j["rules"] if not x.get("passed") and not x.get("skipped")]
+                if fails:
+                    k["gate_headline"] = f"发布门禁未通过：{len(fails)} 条规则失败——" + "；".join(f"{RULE_ZH.get(x.get('rule'), x.get('rule'))}（{x.get('detail')}）" for x in fails)
+                break
+    for job, lab in (("eval.slices", "slices"), ("eval.shift", "shift"), ("loop.badcase-ledger", "ledger"), ("loop.requirement", "requirement")):
+        n = first(job)
+        if n:
+            k[lab + "_headline"] = n.get("headline")
     rd = first("loop.rounds")
     if rd:
         for a in rd.get("assets") or []:
@@ -148,6 +163,7 @@ def warnings_of(nodes):
                 if c["status"] == "fail":
                     a["status"] = "fail"
                 a["nodes"].append(n["name"])
+                a.setdefault("details", {})[n["name"]] = c.get("detail")
     out = sorted(agg.values(), key=lambda a: (a["status"] != "fail", -len(a["nodes"])))
     for a in out:
         a["count"] = len(a["nodes"])
@@ -173,6 +189,44 @@ def compare(cur, prev):
                      "与上一次是不同实验：指标差异反映数据或配方的变化" if ck.get("experiment_key") and pk.get("experiment_key") else "")}
 
 
+def findings(r):
+    """把各节点结论汇成「本次结论 + 下一步」：只用节点事实，不另做推断。"""
+    k, out, nxt = r["key"], [], []
+    if r.get("blocker"):
+        out.append(f"流水线没有跑完：停在「{r['blocker']['name']}」，其后的节点没有执行，本次没有完整结论。")
+        nxt.append(f"先看「{r['blocker']['name']}」的节点报告排除故障，再重跑整条工作流。")
+        return {"points": out, "next": nxt}
+    if k.get("delta") is not None:
+        ci = k.get("ci") or [None, None]
+        sig = "显著变差" if ci[1] is not None and ci[1] < 0 else "显著变好" if ci[0] is not None and ci[0] > 0 else "差异不显著"
+        out.append(f"模型：微调后 mAP50 {k.get('map50_ft')}，预训练基线 {k.get('map50_bl')}，Δ={k['delta']}（95% CI [{ci[0]}, {ci[1]}]），{sig}。")
+    if k.get("slices_headline"):
+        out.append(f"切片：{k['slices_headline']}。")
+    if k.get("shift_headline"):
+        out.append(f"域偏移：{k['shift_headline']}。")
+    if "gate_passed" in k:
+        out.append(("门禁：通过，可进入发布。" if k["gate_passed"] else f"门禁：{k.get('gate_headline')}。不能发布。"))
+    if k.get("round"):
+        out.append(f"轮次：第 {k['round']} 轮，{k.get('round_action') or ''}" + ("——与已有实验结果相同，重复跑同一配方不会改变结论。" if k.get("replica") else "。"))
+    if k.get("requirement_headline"):
+        out.append(f"下一轮数据需求：{k['requirement_headline']}。")
+    c = r["counts"]
+    out.append(f"可信度：{c['trusted']} 个节点可信、{c['partial']} 个部分可信、{c['untrusted']} 个不可作结论；"
+               + ("没有需要处理的可信度问题。" if not r["warnings"] else "问题集中在：" + "、".join(f"{w['label']}（{w['count']} 个节点）" for w in r["warnings"][:3]) + "。"))
+    if k.get("gate_passed") is False:
+        if k.get("replica"):
+            nxt.append("本次是已有实验的复现，换训练配方（冻结层数 / 学习率 / 优化器）或换数据后再跑，否则结果不会变。")
+        nxt.append("按需求单补数据（目标切片优先），用扩展集重跑整条流水线。")
+    for w in r["warnings"]:
+        if w["label"] == "方法与数据真实性":
+            nxt.append("难例挖掘用了 COCO 真值：接入真实回流 + 人工标注后才能消除这条警告。")
+        elif w["label"] == "代码可追溯":
+            nxt.append("有节点的上游运行带未提交改动：提交代码后重跑相关上游节点。")
+        elif w["label"] == "训练与评测同一数据集版本":
+            nxt.append("部分上游旧评测没有核对数据集版本：重跑这些评测或从链路里换掉。")
+    return {"points": out, "next": list(dict.fromkeys(nxt))}
+
+
 def to_md(r):
     L = []
     inst = r["instance"]
@@ -190,6 +244,22 @@ def to_md(r):
     if r.get("blocker"):
         L.append("")
         L.append(f"卡点：**{r['blocker']['name']}**（{r['blocker']['jobId']}）—— {r['blocker'].get('headline') or r['blocker'].get('state')}")
+    if inst.get("note"):
+        L.append("")
+        L.append(f"> {inst['note']}（调度器生成时状态：{STATE_ZH.get(inst.get('dsState'), inst.get('dsState'))}）")
+    f = r.get("findings") or {}
+    if f.get("points"):
+        L.append("")
+        L.append("### 本次结论")
+        L.append("")
+        for x in f["points"]:
+            L.append(f"- {x}")
+    if f.get("next"):
+        L.append("")
+        L.append("### 下一步")
+        L.append("")
+        for x in f["next"]:
+            L.append(f"- {x}")
     L.append("")
     L.append("## 二、节点逐项")
     L.append("")
@@ -204,7 +274,9 @@ def to_md(r):
     k = r["key"]
     for lab, v in (("入湖", k.get("ingest_headline")), ("dbt（数据集）", k.get("dbt_headline")), ("训练", k.get("train_headline")),
                    ("评测", f"微调 {k.get('map50_ft')} vs 基线 {k.get('map50_bl')}，Δ={k.get('delta')}，95% CI {k.get('ci')}" if k.get("delta") is not None else None),
+                   ("切片", k.get("slices_headline")), ("域偏移", k.get("shift_headline")),
                    ("门禁", k.get("gate_headline")),
+                   ("坏例台账", k.get("ledger_headline")), ("需求单", k.get("requirement_headline")),
                    ("轮次", (f"第 {k.get('round')} 轮 · {k.get('round_action')}" if k.get("round") else None)),
                    ("marts", k.get("marts_headline")), ("dbt（marts）", k.get("dbt_marts_headline"))):
         if v:
@@ -315,7 +387,15 @@ def main():
         except OSError:
             pass
     write_json_atomic(os.path.join(a.out_dir, "manifest.json"), man)
-    inst = man["instance"]
+    inst = dict(man["instance"])
+    # 报告节点本身在实例里执行：生成时实例必然还是「运行中」。其余节点都已结束时，按节点结果给出实例的有效状态与结束时间，
+    # 并注明这是报告节点执行时的快照（调度器里的最终状态在报告节点结束后才落定）
+    if man.get("terminal") and not inst.get("endTime"):
+        ends = [t.get("endTime") for t in man["tasks"] if t.get("endTime")]
+        inst["dsState"] = inst.get("state")
+        inst["state"] = "FAILURE" if any(t.get("state") in FAIL_STATES for t in man["tasks"]) else "SUCCESS"
+        inst["endTime"] = max(ends) if ends else None
+        inst["note"] = "报告由实例内的报告节点生成：状态与结束时间取自前序节点（不含报告节点自身）"
     nodes = []
     for t in man["tasks"]:
         n = dict(t)
@@ -364,6 +444,7 @@ def main():
         "key": key, "self_checks": checks, "warnings": warns,
     }
     r["compare"] = compare(r, man.get("previous"))
+    r["findings"] = findings(r)
     r["lake"] = {"ok": False, "note": "未入湖（--no-lake）"} if a.no_lake else write_lake(r)
     write_json_atomic(os.path.join(a.out_dir, "report.json"), r)
     open(os.path.join(a.out_dir, "report.md"), "w", encoding="utf-8").write(to_md(r))

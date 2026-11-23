@@ -1858,3 +1858,5 @@ a.orch-strip:hover { text-decoration: underline; }
 .pipe-report .callout { padding: var(--sp-3) var(--sp-4); border-radius: var(--r-panel); border: 1px solid var(--line-strong); margin: var(--sp-3) 0; }
 .pipe-report .callout.err { border-color: var(--err); } .pipe-report .callout.warn { border-color: var(--warn); }
 .pipe-report .report-head .actions { display: flex; gap: var(--sp-2); }
+
+.orch-busy { font-size: var(--fs-label); color: var(--muted); }

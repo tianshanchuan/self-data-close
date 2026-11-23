@@ -3078,6 +3078,8 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
         retries: tis.filter((x) => String(x.taskCode) === code).length - 1,
         runId,
         runStatus: run ? run.status : null,
+        // 卡片按实例显示用：本实例这次运行的事实（不是该作业全局最近一次）
+        run: run ? { runId: run.runId, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, exitCode: run.exitCode, gateFailed: Boolean(run.gateFailed), note: run.note || null } : null,
         verdict: brief ? brief.verdict : null,
         trust: brief ? brief.trust : null,
         headline: brief && brief.headline ? brief.headline.zh : null,
