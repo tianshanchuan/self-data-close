@@ -815,7 +815,8 @@ BUILDERS["eval.slices"] = (art) => {
   const bad = (readLines(pick(art, ["eval", "slices", "badcases.jsonl"], ["eval", "badcases.jsonl"]), 100000)).length;
   const weakest = rows.filter((r) => !r.insufficient && r.delta != null).slice().sort((a, b) => a.delta - b.delta)[0];
   const target = weakest ? weakest.slice : "";
-  const failed = rows.filter((r) => !r.insufficient && r.delta != null && r.delta < 0);
+  // 与门禁同口径：CI 上界 < 0 才算显著退化（无 CI 时退回点估计）
+  const failed = rows.filter((r) => !r.insufficient && r.delta != null && (r.delta_ci ? r.delta_ci[1] < 0 : r.delta < 0));
   const verdict = failed.length ? "warn" : "pass";
   const weakZh = weakest ? `${weakest.slice}（Δ=${weakest.delta}${weakest.delta_ci ? `，CI [${num(weakest.delta_ci[0], 3)}, ${num(weakest.delta_ci[1], 3)}]` : ""}）` : "—";
   return {
@@ -827,11 +828,11 @@ BUILDERS["eval.slices"] = (art) => {
     metrics: [
       metric("切片数", "Slices", rows.length),
       metric("最弱切片 Δ", "Weakest Δ", weakest ? weakest.delta : null),
-      metric("弱切片数（Δ<0）", "Degraded slices", failed.length),
+      metric("显著退化切片（CI 上界<0）", "Significantly degraded", failed.length),
       metric("坏例图", "Bad-case images", bad),
     ],
     interpretation: L(
-      `按面积/密集/低光照/类别组切分测试集后，共 ${rows.length} 个切片；其中 ${failed.length} 个切片相对基线退化（Δ<0），最弱的是 ${weakest ? weakest.slice : "—"}。坏例（漏检/误检/低置信）共 ${bad} 张，已落表供回流。注意：切片样本越小 CI 越宽，n_gt<20 的切片只作参考、不参与硬门禁。`,
+      `按面积/密集/低光照/类别组切分测试集后，共 ${rows.length} 个切片；其中 ${failed.length} 个切片相对基线显著退化（Δ 的 95% CI 上界 < 0，与门禁同口径），最弱的是 ${weakest ? weakest.slice : "—"}。坏例（漏检/误检/低置信）共 ${bad} 张，已落表供回流。注意：切片样本越小 CI 越宽，n_gt<20 的切片只作参考、不参与硬门禁。`,
       `The test set was split into ${rows.length} slices; ${failed.length} degraded (Δ<0), weakest ${weakest ? weakest.slice : "—"}. ${bad} bad-case images were recorded for backflow. Slices with n_gt<20 are reported only and excluded from the hard gate.`
     ),
     caveats: [
@@ -856,49 +857,60 @@ BUILDERS["eval.slices"] = (art) => {
 BUILDERS["mine.hard"] = (art) => {
   const rep = readJson(path.join(art, "mining", "mining_report.json"));
   if (!rep) return null;
-  const bs = rep.byStrategy || {};
+  // 按「实际出现的策略」统计（byStrategyAll）：之前只认 4 种固定键，域偏移挖掘（shift-*）全被显示成 0
+  const all = rep.byStrategyAll || rep.byStrategy || {};
+  const NAME = { "rule-crowded": "规则·密集", "rule-lowlight": "规则·低光", "rule-class": "规则·类别", uncertainty: "模型不确定性", "rule-small": "规则·小目标", "rule-medium": "规则·中目标", "rule-large": "规则·大目标" };
+  const nameOf = (k) => NAME[k] || (k.startsWith("shift-") ? `域偏移·${k.slice(6)}` : k);
+  const entries = Object.entries(all).filter(([k, v]) => k !== "random" && v > 0).sort((a, b) => b[1] - a[1]);
+  const share = rep.sliceShare || {};
+  const hard = share.hard || {};
+  const ctrl = share.control || {};
+  const req = rep.requirement || {};
+  const lineageWarn = req.lineage && req.lineage !== "ok" && req.lineage !== "none";
   return {
-    verdict: rep.picked > 0 ? "pass" : "warn",
+    verdict: rep.picked > 0 && !lineageWarn ? "pass" : "warn",
     cost: {
       images: rep.inferredPool || 0,
       elapsedMs: (rep.cost && rep.cost.elapsedMs) || 0,
       imagesPerSecond: (rep.cost && rep.cost.imagesPerSecond) || null,
     },
     headline: L(
-      `难例挖掘：从 ${rep.pool} 张候选里选 ${rep.picked} 张（规则/不确定性），另出 ${rep.control} 张随机对照`,
-      `Hard mining: picked ${rep.picked} of ${rep.pool} candidates, plus ${rep.control} random controls`
+      `难例挖掘：从 ${rep.pool} 张候选里选 ${rep.picked} 张（${entries.map(([k, v]) => `${nameOf(k)} ${v}`).join("、") || "—"}），另出 ${rep.control} 张随机对照${req.target_slice ? `；目标切片 ${req.target_slice}` : ""}`,
+      `Hard mining: ${rep.picked} of ${rep.pool} (${entries.map(([k, v]) => `${k} ${v}`).join(", ") || "—"}), plus ${rep.control} random controls`
     ),
     metrics: [
       metric("候选池", "Pool", rep.pool),
       metric("难例池", "Hard pool", rep.picked),
       metric("随机对照", "Random control", rep.control),
-      metric("规则-密集", "crowded", bs["rule-crowded"] || 0),
-      metric("规则-低光", "lowlight", bs["rule-lowlight"] || 0),
-      metric("不确定性", "uncertainty", bs.uncertainty || 0),
+      ...entries.slice(0, 3).map(([k, v]) => metric(nameOf(k), k, v)),
+      metric("难例/对照 平均真值框", "Avg GT hard/control", hard.avg_gt != null ? `${hard.avg_gt} / ${ctrl.avg_gt}` : "—"),
+      metric("难例与对照重叠", "Overlap", rep.controlOverlap != null ? rep.controlOverlap : "—"),
     ],
     interpretation: L(
-      `候选池来自未进入当前数据集的 COCO 图（共 ${rep.pool} 张参与推理）。难例池 ${rep.picked} 张：密集规则 ${bs["rule-crowded"] || 0}、低光规则 ${bs["rule-lowlight"] || 0}、类别规则 ${bs["rule-class"] || 0}、模型不确定性 ${bs.uncertainty || 0}；同时抽 ${rep.control} 张随机图作对照组（同数量）。候选图自带 COCO GT，本步模拟“挖掘→标注回填”。`,
-      `Candidates come from COCO images not in the current dataset (${rep.pool} inferred). Hard pool: crowded ${bs["rule-crowded"] || 0}, lowlight ${bs["rule-lowlight"] || 0}, class-group ${bs["rule-class"] || 0}, uncertainty ${bs.uncertainty || 0}; ${rep.control} random controls. Candidates already carry GT; this step simulates mining→label backfill.`
+      `候选池来自未进入当前数据集的 COCO 图（共 ${rep.pool} 张参与推理）。难例池 ${rep.picked} 张，按实际策略：${entries.map(([k, v]) => `${nameOf(k)} ${v} 张`).join("、") || "—"}。` +
+        `${req.target_slice ? `本次由需求单驱动，目标切片 ${req.target_slice}，优先策略 ${req.rule_first || "—"}；需求单血缘 ${req.lineage === "ok" ? "一致（挖掘模型就是暴露该弱点的模型）" : req.lineage || "—"}。` : "本次没有需求单，按默认规则顺序挖掘。"}` +
+        `随机对照 ${rep.control} 张从全部候选独立抽样（与难例重叠 ${rep.controlOverlap ?? "—"} 张，允许重叠是为了不把对照组系统性变简单），` +
+        `难例平均真值框 ${hard.avg_gt ?? "—"}、对照 ${ctrl.avg_gt ?? "—"}；密集占比 ${hard.crowded ?? "—"} vs ${ctrl.crowded ?? "—"}。候选图自带 COCO 真值，本步模拟「挖掘 → 标注回填」。`,
+      `Candidates are COCO images not in the dataset (${rep.pool} inferred). Hard pool by strategy: ${entries.map(([k, v]) => `${k} ${v}`).join(", ") || "—"}. Control overlap ${rep.controlOverlap ?? "—"}; avg GT ${hard.avg_gt ?? "—"} vs ${ctrl.avg_gt ?? "—"}.`
     ),
-    caveats: [L("候选图 GT 已知，真实业务此步后接人工标注。", "Candidates already have GT; real projects need human labeling afterwards.")],
+    caveats: [
+      L("挖掘规则和打分用到了 COCO 真值（框数、类别、域偏移漏检数）；真实回流池没有标注，定向收益会被高估。", "Mining uses COCO ground truth; real backflow pools are unlabeled, so targeted gains are optimistic."),
+      ...(rep.controlOverlap ? [L(`难例池与对照池有 ${rep.controlOverlap} 张相同的图，两组实际只差 ${rep.picked - rep.controlOverlap} 张，定向与随机的差异会被稀释。`, `${rep.controlOverlap} images overlap between pools.`)] : []),
+      ...(lineageWarn ? [L(`需求单血缘：${req.lineage}（无法确认挖掘模型就是暴露弱点的模型）。`, `Requirement lineage: ${req.lineage}.`)] : []),
+    ],
     nextActions: [
-      { label: L("定向扩展建集", "Targeted extension"), jobId: "dataset.extend", reason: L("把难例池追加进 train，test 固定", "Append hard pool to train with fixed test") },
-      { label: L("随机对照扩展", "Random extension"), jobId: "dataset.extend-rand", reason: L("同数量随机对照组", "Same-size random control") },
+      { label: L("定向扩展", "Targeted extend"), jobId: "dataset.extend", reason: L("把难例池追加进训练集", "Add hard pool to training set") },
+      { label: L("随机对照扩展", "Random extend"), jobId: "dataset.extend-rand", reason: L("同数量随机对照，证明定向有效", "Same-size random control") },
     ],
-    charts: [
-      chart("strategies", {
-        kind: "bar",
-        title: L("难例池策略分布", "Hard pool by strategy"),
-        data: [
-          { name: L("密集", "crowded"), v: bs["rule-crowded"] || 0 },
-          { name: L("低光", "lowlight"), v: bs["rule-lowlight"] || 0 },
-          { name: L("类别组", "class"), v: bs["rule-class"] || 0 },
-          { name: L("不确定性", "uncertainty"), v: bs.uncertainty || 0 },
-          { name: L("随机对照", "random"), v: bs.random || 0, color: "var(--chart-2)" },
-        ],
-        digits: 0,
-      }),
-    ],
+    charts: entries.length
+      ? [chart("mine-strategy", {
+          kind: "bar",
+          title: L("难例池按策略", "Hard pool by strategy"),
+          categories: entries.map(([k]) => L(nameOf(k), k)),
+          series: [{ name: L("张数", "images"), values: entries.map(([, v]) => v) }],
+          digits: 0,
+        })]
+      : [],
   };
 };
 

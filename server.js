@@ -290,7 +290,7 @@ try {
     }
   }
   if (changed) {
-    fs.writeFileSync(STATE_FILE, JSON.stringify({ runs: state.runs.slice(-300) }, null, 2));
+    fs.writeFileSync(STATE_FILE, JSON.stringify({ runs: state.runs }, null, 2));
     console.log(`[self-data-close] 已把 ${changed} 个僵尸运行标记为中断`);
   }
 })();
@@ -301,7 +301,7 @@ function saveState() {
     saveTimer = null;
     const tmp = STATE_FILE + ".tmp";
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs.slice(-300) }, null, 2));
+      fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs }, null, 2));
       fs.renameSync(tmp, STATE_FILE);
     } catch (e) {
       console.error(`[self-data-close] 状态写入失败：${e.message}`);
@@ -316,7 +316,7 @@ function flushStateSync() {
       saveTimer = null;
     }
     const tmp = STATE_FILE + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs.slice(-300) }, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({ runs: state.runs }, null, 2));
     fs.renameSync(tmp, STATE_FILE);
   } catch {
     /* 关闭时尽力而为 */
@@ -595,6 +595,24 @@ function assetSql(kind, absPath, files) {
   return { engine: "none", sql: "", note: "该类型暂不支持在线 SQL" };
 }
 
+// 资产版本保留：最近 N 个 + 被引用的版本
+const KEEP_VERSIONS = Number(process.env.SDC_KEEP_VERSIONS || 3);
+// 某节点被引用过的版本：任一运行（含正在运行的）把它当作输入；冠军发布的源权重也算
+function referencedVersions(projectId, node) {
+  const keep = new Set();
+  for (const r of state.runs) {
+    if ((r.projectId || "default") !== projectId) continue;
+    for (const i of r.inputs || []) {
+      if (i && i.node === node && i.version != null && i.source !== "unused") keep.add(Number(i.version));
+    }
+  }
+  return keep;
+}
+// 运行引用的输入资产在磁盘上是否还在（可信度检查用：「可信」必须仍可复现）
+function missingInputFiles(r) {
+  return effectiveInputs(r.inputs).filter((i) => i.path && !fs.existsSync(path.isAbsolute(i.path) ? i.path : path.join(ROOT, i.path)));
+}
+
 // 运行成功后把产物快照成带版本的资产
 async function snapshotAssets(live, run, job) {
   if (!job) return;
@@ -713,15 +731,23 @@ async function snapshotAssets(live, run, job) {
   if (added) {
     writeAssets(project.id, assets);
     appendLog(live, `\n[web] 已入账 ${added} 项数据资产（v${version}）\n`);
-    // 版本保留：每个 node 只留最近 3 个版本目录
+    // 版本保留：每个 node 保留最近 KEEP_VERSIONS 个版本目录，且「被任何运行当作输入引用过」的版本永不删除
+    // （之前只留最近 3 个、不看引用，第二轮训练时把第一轮被评测引用的权重 v10 删掉了，结论无法复现）
     try {
+      const keep = referencedVersions(project.id, job.id);
       const vers = fs
         .readdirSync(nodeRoot, { withFileTypes: true })
         .filter((d) => d.isDirectory() && /^v\d+$/.test(d.name))
         .map((d) => d.name)
         .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-      for (const oldV of vers.slice(0, Math.max(0, vers.length - 3))) {
+      const removed = [];
+      for (const oldV of vers.slice(0, Math.max(0, vers.length - KEEP_VERSIONS))) {
+        if (keep.has(Number(oldV.slice(1)))) continue;
         fs.rmSync(path.join(nodeRoot, oldV), { recursive: true, force: true });
+        removed.push(oldV);
+      }
+      if (removed.length) {
+        appendLog(live, `[web] 版本保留：清理未被引用的旧版本 ${removed.join("、")}（被引用的版本 ${[...keep].sort((a, b) => a - b).map((v) => "v" + v).join("、") || "无"} 已保护）\n`);
       }
     } catch {
       /* 保留策略失败不影响主流程 */
@@ -2208,7 +2234,7 @@ function trustAudit(run, c) {
   } else if (job && !(job.inputs || []).length && (job.needs || []).length) {
     add("pinned", "输入版本绑定", "warn", `该作业不声明版本输入，直接读实时目录（依赖 ${job.needs.join("、")}），结果对应不到具体数据版本`);
   } else if (lostUp.length) {
-    add("pinned", "输入版本绑定", "warn", `上游运行记录已不存在：${lostUp.map((u) => u.runId).join("、")}（血缘断链）`);
+    add("pinned", "输入版本绑定", "warn", `上游运行记录已不存在：${lostUp.map((u) => u.runId).join("、")}（血缘断链；运行历史现已不再截断，这些记录在修复前就已丢失）`);
   } else {
     add("pinned", "输入版本绑定", "ok", own.length ? `${own.length} 个输入均为版本快照，上游 ${ups.length} 次运行可追溯` : "源头作业（无上游输入）");
   }
@@ -2263,6 +2289,13 @@ function trustAudit(run, c) {
   if (demo.length) add("method", "方法与数据真实性", "fail", `链路含演示 / 模拟数据：${demo.join("、")}——不能作为业务结论`);
   else if (meth.length) add("method", "方法与数据真实性", "warn", meth.map((id) => METHOD_CAVEATS[id]).join("；"));
   else add("method", "方法与数据真实性", "ok", "真实数据与真实模型，未发现已知方法缺陷");
+  // ⑦ 可复现：链路上每次运行引用的输入文件仍在磁盘上（被清理就无法复现，不能再算「可信」）
+  const gone = chain.map((r) => ({ r, miss: missingInputFiles(r) })).filter((x) => x.miss.length);
+  if (gone.length) {
+    add("files", "可复现（输入文件仍在）", "fail", gone.slice(0, 3).map((x) => `${nm(x.r)} 的 ${x.miss.map((i) => `${i.key}=v${i.version}`).join("、")}`).join("；") + (gone.length > 3 ? ` 等 ${gone.length} 处` : "") + " 的文件已被清理——结论无法复现，需从备份恢复或重跑上游");
+  } else {
+    add("files", "可复现（输入文件仍在）", "ok", `链路上 ${chain.length} 次运行引用的输入文件都在`);
+  }
   // ⑥ 结论规则
   add("rule", "结论规则", "ok", `专属结论规则（${(c.engine && c.engine.version) || "—"}）`);
   const level = checks.some((x) => x.status === "fail") ? "untrusted" : checks.some((x) => x.status === "warn") ? "partial" : "trusted";

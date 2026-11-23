@@ -81,6 +81,11 @@ def main():
         for name in sorted(os.listdir(ann_dir)):
             if name.endswith(".json"):
                 jobs.append((os.path.join(ann_dir, name), f"{prefix}annotations/{name}"))
+    # 元数据也入湖：下游导出完全从湖重建，不再回读本地数据集目录
+    for name in ("manifest.parquet", "DATASET_CARD.md", "build_report.json"):
+        lp = os.path.join(dataset_dir, name)
+        if os.path.isfile(lp):
+            jobs.append((lp, f"{prefix}meta/{name}"))
     uploaded = []
     with ThreadPoolExecutor(max_workers=8) as ex:
         for chunk in ex.map(put, [jobs[i:i + 8] for i in range(0, len(jobs), 8)]):

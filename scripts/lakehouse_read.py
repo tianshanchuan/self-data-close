@@ -122,12 +122,28 @@ def main():
     if errors:
         raise SystemExit("对象物化失败：" + "; ".join(errors[:3]))
 
-    shutil.copyfile(manifest, os.path.join(args.export, "manifest.parquet"))
-    # 拷贝数据集卡片（若存在），便于下游识别
-    for extra in ("DATASET_CARD.md", "build_report.json"):
-        src = os.path.join(dataset_dir, extra)
-        if os.path.isfile(src):
-            shutil.copyfile(src, os.path.join(args.export, extra))
+    # 元数据从湖里取（入湖时写在 meta/ 前缀下）；旧版本入湖时没有 meta/，才退回本地目录并在报告里标出
+    meta_source = {}
+    for name in ("manifest.parquet", "DATASET_CARD.md", "build_report.json"):
+        dst = os.path.join(args.export, name)
+        key = f"{BUCKET}/raw/{version_tag}/meta/{name}"
+        try:
+            with s3.open_input_stream(key) as st:
+                data = st.read()
+            with open(dst, "wb") as f:
+                f.write(data)
+            meta_source[name] = "lakehouse"
+        except Exception:  # noqa: BLE001
+            src = os.path.join(dataset_dir, name)
+            if os.path.isfile(src):
+                shutil.copyfile(src, dst)
+                meta_source[name] = "local-fallback"
+            elif name == "manifest.parquet":
+                raise SystemExit(f"湖里和本地都没有 manifest：{key}")
+    if "local-fallback" in meta_source.values():
+        print(f"⚠ 元数据部分来自本地目录（该版本入湖时还没写 meta/，重新入湖后可完全从湖重建）：{meta_source}")
+    else:
+        print("元数据（manifest / 数据卡片 / 建集报告）全部从湖仓读取")
 
     report = {
         "task": "湖仓并行读取与导出（下游消费）",
@@ -135,6 +151,7 @@ def main():
         "source": f"s3://{BUCKET}/raw/{version_tag}/",
         "dataset": {"node": node, "version": version},
         "sparkRead": read_report,
+        "metaSource": meta_source,
         "materialized": {
             "images": len([p for (p, s) in written if "/images/" in p]),
             "annotations": len([p for (p, s) in written if "/annotations/" in p]),
