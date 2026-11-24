@@ -24,7 +24,7 @@ def reports():
 
 def start_wf():
     o = orch()
-    wf = next(w for w in o["workflows"] if w["name"] == "sdc-mainline")
+    wf = next(w for w in o["workflows"] if w["name"] == "sdc-mainline" or w["name"].startswith("sdc-mainline-"))
     before = {x["id"] for x in o.get("instances") or []}
     r = b.http("POST", f"/api/projects/{P}/orchestration/run", {"workflow": wf["code"]}, timeout=60)
     if not r.get("ok"):
@@ -83,7 +83,7 @@ if a.skip_to <= 0:
     b.wait_url(b.API + "/api/config", 60, "控制台服务"); time.sleep(4)
     b.say("2 重新同步主线（14 节点）")
     b.run_job("orchestrate.ds-sync", P, {}, "同步主线到 DolphinScheduler")
-    o = orch(); wf = next(w for w in o["workflows"] if w["name"] == "sdc-mainline")
+    o = orch(); wf = next(w for w in o["workflows"] if w["name"] == "sdc-mainline" or w["name"].startswith("sdc-mainline-"))
     print(f"  sdc-mainline：{len(wf['tasks'])} 个节点，末节点 {wf['tasks'][-1]['jobId']}", flush=True)
     if len(wf["tasks"]) != 14: b.die("同步后节点数不是 14")
 

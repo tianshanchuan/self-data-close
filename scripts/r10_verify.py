@@ -18,7 +18,7 @@ def orch(inst=None, wf=None):
 
 def wf_code(name):
     o = orch()
-    w = next((w for w in o.get("workflows") or [] if w["name"] == name), None)
+    w = next((w for w in o.get("workflows") or [] if w["name"] == name or w["name"].startswith(name + "-")), None)
     if not w: b.die(f"调度器里没有工作流 {name}")
     return w
 
