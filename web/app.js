@@ -2801,14 +2801,45 @@ function renderCodeBody(editMode) {
   }
 }
 
+// 上一次写入 #main 的 HTML：定时刷新内容没变时跳过重画（DOM、滚动位置、动画、事件都原样保留）
+let lastMainHTML = null;
+let mainSkipped = false;
 function setMain(html) {
   const main = document.getElementById("main");
+  // 定时刷新会整页重画：同一路由下保存并恢复横向滚动容器（编排流水线）与页面纵向位置，避免跳回起点
+  const hash = currentHash();
+  const sameRoute = main.dataset.renderedHash === hash;
+  mainSkipped = sameRoute && html === lastMainHTML;
+  if (mainSkipped) return;
+  const saved = [];
+  const pageY = window.scrollY;
+  if (sameRoute) {
+    main.querySelectorAll("[data-orch-flow]").forEach((el, i) => {
+      if (el.scrollLeft > 0) saved.push({ key: el.getAttribute("aria-label") || "", i, left: el.scrollLeft });
+    });
+  }
   try {
     main.innerHTML = html;
+    lastMainHTML = html;
   } catch (e) {
     main.innerHTML = `<div class="empty"><b>渲染失败</b><p>${esc(e.message)}</p></div>`;
+    lastMainHTML = null;
     console.error(e);
   }
+  main.dataset.renderedHash = hash;
+  if (!sameRoute) return;
+  if (saved.length) {
+    const flows = [...main.querySelectorAll("[data-orch-flow]")];
+    for (const s of saved) {
+      const el = flows.find((f) => (f.getAttribute("aria-label") || "") === s.key) || flows[s.i];
+      if (!el) continue;
+      // .orch-flow 设了 scroll-behavior: smooth，直接赋值会从 0 动画滑回去（就是那一下“闪”）：恢复时临时改成瞬时
+      el.style.scrollBehavior = "auto";
+      el.scrollLeft = s.left;
+      el.style.scrollBehavior = "";
+    }
+  }
+  if (window.scrollY !== pageY) window.scrollTo(0, pageY);
 }
 
 function renderAssetBody() {
@@ -4096,7 +4127,8 @@ function renderView() {
   } else {
     setMain(viewOverview());
   }
-  bindViewEvents();
+  // 内容没变、跳过了重画：DOM 上的事件还在，不能重复绑定
+  if (!mainSkipped) bindViewEvents();
 }
 
 function bindViewEvents() {

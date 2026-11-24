@@ -1806,8 +1806,9 @@ dl.kv dd { font-family: var(--font-mono); font-size: var(--fs-label); overflow-w
 .orch-field select { font: inherit; font-size: var(--fs-ui); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 4px 8px; max-width: 280px; }
 .orch-meta { font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--muted); }
 .orch-spacer { flex: 1; }
-.orch-flow { display: flex; align-items: flex-start; gap: var(--sp-2); overflow-x: auto; padding: var(--sp-2) 2px var(--sp-4); scroll-snap-type: x proximity; }
-.orch-col { display: flex; flex-direction: column; gap: var(--sp-2); flex: 0 0 auto; scroll-snap-align: start; }
+/* 不做滚动吸附：触控板 / 滚轮滑多少走多少（吸附会让小幅滑动被拉回或跳到下一列） */
+.orch-flow { display: flex; align-items: flex-start; gap: var(--sp-2); overflow-x: auto; padding: var(--sp-2) 2px var(--sp-4); }
+.orch-col { display: flex; flex-direction: column; gap: var(--sp-2); flex: 0 0 auto; }
 .orch-arrow { flex: 0 0 auto; align-self: center; color: var(--muted); font-size: 16px; padding: 0 2px; user-select: none; }
 .job.job-compact { width: 220px; padding: var(--sp-3); gap: 6px; font-size: 12px; }
 .job.job-compact .job-title { font-size: var(--fs-ui); min-height: calc(1.5em * 2); }
@@ -1901,7 +1902,8 @@ a.orch-strip:hover { text-decoration: underline; }
 .pr2 .pr-p.p1 { background: var(--err); } .pr2 .pr-p.p2 { background: var(--warn); }
 
 /* ── 编排流水线横向滑动 ── */
-.orch-flow { overscroll-behavior-x: contain; scrollbar-width: thin; scroll-behavior: smooth; }
+/* 不设全局 scroll-behavior: smooth：手势滚动要即时跟手；左右箭头和阶段跳转已在 JS 里单独指定 behavior: "smooth" */
+.orch-flow { overscroll-behavior-x: contain; scrollbar-width: thin; }
 .orch-scroller { position: relative; }
 .orch-scroller::before, .orch-scroller::after { content: ""; position: absolute; top: 0; bottom: var(--sp-4); width: 40px; pointer-events: none; z-index: 2; transition: opacity .2s; }
 .orch-scroller::before { left: 0; background: linear-gradient(to right, var(--paper), transparent); }
