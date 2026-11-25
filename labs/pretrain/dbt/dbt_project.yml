@@ -1,0 +1,13 @@
+# 项目 A（预训练数据）练习用的独立 dbt 项目：和平台主 dbt（dbt/）分开，练习表还没生成时不影响平台质量门禁
+# 用法：cd labs/pretrain/dbt && dbt test --profiles-dir .                     全部断言
+#       dbt test --profiles-dir . --select "path:tests/s3"                     只跑第 3 步
+#       dbt test --profiles-dir . --select "source:pretrain.docs_dedup"         只跑某张表的列级断言
+name: pretrain_lab
+version: "1.0"
+config-version: 2
+profile: pretrain_lab
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+log-path: "logs"

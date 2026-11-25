@@ -1,0 +1,83 @@
+version: 2
+
+# 项目 A 的 Iceberg 表（labs/pretrain/p_lake_sync.py 写入）。这里放"列级"断言：非空、唯一、取值范围、枚举值。
+# 跨表、跨行、带业务口径的断言放在 tests/s1 … tests/s7 下，一步一个目录。
+sources:
+  - name: pretrain
+    database: iceberg
+    schema: pretrain
+    tables:
+      - name: docs_raw
+        description: "第 1 步：训练候选池，一篇一行（不含正文）"
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: sha1
+            tests: [not_null]
+          - name: n_chars
+            tests: [{value_between: {min_value: 1}}]
+      - name: heldout_val
+        description: "第 1 步：固定验证集，第 7 步所有方案都在它上面比较"
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: sha1
+            tests: [not_null]
+      - name: docs_filtered
+        description: "第 2 步：启发式过滤，一篇一行，带 13 条规则的命中标记与特征"
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: kept
+            tests: [not_null]
+          - name: f_alpha_ratio
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: f_dup_line_ratio
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: f_short_line_ratio
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+      - name: docs_dedup
+        description: "第 3 步：三级去重，只含第 2 步保留的文档"
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: kept
+            tests: [not_null]
+      - name: docs_scored
+        description: "第 4 步：语言识别 + 教育价值分"
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: lang
+            tests: [not_null]
+          - name: lang_score
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: edu_int
+            tests:
+              - accepted_values: {values: [0, 1, 2, 3, 4, 5], quote: false}
+      - name: mix_cards
+        description: "第 5 步：每个配比方案一张数据卡片"
+        columns:
+          - name: recipe
+            tests: [not_null, unique]
+          - name: doc_ids_sha1
+            tests: [not_null]
+      - name: mix_shares
+        description: "第 5 步：分档配比方案的目标比例与实际比例"
+      - name: mix_docs
+        description: "第 5 步：每个方案用到的文档"
+      - name: decontam_report
+        description: "第 6 步：每个方案 × 每个评测集的污染文档数"
+      - name: decontam_docs
+        description: "第 6 步：污染文档明细"
+      - name: ablation_runs
+        description: "第 7 步：每次训练一行"
+        columns:
+          - name: final_val_loss
+            tests: [not_null, {value_between: {min_value: 0, max_value: 20}}]
+      - name: ablation_compare
+        description: "第 7 步：各方案相对基线的配对 bootstrap 结果"
+        columns:
+          - name: verdict
+            tests:
+              - accepted_values: {values: ['基线', '显著更好', '显著更差', '无显著差异']}
