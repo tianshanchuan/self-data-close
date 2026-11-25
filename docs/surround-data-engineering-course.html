@@ -1,0 +1,2170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>环视闭环 · 数据工程师补强教程（阶段 1–5）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --page-ink:#16202a; --page-ink-2:#4a5562; --page-mute:#8a939d;
+  --page-line:#e3e6ea; --page-line-2:#cdd2d8; --page-bg:#ffffff; --page-tint:#f5f7f8;
+  --page-signal:#0f766e; --page-signal-tint:#e6f2f1;
+  --page-sans:"IBM Plex Sans","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --page-mono:"IBM Plex Mono","SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--page-bg);color:var(--page-ink);font-family:var(--page-sans);font-size:15.5px;line-height:1.7}
+.wrap{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1240px;margin:0 auto}
+nav.toc{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;padding:36px 20px 36px 28px;border-right:1px solid var(--page-line);font-size:13.5px}
+nav.toc .brand{font-family:var(--page-mono);font-size:12px;color:var(--page-mute);margin-bottom:18px}
+nav.toc a{display:block;color:var(--page-ink-2);text-decoration:none;padding:5px 0;border-left:2px solid transparent;padding-left:10px;margin-left:-12px}
+nav.toc a:hover{color:var(--page-signal)}
+nav.toc a.sub{padding-left:24px;font-size:12.5px;color:var(--page-mute)}
+nav.toc .grp{margin-top:16px;font-weight:600;color:var(--page-ink);font-size:12.5px}
+main{padding:48px 56px 120px;min-width:0}
+header.hero{border-bottom:2px solid var(--page-ink);padding-bottom:28px;margin-bottom:40px}
+header.hero .eyebrow{font-family:var(--page-mono);font-size:12.5px;color:var(--page-signal)}
+h1{font-size:clamp(28px,4.2vw,44px);line-height:1.15;margin:10px 0 14px;font-weight:600;letter-spacing:-.01em}
+header.hero p.lead{font-size:17px;color:var(--page-ink-2);max-width:760px;margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:28px;margin-top:22px;font-size:13px;color:var(--page-ink-2)}
+.meta b{display:block;font-family:var(--page-mono);font-size:20px;color:var(--page-ink);font-weight:500}
+h2{font-size:clamp(22px,2.8vw,28px);line-height:1.25;margin:64px 0 6px;font-weight:600;scroll-margin-top:20px}
+h2 .tag{font-family:var(--page-mono);font-size:13px;color:var(--page-signal);font-weight:500;display:block;margin-bottom:6px}
+h3{font-size:17.5px;margin:34px 0 8px;font-weight:600;scroll-margin-top:20px}
+h4{font-size:15px;margin:22px 0 6px;font-weight:600;color:var(--page-ink-2)}
+p{margin:10px 0}
+.goal{border-left:3px solid var(--page-signal);background:var(--page-signal-tint);padding:12px 16px;margin:16px 0 8px;font-size:14.5px}
+.goal b{color:var(--page-signal)}
+.note{border-left:3px solid var(--page-line-2);background:var(--page-tint);padding:10px 16px;margin:14px 0;font-size:14px;color:var(--page-ink-2)}
+ul,ol{padding-left:22px;margin:8px 0}
+li{margin:4px 0}
+code{font-family:var(--page-mono);font-size:13px;background:var(--page-tint);padding:1px 5px;border-radius:3px}
+pre{font-family:var(--page-mono);font-size:12.8px;line-height:1.55;background:#0f1720;color:#e6edf3;padding:14px 16px;border-radius:4px;overflow-x:auto;margin:12px 0}
+pre code{background:none;padding:0;color:inherit}
+.tbl{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:13.8px;min-width:560px}
+th{text-align:left;font-weight:600;color:var(--page-ink-2);border-bottom:1.5px solid var(--page-ink);padding:8px 10px;white-space:nowrap}
+td{border-bottom:1px solid var(--page-line);padding:8px 10px;vertical-align:top}
+td.num{text-align:right;font-family:var(--page-mono);font-variant-numeric:tabular-nums}
+.steps{counter-reset:s;list-style:none;padding-left:0}
+.steps>li{counter-increment:s;position:relative;padding-left:40px;margin:14px 0}
+.steps>li::before{content:counter(s);position:absolute;left:0;top:1px;width:26px;height:26px;border:1.5px solid var(--page-signal);color:var(--page-signal);border-radius:50%;font-family:var(--page-mono);font-size:12.5px;display:flex;align-items:center;justify-content:center}
+.check{list-style:none;padding-left:0}
+.check li{padding-left:24px;position:relative}
+.check li::before{content:"";position:absolute;left:2px;top:9px;width:11px;height:11px;border:1.5px solid var(--page-ink-2);border-radius:2px}
+.flow{overflow-x:auto;margin:18px 0 8px}
+.flow svg{display:block;min-width:820px}
+.ext{border:1px solid var(--page-line-2);padding:4px 18px 14px;margin:18px 0}
+.ext h4{color:var(--page-signal)}
+.pill{display:inline-block;font-family:var(--page-mono);font-size:11.5px;border:1px solid var(--page-line-2);padding:0 7px;border-radius:10px;color:var(--page-ink-2);margin-right:4px}
+.pill.on{border-color:var(--page-signal);color:var(--page-signal)}
+footer{margin-top:80px;padding-top:20px;border-top:1px solid var(--page-line);font-size:12.5px;color:var(--page-mute)}
+@media (max-width:900px){
+  .wrap{grid-template-columns:minmax(0,1fr)}
+  nav.toc{position:static;height:auto;border-right:0;border-bottom:1px solid var(--page-line);padding:20px}
+  main{padding:28px 18px 80px}
+}
+
+details.src{border:1px solid var(--page-line-2);margin:10px 0;background:#fff}
+details.src summary{cursor:pointer;padding:8px 12px;font-size:13.5px;color:var(--page-ink-2);list-style:none}
+details.src summary::before{content:"+ ";font-family:var(--page-mono);color:var(--page-signal)}
+details.src[open] summary::before{content:"− "}
+details.src pre{margin:0;border-radius:0;max-height:620px}
+pre.sh{background:#f5f7f8;color:var(--page-ink);border-left:3px solid var(--page-signal)}
+.expect{font-size:13.5px;color:var(--page-ink-2);margin:6px 0 2px}
+.expect b{color:var(--page-ink)}
+.files{font-family:var(--page-mono);font-size:12.5px;line-height:1.6;background:var(--page-tint);padding:12px 16px;overflow-x:auto;white-space:pre}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="toc" aria-label="目录">
+  <div class="brand">self-data-close / labs/surround</div>
+  <a href="#how">怎么用这份教程</a>
+  <a href="#env">第 0 步 · 环境与自检</a>
+  <div class="grp">主线</div>
+  <a href="#s1">阶段 1 · 多模态存储与读取</a>
+  <a href="#s2">阶段 2 · 时空对齐与标定</a>
+  <a href="#s3">阶段 3 · 场景库与检索</a>
+  <a href="#s4">阶段 4 · 训练集工程</a>
+  <a href="#s5">阶段 5 · 规模与成本</a>
+  <div class="grp">延展</div>
+  <a href="#xa">A · KITTI 多源统一</a>
+  <a href="#xb">B · CAN bus 车辆信号</a>
+  <a href="#xc">C · 地图道路标签</a>
+  <a href="#xd">D · 更多方向</a>
+  <div class="grp">附录</div>
+  <a href="#trouble">常见报错</a>
+  <a href="#plan">十周排期</a>
+  <a href="#interview">面试讲法</a>
+</nav>
+<main>
+<header class="hero">
+  <div class="eyebrow">数仓工程师 → 数据闭环 · 每一步都可以照着敲</div>
+  <h1>环视闭环数据工程实操：从 nuScenes 原始文件做到可复现的训练集</h1>
+  <p class="lead">每个练习都给出要敲的命令、完整的带注释代码和预期输出。代码已经放在项目的 <code>labs/surround/</code> 目录下，直接运行即可；想自己写也可以对照着改。所有练习围绕同一份原始数据 nuScenes v1.0-mini。</p>
+  <div class="meta">
+    <div><b>22</b>练习脚本</div>
+    <div><b>10</b>张 Iceberg 练习表</div>
+    <div><b>约 10 周</b>每周 8–10 小时</div>
+    <div><b>0</b>需要的 NVIDIA GPU</div>
+  </div>
+</header>
+<section id="how">
+<h2><span class="tag">00</span>代码在哪、结果写到哪</h2>
+<div class="files">labs/surround/
+├── lab_env.py              公共配置：路径、账号、读元数据、写 Iceberg、查 Trino（所有脚本都 import 它）
+├── requirements.txt        练习虚拟环境 .venv-nu 的依赖
+├── s0_check.py             第 0 步 环境自检
+├── s1_*.py                 阶段 1 读传感器 / 合成视频抽帧 / 文件目录表 / 小文件打包对比
+├── s2_*.py                 阶段 2 点云投影 / 同步分布 / 制造坏数据 / Rerun 可视化
+├── s3_*.py, s3_search.sql  阶段 3 片段与标签 / CLIP 向量 / 向量检索 / 检索 SQL
+├── s4_*.py                 阶段 4 快照绑定 / 配比抽样 / 泄漏检查 / MLflow
+├── s5_*.py                 阶段 5 数据放大 / PySpark 版本 / 成本看板
+├── x_*.py                  延展 KITTI / CAN bus / 地图
+├── dbt/                    练习用的独立 dbt 项目（和平台主 dbt 分开，避免练习表缺失时影响平台门禁）
+└── out/                    所有输出（已加入 .gitignore）</div>
+<h3>三条约定</h3>
+<ul>
+  <li><b>每条命令都在项目根目录、激活 <code>.venv-nu</code> 之后执行</b>。下面每个命令块开头都带了这两行，复制整块即可。</li>
+  <li><b>写 Iceberg 的方式</b>：脚本先把结果写成 parquet，放到湖仓栈挂载进容器的 <code>notebooks/sdc/</code> 目录，再让 <code>spark-iceberg</code> 容器里的 spark-sql 用 <code>CREATE OR REPLACE TABLE … AS SELECT</code> 建表。所以写表前要先启动湖仓栈。</li>
+  <li><b>查 Iceberg 的方式</b>：脚本和 DBeaver 都连 Trino（<code>127.0.0.1:8090</code>）。注意目录名：Spark 里叫 <code>demo</code>，Trino 和 DBeaver 里叫 <code>iceberg</code>，比如同一张表在 Spark 是 <code>demo.dwd.frame_sync</code>，在 Trino 是 <code>iceberg.dwd.frame_sync</code>。</li>
+</ul>
+<p class="note">配置都可以用环境变量覆盖，比如 <code>NU_META=其它目录</code> 让脚本读另一份元数据（阶段 2 的坏数据实验、阶段 5 的放大实验都靠它）。默认值见 <code>lab_env.py</code> 顶部。</p>
+<h3>公共模块</h3>
+<p>先读一遍它，后面所有脚本的写法都基于它。</p>
+<details class="src"><summary><code>labs/surround/lab_env.py</code> · 完整代码（173 行）</summary><pre><code>&quot;&quot;&quot;公共配置与工具：所有练习脚本都 import 它。改路径、改账号只改这里（或用同名环境变量覆盖）。
+
+约定：
+- 主机上跑的 Python 脚本直接读 nuScenes 文件（NU_ROOT）。
+- 写 Iceberg 表：先把 pandas 结果写成 parquet 放进&quot;交换目录&quot;，再让 spark-iceberg 容器里的
+  spark-sql 用 CTAS 建表。交换目录是 docker compose 挂载进容器的 notebooks 目录，主机和容器都能看到。
+- 查 Iceberg 表：用 Trino（和 DBeaver 连的是同一个服务）。Spark 里目录名叫 demo，Trino 里叫 iceberg。
+&quot;&quot;&quot;
+import json
+import os
+import subprocess
+from functools import lru_cache
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJ = os.path.abspath(os.path.join(HERE, &quot;..&quot;, &quot;..&quot;))
+
+
+def _dotenv():
+    &quot;&quot;&quot;读取项目根目录 .env（只读，不改），拿 MinIO / Trino 账号与端口。&quot;&quot;&quot;
+    out = {}
+    p = os.path.join(PROJ, &quot;.env&quot;)
+    if os.path.isfile(p):
+        for line in open(p, encoding=&quot;utf-8&quot;):
+            line = line.strip()
+            if not line or line.startswith(&quot;#&quot;) or &quot;=&quot; not in line:
+                continue
+            k, v = line.split(&quot;=&quot;, 1)
+            out[k.strip()] = v.strip().strip(&#x27;&quot;&#x27;).strip(&quot;&#x27;&quot;)
+    return out
+
+
+_ENV = _dotenv()
+
+
+def cfg(key, default=&quot;&quot;):
+    &quot;&quot;&quot;配置优先级：环境变量 &gt; .env &gt; 默认值。&quot;&quot;&quot;
+    return os.environ.get(key) or _ENV.get(key) or default
+
+
+# ── 路径 ──────────────────────────────────────────────────────────
+DATACLOSE = cfg(&quot;DATACLOSE_DIR&quot;, &quot;../../dataclose&quot;)
+NU_ROOT = cfg(&quot;NU_ROOT&quot;, os.path.join(DATACLOSE, &quot;datasets&quot;, &quot;data&quot;))       # 含 samples/ sweeps/ v1.0-mini/
+NU_META = cfg(&quot;NU_META&quot;, os.path.join(NU_ROOT, &quot;v1.0-mini&quot;))                # 元数据 json；坏数据实验时改指向副本
+OUT = cfg(&quot;LAB_OUT&quot;, os.path.join(HERE, &quot;out&quot;))                              # 所有练习的本地输出
+os.makedirs(OUT, exist_ok=True)
+EXCHANGE_HOST = os.path.join(DATACLOSE, &quot;platforms&quot;, &quot;docker-spark-iceberg&quot;, &quot;notebooks&quot;, &quot;sdc&quot;)  # 主机侧交换目录
+EXCHANGE_CT = &quot;/home/iceberg/notebooks/notebooks/sdc&quot;                        # 同一目录在容器内的路径
+SPARK_CT = &quot;spark-iceberg&quot;                                                   # 湖仓栈里跑 Spark 的容器名
+
+# ── 服务 ──────────────────────────────────────────────────────────
+MINIO_ENDPOINT = cfg(&quot;MINIO_ENDPOINT&quot;, &quot;http://127.0.0.1:9000&quot;)
+MINIO_USER = cfg(&quot;MINIO_ROOT_USER&quot;, &quot;admin&quot;)
+MINIO_PASS = cfg(&quot;MINIO_ROOT_PASSWORD&quot;, &quot;password&quot;)
+BUCKET = &quot;warehouse&quot;
+TRINO_HOST = cfg(&quot;TRINO_HOST&quot;, &quot;127.0.0.1&quot;)
+TRINO_PORT = int(cfg(&quot;TRINO_PORT&quot;, &quot;8090&quot;))
+TRINO_USER = cfg(&quot;TRINO_USER&quot;, &quot;admin&quot;)
+
+CAMS = [&quot;CAM_FRONT&quot;, &quot;CAM_FRONT_RIGHT&quot;, &quot;CAM_BACK_RIGHT&quot;, &quot;CAM_BACK&quot;, &quot;CAM_BACK_LEFT&quot;, &quot;CAM_FRONT_LEFT&quot;]
+
+
+# ── nuScenes 元数据读取 ────────────────────────────────────────────
+@lru_cache(maxsize=None)
+def table(name):
+    &quot;&quot;&quot;读一张 nuScenes 元数据表（json 数组），带缓存。&quot;&quot;&quot;
+    return json.load(open(os.path.join(NU_META, name + &quot;.json&quot;), encoding=&quot;utf-8&quot;))
+
+
+@lru_cache(maxsize=None)
+def index(name, key=&quot;token&quot;):
+    &quot;&quot;&quot;把元数据表按 token 建字典，方便 O(1) 查找。&quot;&quot;&quot;
+    return {r[key]: r for r in table(name)}
+
+
+@lru_cache(maxsize=None)
+def calib_channel():
+    &quot;&quot;&quot;calibrated_sensor_token -&gt; (通道名, 模态)。sample_data 只存标定 token，要靠它反查是哪路传感器。&quot;&quot;&quot;
+    sensors = index(&quot;sensor&quot;)
+    return {c[&quot;token&quot;]: (sensors[c[&quot;sensor_token&quot;]][&quot;channel&quot;], sensors[c[&quot;sensor_token&quot;]][&quot;modality&quot;])
+            for c in table(&quot;calibrated_sensor&quot;)}
+
+
+def sample_data_flat():
+    &quot;&quot;&quot;所有 sample_data（关键帧 + sweeps）展开成一张 DataFrame，一行一个传感器文件。&quot;&quot;&quot;
+    import pandas as pd
+
+    ch = calib_channel()
+    samples = index(&quot;sample&quot;)
+    scenes = index(&quot;scene&quot;)
+    rows = []
+    for sd in table(&quot;sample_data&quot;):
+        channel, modality = ch[sd[&quot;calibrated_sensor_token&quot;]]
+        s = samples.get(sd[&quot;sample_token&quot;])
+        rows.append({
+            &quot;token&quot;: sd[&quot;token&quot;], &quot;sample_token&quot;: sd[&quot;sample_token&quot;], &quot;next&quot;: sd.get(&quot;next&quot;, &quot;&quot;),
+            &quot;scene&quot;: scenes[s[&quot;scene_token&quot;]][&quot;name&quot;] if s else None,
+            &quot;channel&quot;: channel, &quot;modality&quot;: modality,
+            &quot;timestamp&quot;: int(sd[&quot;timestamp&quot;]),                       # 微秒
+            &quot;is_key_frame&quot;: bool(sd[&quot;is_key_frame&quot;]),
+            &quot;filename&quot;: sd[&quot;filename&quot;], &quot;ego_pose_token&quot;: sd[&quot;ego_pose_token&quot;],
+            &quot;calibrated_sensor_token&quot;: sd[&quot;calibrated_sensor_token&quot;],
+        })
+    return pd.DataFrame(rows)
+
+
+def quat_to_R(q_wxyz):
+    &quot;&quot;&quot;nuScenes 四元数顺序是 (w, x, y, z)；scipy 要 (x, y, z, w)。这里统一转换成 3x3 旋转矩阵。&quot;&quot;&quot;
+    from scipy.spatial.transform import Rotation
+
+    w, x, y, z = q_wxyz
+    return Rotation.from_quat([x, y, z, w]).as_matrix()
+
+
+def yaw_of(q_wxyz):
+    &quot;&quot;&quot;四元数 -&gt; 绕 z 轴的偏航角（弧度）。&quot;&quot;&quot;
+    import math
+
+    w, x, y, z = q_wxyz
+    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+
+
+# ── 服务访问 ──────────────────────────────────────────────────────
+def trino(sql):
+    &quot;&quot;&quot;在 Trino 上执行一条 SQL，返回 (列名, 行)。&quot;&quot;&quot;
+    import trino as _t
+
+    conn = _t.dbapi.connect(host=TRINO_HOST, port=TRINO_PORT, user=TRINO_USER, catalog=&quot;iceberg&quot;, http_scheme=&quot;http&quot;)
+    cur = conn.cursor()
+    cur.execute(sql)
+    rows = cur.fetchall()
+    cols = [d[0] for d in cur.description] if cur.description else []
+    return cols, rows
+
+
+def trino_df(sql):
+    &quot;&quot;&quot;Trino 查询结果转 pandas DataFrame。&quot;&quot;&quot;
+    import pandas as pd
+
+    cols, rows = trino(sql)
+    return pd.DataFrame(rows, columns=cols)
+
+
+def s3():
+    &quot;&quot;&quot;MinIO 的 pyarrow 文件系统对象（与平台入湖脚本同一种用法）。&quot;&quot;&quot;
+    import pyarrow.fs as afs
+
+    return afs.S3FileSystem(endpoint_override=MINIO_ENDPOINT, access_key=MINIO_USER, secret_key=MINIO_PASS, region=&quot;us-east-1&quot;)
+
+
+def spark_sql(sql, timeout=1800):
+    &quot;&quot;&quot;在 spark-iceberg 容器里执行 spark-sql（可含多条以分号分隔的语句），返回标准输出。&quot;&quot;&quot;
+    r = subprocess.run([&quot;docker&quot;, &quot;exec&quot;, SPARK_CT, &quot;/opt/spark/bin/spark-sql&quot;, &quot;-S&quot;, &quot;-e&quot;, sql],
+                       capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(&quot;spark-sql 失败：\n&quot; + (r.stderr or r.stdout)[-3000:])
+    return r.stdout
+
+
+def to_iceberg(df, full_table, partition_by=None):
+    &quot;&quot;&quot;pandas DataFrame -&gt; Iceberg 表 demo.&lt;schema&gt;.&lt;table&gt;（整表替换，便于反复练习）。
+
+    1) 写 parquet 到交换目录；2) 容器里 spark-sql 先把 parquet 注册成临时视图，再 CREATE OR REPLACE TABLE ... AS SELECT。
+    注意：不能写 SELECT * FROM parquet.`file://...`——容器里 Spark 的默认目录是 Iceberg REST，
+    它会把 parquet 当成命名空间、把文件路径当成表名去 REST 服务查找，报 &quot;Ambiguous URI path separator&quot;。
+    之后在 Trino / DBeaver 里用 iceberg.&lt;schema&gt;.&lt;table&gt; 查询。
+    &quot;&quot;&quot;
+    os.makedirs(EXCHANGE_HOST, exist_ok=True)
+    fn = full_table.replace(&quot;.&quot;, &quot;__&quot;) + &quot;.parquet&quot;
+    df.to_parquet(os.path.join(EXCHANGE_HOST, fn), index=False)
+    schema = full_table.split(&quot;.&quot;)[0]
+    view = &quot;sdc_src_&quot; + full_table.replace(&quot;.&quot;, &quot;_&quot;)
+    part = f&quot; PARTITIONED BY ({&#x27;, &#x27;.join(partition_by)})&quot; if partition_by else &quot;&quot;
+    spark_sql(f&quot;CREATE SCHEMA IF NOT EXISTS demo.{schema}; &quot;
+              f&quot;CREATE OR REPLACE TEMPORARY VIEW {view} USING parquet OPTIONS (path &#x27;file://{EXCHANGE_CT}/{fn}&#x27;); &quot;
+              f&quot;CREATE OR REPLACE TABLE demo.{full_table} USING iceberg{part} &quot;
+              f&quot;AS SELECT * FROM {view};&quot;)
+    print(f&quot;已写入 Iceberg 表 demo.{full_table}（Trino：iceberg.{full_table}），{len(df)} 行&quot;)
+</code></pre></details>
+</section>
+<section id="env">
+<h2><span class="tag">第 0 步</span>环境：单独的虚拟环境，加一次自检</h2>
+<ol class="steps">
+<li><b>启动湖仓栈</b><pre class="sh"><code>cd ../../dataclose
+./start.sh</code></pre></li>
+<li><b>建练习虚拟环境并装依赖</b><p>和平台的 <code>.venv</code> 分开，避免 nuscenes-devkit、open3d 锁定的版本和 ultralytics 冲突。torch 和 open_clip 较大，安装需要几分钟。</p><pre class="sh"><code>cd &quot;.&quot;
+python3 -m venv .venv-nu
+source .venv-nu/bin/activate
+pip install --upgrade pip
+pip install -r labs/surround/requirements.txt
+echo &quot;.venv-nu/&quot; &gt;&gt; .gitignore</code></pre></li>
+<li><b>装命令行工具</b><p>ffmpeg 用于阶段 1 的视频练习；JDK 17 用于阶段 5 在本机跑 PySpark。</p><pre class="sh"><code>brew install ffmpeg openjdk@17
+echo &#x27;export JAVA_HOME=$(/usr/libexec/java_home -v 17)&#x27; &gt;&gt; ~/.zshrc
+source ~/.zshrc</code></pre></li>
+<li><b>确认 nuScenes 已下载</b><p>没下载的话，先在平台的环视闭环项目里运行「nuScenes mini 入库」。</p></li>
+<li><b>运行自检</b><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s0_check.py</code></pre><p class="expect">预期：每一行都是 <b>✓</b>。规模一行大致是：场景 10 · 关键帧 404 · 传感器文件约 3.1 万 · 3D 标注框约 1.8 万。</p></li>
+</ol>
+<details class="src"><summary><code>labs/surround/s0_check.py</code> · 完整代码（55 行）</summary><pre><code>&quot;&quot;&quot;第 0 步：环境与数据自检。逐项打印 ✓ / ✗，有 ✗ 先修好再往下做。
+
+运行：python labs/surround/s0_check.py
+&quot;&quot;&quot;
+import os
+import shutil
+import subprocess
+
+import lab_env as E
+
+
+def ok(flag, msg):
+    print((&quot;✓ &quot; if flag else &quot;✗ &quot;) + msg)
+    return flag
+
+
+# 1) nuScenes 数据
+ok(os.path.isdir(E.NU_META), f&quot;nuScenes 元数据目录 {E.NU_META}&quot;)
+for t in [&quot;scene&quot;, &quot;sample&quot;, &quot;sample_data&quot;, &quot;calibrated_sensor&quot;, &quot;sensor&quot;, &quot;ego_pose&quot;, &quot;sample_annotation&quot;, &quot;instance&quot;, &quot;category&quot;, &quot;log&quot;]:
+    ok(os.path.isfile(os.path.join(E.NU_META, t + &quot;.json&quot;)), f&quot;  {t}.json&quot;)
+for d in [&quot;samples&quot;, &quot;sweeps&quot;]:
+    p = os.path.join(E.NU_ROOT, d)
+    ok(os.path.isdir(p), f&quot;{p}  {sorted(os.listdir(p)) if os.path.isdir(p) else &#x27;&#x27;}&quot;)
+if os.path.isfile(os.path.join(E.NU_META, &quot;scene.json&quot;)):
+    print(f&quot;  规模：场景 {len(E.table(&#x27;scene&#x27;))} · 关键帧 {len(E.table(&#x27;sample&#x27;))} · &quot;
+          f&quot;传感器文件 {len(E.table(&#x27;sample_data&#x27;))} · 3D 标注框 {len(E.table(&#x27;sample_annotation&#x27;))}&quot;)
+
+# 2) Python 包（在 .venv-nu 里运行本脚本）
+for mod in [&quot;numpy&quot;, &quot;scipy&quot;, &quot;pandas&quot;, &quot;pyarrow&quot;, &quot;PIL&quot;, &quot;matplotlib&quot;, &quot;trino&quot;, &quot;nuscenes&quot;, &quot;rerun&quot;,
+            &quot;open3d&quot;, &quot;av&quot;, &quot;faiss&quot;, &quot;open_clip&quot;, &quot;torch&quot;, &quot;mlflow&quot;, &quot;pyspark&quot;]:
+    try:
+        __import__(mod)
+        ok(True, f&quot;python 包 {mod}&quot;)
+    except Exception as e:  # noqa: BLE001
+        ok(False, f&quot;python 包 {mod}：{e}&quot;)
+
+# 3) 命令行工具
+ok(shutil.which(&quot;ffmpeg&quot;) is not None, &quot;ffmpeg（阶段 1 视频练习）&quot;)
+ok(shutil.which(&quot;java&quot;) is not None, &quot;java（阶段 5 本地 PySpark 需要 JDK 17）&quot;)
+ok(shutil.which(&quot;docker&quot;) is not None, &quot;docker&quot;)
+
+# 4) 湖仓服务
+r = subprocess.run([&quot;docker&quot;, &quot;inspect&quot;, &quot;-f&quot;, &quot;{{.State.Running}}&quot;, E.SPARK_CT], capture_output=True, text=True)
+ok(r.stdout.strip() == &quot;true&quot;, f&quot;容器 {E.SPARK_CT} 在运行（没起来：dataclose 目录运行 ./start.sh）&quot;)
+ok(os.path.isdir(os.path.dirname(E.EXCHANGE_HOST)), f&quot;交换目录上级存在：{os.path.dirname(E.EXCHANGE_HOST)}&quot;)
+try:
+    E.trino(&quot;SELECT 1&quot;)
+    ok(True, f&quot;Trino {E.TRINO_HOST}:{E.TRINO_PORT} 可连接&quot;)
+except Exception as e:  # noqa: BLE001
+    ok(False, f&quot;Trino：{e}&quot;)
+try:
+    E.s3().get_file_info(E.BUCKET)
+    ok(True, f&quot;MinIO {E.MINIO_ENDPOINT} 可连接&quot;)
+except Exception as e:  # noqa: BLE001
+    ok(False, f&quot;MinIO：{e}&quot;)
+</code></pre></details>
+</section>
+<section id="s1">
+<h2><span class="tag">阶段 1 · 第 1 周</span>多模态数据：大文件进对象存储，元数据进表</h2>
+<div class="goal"><b>本阶段目标：</b>说清楚图片、点云、视频怎么存、怎么读，为什么不能直接塞进表里，以及小文件问题怎么处理。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>激光雷达 <code>.pcd.bin</code></b>：没有文件头，每个点 5 个 float32（x, y, z, 强度, 线束号），传感器坐标系，单位米。</li>
+  <li><b>毫米波雷达 <code>.pcd</code></b>：ASCII 文件头描述字段，后面是二进制数据。</li>
+  <li><b>关键帧与 sweeps</b>：关键帧约 2Hz、带标注；<code>sweeps/</code> 是原始频率的非关键帧，没有标注，数量多好几倍。</li>
+  <li><b>存储分工</b>：原始文件放对象存储，表里存路径、大小、时间戳、校验值。平台的入湖作业就是这个模式。</li>
+  <li><b>小文件问题</b>：大量小对象会拖慢列举、上传和 Spark 调度，常见做法是打包成 tar 分片（WebDataset）或 Parquet 分块。</li>
+</ul>
+
+<h3>1.1 读三种传感器文件</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s1_read_sensors.py</code></pre>
+<p class="expect">预期：激光雷达一帧约 3.4 万个点、0.7 MB 左右；毫米波雷达一帧几十个点，字段里有 <code>vx_comp</code>（补偿后的径向速度）；最后一张表显示 sweeps 文件数是关键帧的好几倍。</p>
+<details class="src"><summary><code>labs/surround/s1_read_sensors.py</code> · 完整代码（71 行）</summary><pre><code>&quot;&quot;&quot;阶段 1.1：读三种传感器文件，看清它们在磁盘上的结构。
+
+- 激光雷达 .pcd.bin：纯二进制，每个点 5 个 float32（x, y, z, 强度, 线束号），单位米，传感器坐标系
+- 毫米波雷达 .pcd：ASCII 文件头 + 二进制数据，字段由文件头描述
+- 相机 .jpg：1600x900
+
+运行：python labs/surround/s1_read_sensors.py
+&quot;&quot;&quot;
+import os
+
+import numpy as np
+from PIL import Image
+
+import lab_env as E
+
+
+def read_lidar(path):
+    &quot;&quot;&quot;读 nuScenes 激光雷达点云，返回 (N, 5) 数组。&quot;&quot;&quot;
+    return np.fromfile(path, dtype=np.float32).reshape(-1, 5)
+
+
+def read_radar_pcd(path):
+    &quot;&quot;&quot;读毫米波雷达 .pcd：先逐行解析 ASCII 头，读到 DATA 行后按 FIELDS/SIZE/TYPE 组装结构化 dtype。&quot;&quot;&quot;
+    tmap = {(&quot;F&quot;, 4): &quot;f4&quot;, (&quot;F&quot;, 8): &quot;f8&quot;, (&quot;I&quot;, 1): &quot;i1&quot;, (&quot;I&quot;, 2): &quot;i2&quot;, (&quot;I&quot;, 4): &quot;i4&quot;,
+            (&quot;U&quot;, 1): &quot;u1&quot;, (&quot;U&quot;, 2): &quot;u2&quot;, (&quot;U&quot;, 4): &quot;u4&quot;}
+    header = {}
+    with open(path, &quot;rb&quot;) as f:
+        while True:
+            k, *v = f.readline().decode(&quot;ascii&quot;).strip().split()
+            header[k] = v
+            if k == &quot;DATA&quot;:
+                break
+        dt = np.dtype([(n, tmap[(t, int(s))]) for n, s, t in zip(header[&quot;FIELDS&quot;], header[&quot;SIZE&quot;], header[&quot;TYPE&quot;])])
+        n = int(header[&quot;POINTS&quot;][0])
+        data = np.frombuffer(f.read(n * dt.itemsize), dtype=dt, count=n)
+    return header, data
+
+
+# 每个通道取第一个关键帧文件
+ch = E.calib_channel()
+first = {}
+for sd in E.table(&quot;sample_data&quot;):
+    if sd[&quot;is_key_frame&quot;]:
+        first.setdefault(ch[sd[&quot;calibrated_sensor_token&quot;]][0], sd)
+
+# 激光雷达
+p = os.path.join(E.NU_ROOT, first[&quot;LIDAR_TOP&quot;][&quot;filename&quot;])
+pts = read_lidar(p)
+print(f&quot;[LIDAR_TOP] {os.path.basename(p)}  {os.path.getsize(p)/1e6:.2f} MB  点数 {len(pts)}&quot;)
+print(f&quot;  x 范围 {pts[:,0].min():.1f}~{pts[:,0].max():.1f} m · y {pts[:,1].min():.1f}~{pts[:,1].max():.1f} m · z {pts[:,2].min():.1f}~{pts[:,2].max():.1f} m&quot;)
+print(f&quot;  强度 均值 {pts[:,3].mean():.1f}，线束号 {int(pts[:,4].min())}~{int(pts[:,4].max())}（32 线）&quot;)
+print(f&quot;  距离 &gt;50m 的点占 {(np.linalg.norm(pts[:,:2],axis=1)&gt;50).mean():.1%}&quot;)
+
+# 毫米波雷达
+p = os.path.join(E.NU_ROOT, first[&quot;RADAR_FRONT&quot;][&quot;filename&quot;])
+hdr, rad = read_radar_pcd(p)
+print(f&quot;\n[RADAR_FRONT] {os.path.basename(p)}  点数 {len(rad)}&quot;)
+print(f&quot;  字段：{&#x27;, &#x27;.join(hdr[&#x27;FIELDS&#x27;])}&quot;)
+print(f&quot;  前 3 个点的 x/y/径向速度 vx_comp：{[(round(float(r[&#x27;x&#x27;]),1), round(float(r[&#x27;y&#x27;]),1), round(float(r[&#x27;vx_comp&#x27;]),2)) for r in rad[:3]]}&quot;)
+
+# 相机
+for cam in E.CAMS:
+    p = os.path.join(E.NU_ROOT, first[cam][&quot;filename&quot;])
+    im = Image.open(p)
+    print(f&quot;[{cam:16s}] {im.size} {im.mode}  {os.path.getsize(p)/1e3:.0f} KB&quot;)
+
+# 规模统计：关键帧 vs sweeps
+df = E.sample_data_flat()
+g = df.groupby([&quot;modality&quot;, &quot;is_key_frame&quot;]).size().unstack(fill_value=0)
+print(&quot;\n文件数（False=sweeps 非关键帧，True=关键帧）：&quot;)
+print(g)
+</code></pre></details>
+
+<h3>1.2 用 sweeps 合成视频再抽帧</h3>
+<p>目的是体会"恒定帧率视频会丢掉真实采集时间"：车端视频抽帧时，必须同时保留原始时间戳文件。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s1_video.py --scene scene-0061 --channel CAM_FRONT</code></pre>
+<p class="expect">预期：会打印原始帧间隔的中位数（约 83ms，对应 12Hz）和分位数；视频时间与真实时间的偏差从 0 逐渐变大；最后生成 <code>out/video/scene-0061_CAM_FRONT.mp4</code>，可以直接打开看。视频体积会比原图合计小很多。</p>
+<details class="src"><summary><code>labs/surround/s1_video.py</code> · 完整代码（66 行）</summary><pre><code>&quot;&quot;&quot;阶段 1.2：用 sweeps 的连续帧合成视频，再按 2Hz 抽帧，看&quot;恒定帧率视频&quot;会丢掉真实时间戳。
+
+步骤：
+1. 取一个场景某路相机的全部帧（关键帧 + sweeps），按时间戳排序，软链接成 frame_00000.jpg ...
+2. ffmpeg 按 12fps 合成 MP4（恒定帧率：第 i 帧的视频时间 = i/12 秒）
+3. PyAV 解码，每 0.5s 取一帧，用帧序号反查原始时间戳，和最近关键帧比时间差
+
+结论：原始帧间隔并不严格是 1/12 秒，CFR 视频会让&quot;视频时间&quot;和&quot;真实采集时间&quot;逐渐偏离，
+所以工程上抽帧必须保留原始时间戳的旁路文件（sidecar），不能只靠视频里的时间。
+
+运行：python labs/surround/s1_video.py --scene scene-0061 --channel CAM_FRONT
+&quot;&quot;&quot;
+import argparse
+import os
+import subprocess
+
+import av
+import numpy as np
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--scene&quot;, default=&quot;scene-0061&quot;)
+ap.add_argument(&quot;--channel&quot;, default=&quot;CAM_FRONT&quot;)
+ap.add_argument(&quot;--fps&quot;, type=int, default=12, help=&quot;合成视频的恒定帧率（相机原始约 12Hz）&quot;)
+args = ap.parse_args()
+
+df = E.sample_data_flat()
+frames = df[(df.scene == args.scene) &amp; (df.channel == args.channel)].sort_values(&quot;timestamp&quot;).reset_index(drop=True)
+if frames.empty:
+    raise SystemExit(f&quot;没有找到 {args.scene}/{args.channel}，可选场景：{sorted(df.scene.dropna().unique())}&quot;)
+work = os.path.join(E.OUT, &quot;video&quot;, f&quot;{args.scene}_{args.channel}&quot;)
+os.makedirs(work, exist_ok=True)
+for i, fn in enumerate(frames.filename):  # 软链接成连续编号，ffmpeg 才能按序读
+    dst = os.path.join(work, f&quot;frame_{i:05d}.jpg&quot;)
+    if os.path.lexists(dst):
+        os.remove(dst)
+    os.symlink(os.path.join(E.NU_ROOT, fn), dst)
+iv = np.diff(frames.timestamp.values) / 1000.0
+print(f&quot;{len(frames)} 帧（关键帧 {int(frames.is_key_frame.sum())}），原始帧间隔 ms：中位 {np.median(iv):.1f} · p5 {np.percentile(iv,5):.1f} · p95 {np.percentile(iv,95):.1f}&quot;)
+
+mp4 = os.path.join(E.OUT, &quot;video&quot;, f&quot;{args.scene}_{args.channel}.mp4&quot;)
+subprocess.run([&quot;ffmpeg&quot;, &quot;-y&quot;, &quot;-loglevel&quot;, &quot;error&quot;, &quot;-framerate&quot;, str(args.fps), &quot;-i&quot;, os.path.join(work, &quot;frame_%05d.jpg&quot;),
+                &quot;-c:v&quot;, &quot;libx264&quot;, &quot;-pix_fmt&quot;, &quot;yuv420p&quot;, mp4], check=True)
+print(f&quot;视频：{mp4}  {os.path.getsize(mp4)/1e6:.1f} MB（原图合计 {sum(os.path.getsize(os.path.join(E.NU_ROOT,f)) for f in frames.filename)/1e6:.1f} MB）&quot;)
+
+# 按 2Hz 抽帧：用&quot;视频时间 × 帧率&quot;反推帧序号，再查原始时间戳
+key_ts = frames[frames.is_key_frame].timestamp.values
+container = av.open(mp4)
+stream = container.streams.video[0]
+errs, next_t = [], 0.0
+t0 = frames.timestamp.iloc[0]
+for frame in container.decode(stream):
+    t = float(frame.pts * stream.time_base)
+    if t + 1e-6 &lt; next_t:
+        continue
+    next_t += 0.5
+    idx = int(round(t * args.fps))
+    video_real_ts = t0 + t * 1e6                     # 假设视频时间 = 真实时间
+    true_ts = frames.timestamp.iloc[idx]             # 该帧真实采集时间
+    nearest_key = key_ts[np.argmin(np.abs(key_ts - true_ts))]
+    errs.append(((video_real_ts - true_ts) / 1000, (true_ts - nearest_key) / 1000))
+container.close()
+e = np.array(errs)
+print(f&quot;抽出 {len(e)} 帧：视频时间与真实时间的偏差 ms，开头 {e[0,0]:.0f} → 结尾 {e[-1,0]:.0f}&quot;)
+print(f&quot;抽出帧与最近关键帧的时间差 ms：中位 {np.median(np.abs(e[:,1])):.0f}，最大 {np.abs(e[:,1]).max():.0f}&quot;)
+</code></pre></details>
+
+<h3>1.3 建文件目录表 <code>raw.sensor_files</code></h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s1_sensor_files.py</code></pre>
+<p class="expect">预期：约 3.1 万个文件、合计约 4 GB；最后打印每个通道的文件数和 GB 数。表写好后，在 DBeaver 里执行：</p>
+<pre class="sh"><code>SELECT modality, is_key_frame, count(*) AS files, round(sum(bytes)/1e9, 2) AS gb
+FROM iceberg.raw.sensor_files
+GROUP BY 1, 2 ORDER BY gb DESC;</code></pre>
+<details class="src"><summary><code>labs/surround/s1_sensor_files.py</code> · 完整代码（45 行）</summary><pre><code>&quot;&quot;&quot;阶段 1.3：建 raw.sensor_files —— 每个传感器文件一行的&quot;文件目录表&quot;，大文件留在存储里，表里只放元数据。
+
+字段：场景、样本、通道、模态、时间戳、是否关键帧、相对路径、字节数、sha1、对象存储路径（规划路径）
+写入：Iceberg 表 raw.sensor_files（按 channel 分区），然后用 Trino 统计各通道文件数与大小。
+
+运行：python labs/surround/s1_sensor_files.py            （约 3 万个文件，sha1 全量约 1 分钟）
+      python labs/surround/s1_sensor_files.py --no-sha1  （只取大小，几秒）
+&quot;&quot;&quot;
+import argparse
+import hashlib
+import os
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--no-sha1&quot;, action=&quot;store_true&quot;, help=&quot;不算 sha1（更快）&quot;)
+ap.add_argument(&quot;--out&quot;, default=os.path.join(E.OUT, &quot;sensor_files&quot;))
+args = ap.parse_args()
+
+
+def sha1(path):
+    h = hashlib.sha1()
+    with open(path, &quot;rb&quot;) as f:
+        for b in iter(lambda: f.read(1 &lt;&lt; 20), b&quot;&quot;):
+            h.update(b)
+    return h.hexdigest()
+
+
+df = E.sample_data_flat()
+paths = [os.path.join(E.NU_ROOT, f) for f in df.filename]
+df[&quot;bytes&quot;] = [os.path.getsize(p) if os.path.isfile(p) else -1 for p in paths]
+df[&quot;sha1&quot;] = None if args.no_sha1 else [sha1(p) if os.path.isfile(p) else None for p in paths]
+df[&quot;s3_uri&quot;] = [f&quot;s3://{E.BUCKET}/nuscenes/raw/{f}&quot; for f in df.filename]   # 上传时用的对象路径（见 1.4）
+missing = int((df.bytes &lt; 0).sum())
+cols = [&quot;scene&quot;, &quot;sample_token&quot;, &quot;channel&quot;, &quot;modality&quot;, &quot;timestamp&quot;, &quot;is_key_frame&quot;, &quot;filename&quot;, &quot;bytes&quot;, &quot;sha1&quot;, &quot;s3_uri&quot;, &quot;token&quot;]
+df = df[cols]
+os.makedirs(args.out, exist_ok=True)
+df.to_parquet(os.path.join(args.out, &quot;sensor_files.parquet&quot;), index=False)
+print(f&quot;{len(df)} 个文件，缺失 {missing} 个，合计 {df.bytes.clip(lower=0).sum()/1e9:.2f} GB&quot;)
+
+E.to_iceberg(df, &quot;raw.sensor_files&quot;, [&quot;channel&quot;])
+print(E.trino_df(&quot;&quot;&quot;
+SELECT channel, is_key_frame, count(*) AS files, round(sum(bytes)/1e9, 3) AS gb
+FROM iceberg.raw.sensor_files GROUP BY 1, 2 ORDER BY gb DESC
+&quot;&quot;&quot;).to_string(index=False))
+</code></pre></details>
+
+<h3>1.4 小文件 vs 打包分片</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s1_pack_compare.py --limit 600
+python labs/surround/s1_pack_compare.py --cleanup</code></pre>
+<p class="expect">预期：散文件 600 个对象，分片只有几个；本机 MinIO 延迟很低，差距可能只有几倍。可以把 <code>--limit</code> 调到 2400（所有关键帧相机图）再比一次，看差距怎么变化。</p>
+<details class="src"><summary><code>labs/surround/s1_pack_compare.py</code> · 完整代码（100 行）</summary><pre><code>&quot;&quot;&quot;阶段 1.4：小文件 vs 打包分片，在 MinIO 上比较上传和读取耗时。
+
+- 散文件：每张图一个对象
+- WebDataset 分片：多张图打进一个 tar（每个样本 = key.jpg + key.json），每片约 --shard-mb MB
+读取时散文件要逐个 GET，分片只需要顺序读几个大对象。
+
+运行：python labs/surround/s1_pack_compare.py --limit 600
+清理：python labs/surround/s1_pack_compare.py --cleanup
+&quot;&quot;&quot;
+import argparse
+import io
+import json
+import os
+import tarfile
+import time
+
+import pyarrow.fs as afs
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--limit&quot;, type=int, default=600, help=&quot;参与比较的相机图片数&quot;)
+ap.add_argument(&quot;--shard-mb&quot;, type=int, default=200)
+ap.add_argument(&quot;--cleanup&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+fs = E.s3()
+LOOSE, PACK = f&quot;{E.BUCKET}/lab/loose&quot;, f&quot;{E.BUCKET}/lab/shards&quot;
+if args.cleanup:
+    for d in (LOOSE, PACK):
+        fs.delete_dir_contents(d, missing_dir_ok=True)
+    raise SystemExit(&quot;已清理 lab/loose 与 lab/shards&quot;)
+
+df = E.sample_data_flat()
+imgs = df[(df.modality == &quot;camera&quot;) &amp; df.is_key_frame].head(args.limit)
+files = [(r.token, os.path.join(E.NU_ROOT, r.filename), {&quot;scene&quot;: r.scene, &quot;channel&quot;: r.channel, &quot;ts&quot;: int(r.timestamp)}) for r in imgs.itertuples()]
+total = sum(os.path.getsize(p) for _, p, _ in files)
+print(f&quot;{len(files)} 张图，合计 {total/1e6:.0f} MB&quot;)
+
+# 散文件上传
+t = time.time()
+for key, p, _ in files:
+    with fs.open_output_stream(f&quot;{LOOSE}/{key}.jpg&quot;) as out:
+        out.write(open(p, &quot;rb&quot;).read())
+up_loose = time.time() - t
+
+# 打包成 tar 分片并上传
+t = time.time()
+shards, buf, tar, size, n = [], None, None, 0, 0
+
+
+def flush():
+    global buf, tar, size, n
+    if tar is None:
+        return
+    tar.close()
+    name = f&quot;{PACK}/shard-{len(shards):04d}.tar&quot;
+    with fs.open_output_stream(name) as out:
+        out.write(buf.getvalue())
+    shards.append(name)
+    buf, tar, size = None, None, 0
+
+
+for key, p, meta in files:
+    if tar is None:
+        buf = io.BytesIO()
+        tar = tarfile.open(fileobj=buf, mode=&quot;w&quot;)
+    for suffix, data in ((&quot;.jpg&quot;, open(p, &quot;rb&quot;).read()), (&quot;.json&quot;, json.dumps(meta).encode())):
+        ti = tarfile.TarInfo(key + suffix)
+        ti.size = len(data)
+        tar.addfile(ti, io.BytesIO(data))
+        size += len(data)
+    if size &gt;= args.shard_mb * 1e6:
+        flush()
+flush()
+up_pack = time.time() - t
+
+# 读取：散文件逐个 GET
+t = time.time()
+cnt = 0
+for info in fs.get_file_info(afs.FileSelector(LOOSE)):
+    with fs.open_input_stream(info.path) as st:
+        cnt += len(st.read())
+rd_loose = time.time() - t
+
+# 读取：分片顺序流式解包
+t = time.time()
+n_img = 0
+for name in shards:
+    with fs.open_input_stream(name) as st:
+        with tarfile.open(fileobj=st, mode=&quot;r|&quot;) as tf:
+            for m in tf:
+                if m.name.endswith(&quot;.jpg&quot;):
+                    tf.extractfile(m).read()
+                    n_img += 1
+rd_pack = time.time() - t
+
+print(f&quot;{&#x27;方式&#x27;:10s}{&#x27;对象数&#x27;:&gt;8s}{&#x27;上传 s&#x27;:&gt;10s}{&#x27;读取 s&#x27;:&gt;10s}&quot;)
+print(f&quot;{&#x27;散文件&#x27;:10s}{len(files):&gt;8d}{up_loose:&gt;10.1f}{rd_loose:&gt;10.1f}&quot;)
+print(f&quot;{&#x27;tar 分片&#x27;:10s}{len(shards):&gt;8d}{up_pack:&gt;10.1f}{rd_pack:&gt;10.1f}&quot;)
+print(&quot;提示：本机 MinIO 延迟很低，差距会小于云上对象存储；文件数越多，散文件越吃亏。&quot;)
+</code></pre></details>
+<h3>阶段 1 交付物</h3>
+<ul class="check"><li><code>raw.sensor_files</code> 表和统计 SQL 截图</li><li>一段小结：散文件和分片的耗时对比，以及你会怎么选</li></ul>
+</section>
+<section id="s2">
+<h2><span class="tag">阶段 2 · 第 2–3 周</span>时空对齐：把不同时刻、不同坐标系的传感器对到一起</h2>
+<div class="goal"><b>本阶段目标：</b>完成激光雷达点云投影到相机图像，并把同步和标定问题写成能拦住坏数据的 dbt 断言。这是数据闭环里数据工程师区分度最高的能力。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>齐次变换</b>：一个 4×4 矩阵同时表示旋转和平移，<code>p' = T @ [x, y, z, 1]</code>。变换可以连乘，求逆就是反方向的变换。</li>
+  <li><b>四元数</b>：nuScenes 的顺序是 (w, x, y, z)，scipy 要求 (x, y, z, w)，<code>lab_env.quat_to_R</code> 已经处理了这个差异。</li>
+  <li><b>相机投影</b>：<code>u = fx·x/z + cx</code>，<code>v = fy·y/z + cy</code>；深度 z ≤ 0 的点在相机后面，要丢掉。</li>
+  <li><b>为什么要经过世界坐标系</b>：激光雷达和相机的采样时刻差几十毫秒，车在这段时间里移动了，必须用各自时刻的自车位姿分别变换。</li>
+</ul>
+
+<h3>2.1 点云投影到 6 路相机</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s2_project_lidar.py --sample 0
+open labs/surround/out/proj_sample0_ok.jpg</code></pre>
+<p class="expect">预期：6 张图，点云按距离从蓝到红上色，边缘应该贴合车辆、电线杆、路沿；每张图标题里有该相机和激光雷达的时间差，一般在几十毫秒以内。</p>
+<details class="src"><summary><code>labs/surround/s2_project_lidar.py</code> · 完整代码（82 行）</summary><pre><code>&quot;&quot;&quot;阶段 2.1：把激光雷达点云投影到 6 路相机图像上，按距离上色叠加——这是检查标定最常用的方法。
+
+坐标链（两个传感器采样时刻不同，车在动，所以必须经过世界坐标系）：
+  激光雷达坐标系 --(lidar 外参)--&gt; 车身@激光雷达时刻 --(ego 位姿)--&gt; 世界
+  世界 --(ego 位姿逆)--&gt; 车身@相机时刻 --(相机外参逆)--&gt; 相机坐标系 --(内参 K)--&gt; 像素
+
+判断：点云边缘贴合物体（车身、杆子、路沿）= 标定正常；整体错位 = 外参有问题；
+      只有运动物体错位 = 时间同步有问题。
+
+运行：python labs/surround/s2_project_lidar.py --sample 0
+      NU_META=labs/surround/out/meta_bad python labs/surround/s2_project_lidar.py --sample 0 --tag bad
+&quot;&quot;&quot;
+import argparse
+import os
+
+import matplotlib
+matplotlib.use(&quot;Agg&quot;)
+import matplotlib.pyplot as plt
+import numpy as np
+from PIL import Image
+
+import lab_env as E
+
+
+def transform(R, t):
+    &quot;&quot;&quot;旋转矩阵 + 平移 -&gt; 4x4 齐次变换矩阵。&quot;&quot;&quot;
+    T = np.eye(4)
+    T[:3, :3] = R
+    T[:3, 3] = t
+    return T
+
+
+def pose_T(rec):
+    &quot;&quot;&quot;calibrated_sensor 或 ego_pose 记录 -&gt; 4x4 矩阵（含义：把该坐标系下的点变换到上一级坐标系）。&quot;&quot;&quot;
+    return transform(E.quat_to_R(rec[&quot;rotation&quot;]), np.array(rec[&quot;translation&quot;]))
+
+
+def project(lidar_sd, cam_sd, pts):
+    &quot;&quot;&quot;把激光雷达点 (N,3) 投到相机像素，返回 (uv, depth, 在图内的掩码)。&quot;&quot;&quot;
+    cs, ego = E.index(&quot;calibrated_sensor&quot;), E.index(&quot;ego_pose&quot;)
+    T_lidar2ego = pose_T(cs[lidar_sd[&quot;calibrated_sensor_token&quot;]])
+    T_ego2global_l = pose_T(ego[lidar_sd[&quot;ego_pose_token&quot;]])
+    T_ego2global_c = pose_T(ego[cam_sd[&quot;ego_pose_token&quot;]])
+    T_cam2ego = pose_T(cs[cam_sd[&quot;calibrated_sensor_token&quot;]])
+    # 一条矩阵链把激光雷达点直接变到相机坐标系
+    T = np.linalg.inv(T_cam2ego) @ np.linalg.inv(T_ego2global_c) @ T_ego2global_l @ T_lidar2ego
+    P = np.c_[pts, np.ones(len(pts))] @ T.T                      # (N,4)
+    depth = P[:, 2]
+    K = np.array(cs[cam_sd[&quot;calibrated_sensor_token&quot;]][&quot;camera_intrinsic&quot;])
+    uvw = P[:, :3] @ K.T
+    uv = uvw[:, :2] / np.maximum(uvw[:, 2:3], 1e-6)
+    W, H = cam_sd.get(&quot;width&quot;, 1600), cam_sd.get(&quot;height&quot;, 900)
+    m = (depth &gt; 1.0) &amp; (uv[:, 0] &gt;= 0) &amp; (uv[:, 0] &lt; W) &amp; (uv[:, 1] &gt;= 0) &amp; (uv[:, 1] &lt; H)
+    return uv, depth, m
+
+
+if __name__ == &quot;__main__&quot;:
+    ap = argparse.ArgumentParser()
+    ap.add_argument(&quot;--sample&quot;, type=int, default=0, help=&quot;第几个关键帧（按时间排序）&quot;)
+    ap.add_argument(&quot;--tag&quot;, default=&quot;ok&quot;, help=&quot;输出文件名后缀，比如 ok / bad&quot;)
+    args = ap.parse_args()
+
+    sample = sorted(E.table(&quot;sample&quot;), key=lambda s: s[&quot;timestamp&quot;])[args.sample]
+    ch = E.calib_channel()
+    sds = {ch[sd[&quot;calibrated_sensor_token&quot;]][0]: sd for sd in E.table(&quot;sample_data&quot;)
+           if sd[&quot;sample_token&quot;] == sample[&quot;token&quot;] and sd[&quot;is_key_frame&quot;]}
+    lidar = sds[&quot;LIDAR_TOP&quot;]
+    pts = np.fromfile(os.path.join(E.NU_ROOT, lidar[&quot;filename&quot;]), dtype=np.float32).reshape(-1, 5)[:, :3]
+
+    fig, axes = plt.subplots(2, 3, figsize=(24, 9))
+    for ax, cam in zip(axes.flat, E.CAMS):
+        sd = sds[cam]
+        uv, d, m = project(lidar, sd, pts)
+        ax.imshow(Image.open(os.path.join(E.NU_ROOT, sd[&quot;filename&quot;])))
+        ax.scatter(uv[m, 0], uv[m, 1], c=np.clip(d[m], 0, 50), s=1.5, cmap=&quot;turbo&quot;, alpha=0.8)
+        dt = (sd[&quot;timestamp&quot;] - lidar[&quot;timestamp&quot;]) / 1000
+        ax.set_title(f&quot;{cam}  投影点 {int(m.sum())}  相机-雷达 {dt:+.1f} ms&quot;, fontsize=10)
+        ax.axis(&quot;off&quot;)
+    plt.tight_layout()
+    out = os.path.join(E.OUT, f&quot;proj_sample{args.sample}_{args.tag}.jpg&quot;)
+    plt.savefig(out, dpi=80)
+    print(f&quot;已保存 {out}&quot;)
+</code></pre></details>
+
+<h3>2.2 同步分布写成表</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s2_sync_stats.py</code></pre>
+<p class="expect">预期：相机与激光雷达最大时间差的 p99 在几十毫秒；各通道帧间隔中位数约为 相机 83ms、激光雷达 50ms；非正间隔个数应该全是 0。生成 <code>dwd.frame_sync</code> 和 <code>dwd.sweep_intervals</code> 两张表。</p>
+<details class="src"><summary><code>labs/surround/s2_sync_stats.py</code> · 完整代码（61 行）</summary><pre><code>&quot;&quot;&quot;阶段 2.2：时间同步与位姿质量的完整分布，写成 Iceberg 表 dwd.frame_sync 和 dwd.sweep_intervals。
+
+dwd.frame_sync（每个关键帧一行）：6 路相机是否齐全、每路相机与激光雷达的时间差、最大时间差、
+                                  自车相邻关键帧位移、标定/位姿是否齐全
+dwd.sweep_intervals（每个通道每个文件一行）：同一通道相邻两帧的时间间隔（含 sweeps），
+                                  用来检查时间戳是否单调、帧率是否稳定、有没有丢帧
+
+运行：python labs/surround/s2_sync_stats.py
+&quot;&quot;&quot;
+import math
+import os
+
+import numpy as np
+import pandas as pd
+
+import lab_env as E
+
+df = E.sample_data_flat()
+ego = E.index(&quot;ego_pose&quot;)
+scenes = E.index(&quot;scene&quot;)
+
+# ── 关键帧级同步表 ────────────────────────────────────────────────
+key = df[df.is_key_frame]
+rows, prev_xy = [], {}
+for s in sorted(E.table(&quot;sample&quot;), key=lambda x: x[&quot;timestamp&quot;]):
+    g = key[key.sample_token == s[&quot;token&quot;]].set_index(&quot;channel&quot;)
+    sc = scenes[s[&quot;scene_token&quot;]][&quot;name&quot;]
+    lidar_ts = int(g.loc[&quot;LIDAR_TOP&quot;, &quot;timestamp&quot;]) if &quot;LIDAR_TOP&quot; in g.index else None
+    rec = {&quot;scene&quot;: sc, &quot;sample_token&quot;: s[&quot;token&quot;], &quot;timestamp&quot;: int(s[&quot;timestamp&quot;]),
+           &quot;n_cams&quot;: int(sum(c in g.index for c in E.CAMS)), &quot;has_lidar&quot;: lidar_ts is not None}
+    for c in E.CAMS:
+        rec[f&quot;dt_{c.lower()}_ms&quot;] = round((int(g.loc[c, &quot;timestamp&quot;]) - lidar_ts) / 1000, 2) if (c in g.index and lidar_ts) else None
+    dts = [abs(rec[f&quot;dt_{c.lower()}_ms&quot;]) for c in E.CAMS if rec[f&quot;dt_{c.lower()}_ms&quot;] is not None]
+    rec[&quot;max_abs_dt_ms&quot;] = max(dts) if dts else None
+    e = ego.get(g.loc[&quot;LIDAR_TOP&quot;, &quot;ego_pose_token&quot;]) if lidar_ts else None
+    rec[&quot;has_ego_pose&quot;] = e is not None
+    if e:
+        xy = e[&quot;translation&quot;][:2]
+        rec[&quot;ego_jump_m&quot;] = round(math.dist(xy, prev_xy[sc]), 3) if sc in prev_xy else None
+        prev_xy[sc] = xy
+    else:
+        rec[&quot;ego_jump_m&quot;] = None
+    rows.append(rec)
+fs = pd.DataFrame(rows)
+
+# ── 每通道帧间隔（含 sweeps）──────────────────────────────────────
+iv = df.sort_values([&quot;scene&quot;, &quot;channel&quot;, &quot;timestamp&quot;]).copy()
+iv[&quot;interval_ms&quot;] = iv.groupby([&quot;scene&quot;, &quot;channel&quot;]).timestamp.diff() / 1000
+iv = iv[[&quot;scene&quot;, &quot;channel&quot;, &quot;modality&quot;, &quot;timestamp&quot;, &quot;is_key_frame&quot;, &quot;interval_ms&quot;]]
+
+print(&quot;相机-激光雷达最大时间差（ms）分位数：&quot;)
+print(fs.max_abs_dt_ms.describe(percentiles=[.5, .9, .95, .99]).round(2).to_string())
+print(&quot;\n各通道帧间隔（ms）中位数 / p99 / 最大，及非正间隔（时间戳不单调）个数：&quot;)
+s = iv.dropna().groupby(&quot;channel&quot;).interval_ms
+print(pd.DataFrame({&quot;median&quot;: s.median(), &quot;p99&quot;: s.quantile(.99), &quot;max&quot;: s.max(),
+                    &quot;non_positive&quot;: s.apply(lambda x: int((x &lt;= 0).sum()))}).round(1).to_string())
+
+os.makedirs(os.path.join(E.OUT, &quot;sync&quot;), exist_ok=True)
+fs.to_parquet(os.path.join(E.OUT, &quot;sync&quot;, &quot;frame_sync.parquet&quot;), index=False)
+E.to_iceberg(fs, &quot;dwd.frame_sync&quot;, [&quot;scene&quot;])
+E.to_iceberg(iv, &quot;dwd.sweep_intervals&quot;, [&quot;channel&quot;])
+</code></pre></details>
+
+<h3>2.3 把检查写成 dbt 断言</h3>
+<p>练习用的 dbt 项目放在 <code>labs/surround/dbt/</code>，和平台主 dbt 分开。dbt 的约定：断言 SQL 返回的每一行都是一条违规，返回 0 行才算通过。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+cd labs/surround/dbt
+dbt test --profiles-dir .</code></pre>
+<p class="expect">预期：全部 PASS，包括 4 条自定义断言和 sources.yml 里的 not_null、unique。</p>
+<details class="src"><summary><code>labs/surround/dbt/models/sources.yml</code> · 完整代码（16 行）</summary><pre><code>version: 2
+
+# 环视闭环练习表（labs/surround 生成）。只有这些表存在时，下面 tests/surround 的断言才能跑：
+#   cd labs/surround/dbt &amp;&amp; dbt test --profiles-dir .
+sources:
+  - name: iceberg_dwd
+    database: iceberg
+    schema: dwd
+    tables:
+      - name: frame_sync
+        description: &quot;关键帧级多传感器同步：6 路相机齐全性、相机-激光雷达时间差、自车位移&quot;
+        columns:
+          - name: sample_token
+            tests: [not_null, unique]
+      - name: sweep_intervals
+        description: &quot;每通道相邻帧时间间隔（含 sweeps）&quot;
+</code></pre></details>
+<details class="src"><summary><code>labs/surround/dbt/tests/assert_frame_sync_p99.sql</code> · 完整代码（9 行）</summary><pre><code>-- 环视阶段 2：相机-激光雷达最大时间差的 p99 必须 &lt; 55ms（返回行 = 违规）
+-- 依赖表 iceberg.dwd.frame_sync（labs/surround/s2_sync_stats.py 生成）
+select p99_ms
+from (
+  select approx_percentile(max_abs_dt_ms, 0.99) as p99_ms
+  from {{ source(&#x27;iceberg_dwd&#x27;, &#x27;frame_sync&#x27;) }}
+  where max_abs_dt_ms is not null
+) t
+where p99_ms &gt;= 55
+</code></pre></details>
+<details class="src"><summary><code>labs/surround/dbt/tests/assert_frame_full_cameras.sql</code> · 完整代码（7 行）</summary><pre><code>-- 环视阶段 2：6 路相机齐全率必须 ≥ 99%（返回行 = 违规）
+select full_rate
+from (
+  select avg(case when n_cams = 6 then 1.0 else 0.0 end) as full_rate
+  from {{ source(&#x27;iceberg_dwd&#x27;, &#x27;frame_sync&#x27;) }}
+) t
+where full_rate &lt; 0.99
+</code></pre></details>
+<details class="src"><summary><code>labs/surround/dbt/tests/assert_frame_ego_jump.sql</code> · 完整代码（4 行）</summary><pre><code>-- 环视阶段 2：相邻关键帧自车位移必须 &lt; 5m（关键帧约 0.5s 一帧，5m 对应约 36km/h 以上的突变）
+select scene, sample_token, ego_jump_m
+from {{ source(&#x27;iceberg_dwd&#x27;, &#x27;frame_sync&#x27;) }}
+where ego_jump_m &gt;= 5
+</code></pre></details>
+<details class="src"><summary><code>labs/surround/dbt/tests/assert_sweep_monotonic.sql</code> · 完整代码（4 行）</summary><pre><code>-- 环视阶段 2：同一场景同一通道的时间戳必须严格递增（间隔 ≤ 0 说明乱序或重复）
+select scene, channel, timestamp, interval_ms
+from {{ source(&#x27;iceberg_dwd&#x27;, &#x27;sweep_intervals&#x27;) }}
+where interval_ms is not null and interval_ms &lt;= 0
+</code></pre></details>
+
+<h3>2.4 故意制造坏数据，验证检查有用</h3>
+<p>在元数据副本里做三种破坏：前视相机外参平移 0.5 米、一个场景后视相机时间戳加 120 毫秒、删掉几帧左前相机。原始数据不会被改动。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s2_make_bad_meta.py
+NU_META=labs/surround/out/meta_bad python labs/surround/s2_project_lidar.py --sample 0 --tag bad
+open labs/surround/out/proj_sample0_bad.jpg
+NU_META=labs/surround/out/meta_bad python labs/surround/s2_sync_stats.py
+cd labs/surround/dbt &amp;&amp; dbt test --profiles-dir .</code></pre>
+<p class="expect">预期：<b>CAM_FRONT</b> 那张图点云整体横向错位，其它相机正常；dbt 里 <code>assert_frame_full_cameras</code> 和 <code>assert_frame_sync_p99</code> 失败。最后一定要恢复正常表：</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s2_sync_stats.py</code></pre>
+<details class="src"><summary><code>labs/surround/s2_make_bad_meta.py</code> · 完整代码（56 行）</summary><pre><code>&quot;&quot;&quot;阶段 2.3：故意制造坏数据，验证&quot;投影叠加图&quot;和&quot;dbt 断言&quot;能不能发现问题。
+
+在元数据副本 out/meta_bad 里做三种破坏（原始数据不动）：
+1. CAM_FRONT 外参平移 +0.5m（y 方向）→ 投影整体错位
+2. 某个场景 CAM_BACK 关键帧时间戳 +120ms → 相机-雷达失步
+3. 删掉若干关键帧的 CAM_FRONT_LEFT → 6 路相机不齐
+
+运行：python labs/surround/s2_make_bad_meta.py
+之后：NU_META=labs/surround/out/meta_bad python labs/surround/s2_project_lidar.py --tag bad
+      NU_META=labs/surround/out/meta_bad python labs/surround/s2_sync_stats.py   （再跑 dbt 断言应失败）
+&quot;&quot;&quot;
+import json
+import os
+import shutil
+
+import lab_env as E
+
+dst = os.path.join(E.OUT, &quot;meta_bad&quot;)
+if os.path.isdir(dst):
+    shutil.rmtree(dst)
+shutil.copytree(E.NU_META, dst)
+
+
+def load(n):
+    return json.load(open(os.path.join(dst, n + &quot;.json&quot;), encoding=&quot;utf-8&quot;))
+
+
+def save(n, data):
+    json.dump(data, open(os.path.join(dst, n + &quot;.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;))
+
+
+ch = E.calib_channel()
+# 1) 外参平移
+cs = load(&quot;calibrated_sensor&quot;)
+for c in cs:
+    if ch[c[&quot;token&quot;]][0] == &quot;CAM_FRONT&quot;:
+        c[&quot;translation&quot;][1] += 0.5
+save(&quot;calibrated_sensor&quot;, cs)
+
+# 2) 时间戳偏移  3) 删相机
+sd = load(&quot;sample_data&quot;)
+scene0 = sorted(E.table(&quot;scene&quot;), key=lambda s: s[&quot;name&quot;])[0]
+samples0 = {s[&quot;token&quot;] for s in E.table(&quot;sample&quot;) if s[&quot;scene_token&quot;] == scene0[&quot;token&quot;]}
+shifted = dropped = 0
+keep = []
+for r in sd:
+    c = ch[r[&quot;calibrated_sensor_token&quot;]][0]
+    if r[&quot;is_key_frame&quot;] and r[&quot;sample_token&quot;] in samples0 and c == &quot;CAM_BACK&quot;:
+        r[&quot;timestamp&quot;] += 120_000
+        shifted += 1
+    if r[&quot;is_key_frame&quot;] and c == &quot;CAM_FRONT_LEFT&quot; and dropped &lt; 8:
+        dropped += 1
+        continue
+    keep.append(r)
+save(&quot;sample_data&quot;, keep)
+print(f&quot;已生成 {dst}：CAM_FRONT 外参 y+0.5m；{scene0[&#x27;name&#x27;]} 的 CAM_BACK 时间戳 +120ms（{shifted} 帧）；删除 {dropped} 帧 CAM_FRONT_LEFT&quot;)
+</code></pre></details>
+
+<h3>2.5 用 Rerun 一起看多传感器</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s2_rerun_view.py --scene scene-0061</code></pre>
+<p class="expect">预期：自动弹出 Rerun 窗口。3D 视图里有世界坐标系下的点云、3D 框、自车轨迹和 6 个相机视锥；拖动底部时间轴，相机画面、点云、框应该同步移动。窗口没弹出就先在另一个终端运行 <code>rerun</code>。</p>
+<details class="src"><summary><code>labs/surround/s2_rerun_view.py</code> · 完整代码（54 行）</summary><pre><code>&quot;&quot;&quot;阶段 2.4：用 Rerun 同时查看一个场景的 6 路相机、点云、3D 框和自车轨迹，拖动时间轴检查同步。
+
+坐标都统一到世界坐标系；时间轴用传感器原始时间戳（秒）。
+运行：python labs/surround/s2_rerun_view.py --scene scene-0061
+      （会自动弹出 Rerun Viewer；若没弹出，先运行 rerun 命令再执行本脚本）
+&quot;&quot;&quot;
+import argparse
+import os
+
+import numpy as np
+import rerun as rr
+from PIL import Image
+
+import lab_env as E
+from s2_project_lidar import pose_T
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--scene&quot;, default=&quot;scene-0061&quot;)
+args = ap.parse_args()
+
+rr.init(&quot;nuscenes_surround&quot;, spawn=True)
+cs, ego, inst, cat = E.index(&quot;calibrated_sensor&quot;), E.index(&quot;ego_pose&quot;), E.index(&quot;instance&quot;), E.index(&quot;category&quot;)
+df = E.sample_data_flat()
+key = df[(df.scene == args.scene) &amp; df.is_key_frame].sort_values(&quot;timestamp&quot;)
+if key.empty:
+    raise SystemExit(f&quot;场景不存在：{args.scene}&quot;)
+traj = []
+for sample_token, g in key.groupby(&quot;sample_token&quot;, sort=False):
+    g = g.set_index(&quot;channel&quot;)
+    for c, r in g.iterrows():
+        rr.set_time_seconds(&quot;sensor_time&quot;, r.timestamp / 1e6)
+        T = pose_T(ego[r.ego_pose_token]) @ pose_T(cs[r.calibrated_sensor_token])   # 传感器 -&gt; 世界
+        if c == &quot;LIDAR_TOP&quot;:
+            pts = np.fromfile(os.path.join(E.NU_ROOT, r.filename), dtype=np.float32).reshape(-1, 5)[:, :3]
+            P = np.c_[pts, np.ones(len(pts))] @ T.T
+            rr.log(&quot;world/lidar&quot;, rr.Points3D(P[:, :3], radii=0.04))
+            pos = ego[r.ego_pose_token][&quot;translation&quot;]
+            traj.append(pos)
+            rr.log(&quot;world/ego_trajectory&quot;, rr.LineStrips3D([traj]))
+        elif c in E.CAMS:
+            K = np.array(cs[r.calibrated_sensor_token][&quot;camera_intrinsic&quot;])
+            rr.log(f&quot;world/{c}&quot;, rr.Transform3D(translation=T[:3, 3], mat3x3=T[:3, :3]))
+            rr.log(f&quot;world/{c}/image&quot;, rr.Pinhole(image_from_camera=K, width=1600, height=900))
+            rr.log(f&quot;world/{c}/image&quot;, rr.Image(np.asarray(Image.open(os.path.join(E.NU_ROOT, r.filename)))))
+    # 3D 标注框（世界坐标系）
+    anns = [a for a in E.table(&quot;sample_annotation&quot;) if a[&quot;sample_token&quot;] == sample_token]
+    if anns:
+        from scipy.spatial.transform import Rotation
+        rr.log(&quot;world/boxes&quot;, rr.Boxes3D(
+            centers=[a[&quot;translation&quot;] for a in anns],
+            half_sizes=[[a[&quot;size&quot;][1] / 2, a[&quot;size&quot;][0] / 2, a[&quot;size&quot;][2] / 2] for a in anns],   # nuScenes size = w,l,h
+            quaternions=[rr.Quaternion(xyzw=[a[&quot;rotation&quot;][1], a[&quot;rotation&quot;][2], a[&quot;rotation&quot;][3], a[&quot;rotation&quot;][0]]) for a in anns],
+            labels=[cat[inst[a[&quot;instance_token&quot;]][&quot;category_token&quot;]][&quot;name&quot;].split(&quot;.&quot;)[-1] for a in anns]))
+print(f&quot;已发送 {len(key)} 个文件到 Rerun。拖动底部时间轴，看相机画面、点云和框是否同步移动。&quot;)
+</code></pre></details>
+<h3>阶段 2 交付物</h3>
+<ul class="check"><li>正常与错位的投影对比图</li><li><code>dwd.frame_sync</code>、<code>dwd.sweep_intervals</code> 和 4 条 dbt 断言</li><li>坏数据实验记录：每种破坏被哪一项检查发现</li><li>一段 Rerun 录屏</li></ul>
+</section>
+<section id="s3">
+<h2><span class="tag">阶段 3 · 第 4–5 周</span>场景库：用维度建模组织驾驶片段，SQL 和向量两种检索</h2>
+<div class="goal"><b>本阶段目标：</b>建成片段级场景库，既能用 SQL 组合条件找数据，也能用图片或文字找相似场景，并统计哪类场景覆盖不足。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>片段是基本单位</b>：检索、挖掘、标注都按片段（这里是 4 秒）组织，而不是单帧。</li>
+  <li><b>维度设计</b>：时间（夜间）、天气（雨）、自车行为（直行、左转、右转、停车）、参与者（行人、车辆、骑行者的数量和最近距离）。</li>
+  <li><b>分层</b>：<code>dws.scene_clip</code>（片段维度表）、<code>dws.clip_objects</code>（片段 × 类别明细）、<code>ads.scene_tag_wide</code>（标签宽表，供检索）。</li>
+  <li><b>向量检索</b>：CLIP 把图片和文字映射到同一个向量空间；向量归一化后，内积就是余弦相似度。</li>
+</ul>
+
+<h3>3.1 切片段、打标签、入湖</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s3_clips.py --clip-sec 4</code></pre>
+<p class="expect">预期：约 100 个片段；打印 motion 分布、夜间和雨天片段数（mini 里有 2 个夜间场景、2 个雨天场景），并写入三张表。</p>
+<details class="src"><summary><code>labs/surround/s3_clips.py</code> · 完整代码（100 行）</summary><pre><code>&quot;&quot;&quot;阶段 3.1：按 4 秒切场景片段，计算各维度标签，写成维度模型三张表。
+
+dws.scene_clip       片段维度表：片段 ID、场景、起止时间、关键帧数、天气/时间（来自场景描述）
+dws.clip_objects     片段 × 类别 的目标统计：最多同时出现的目标数、最近距离
+ads.scene_tag_wide   标签宽表（一片段一行）：is_night / is_rain / motion / 行人数 / 车辆数 / 骑行者数 / 最近目标距离 …
+
+维度设计（和数仓的维度建模一样）：
+  时间维：is_night        天气维：is_rain
+  行为维：motion（straight/turn_left/turn_right/stop）、平均速度
+  参与者维：n_pedestrian / n_vehicle / n_cyclist（片段内单帧最大值）、最近距离
+
+运行：python labs/surround/s3_clips.py --clip-sec 4
+&quot;&quot;&quot;
+import argparse
+import math
+import os
+from collections import defaultdict
+
+import numpy as np
+import pandas as pd
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--clip-sec&quot;, type=float, default=4.0)
+ap.add_argument(&quot;--turn-deg&quot;, type=float, default=15.0, help=&quot;片段内累计偏航角变化 ≥ 该值记为转弯&quot;)
+ap.add_argument(&quot;--stop-mps&quot;, type=float, default=0.5)
+args = ap.parse_args()
+
+scenes, inst, cat, ego = E.index(&quot;scene&quot;), E.index(&quot;instance&quot;), E.index(&quot;category&quot;), E.index(&quot;ego_pose&quot;)
+group_of = lambda name: (&quot;pedestrian&quot; if name.startswith(&quot;human.pedestrian&quot;) else
+                         &quot;cyclist&quot; if name.startswith((&quot;vehicle.bicycle&quot;, &quot;vehicle.motorcycle&quot;)) else
+                         &quot;vehicle&quot; if name.startswith(&quot;vehicle.&quot;) else None)
+
+# 每个关键帧的自车位姿（取 LIDAR_TOP 那条 sample_data 的位姿）
+df = E.sample_data_flat()
+lid = df[(df.channel == &quot;LIDAR_TOP&quot;) &amp; df.is_key_frame].set_index(&quot;sample_token&quot;)
+anns = defaultdict(list)
+for a in E.table(&quot;sample_annotation&quot;):
+    anns[a[&quot;sample_token&quot;]].append(a)
+
+clips, objs, wide = [], [], []
+by_scene = defaultdict(list)
+for s in E.table(&quot;sample&quot;):
+    by_scene[s[&quot;scene_token&quot;]].append(s)
+for sc_token, ss in by_scene.items():
+    ss.sort(key=lambda s: s[&quot;timestamp&quot;])
+    sc = scenes[sc_token]
+    desc = (sc.get(&quot;description&quot;) or &quot;&quot;).lower()
+    t0 = ss[0][&quot;timestamp&quot;]
+    buckets = defaultdict(list)
+    for s in ss:
+        buckets[int((s[&quot;timestamp&quot;] - t0) / 1e6 // args.clip_sec)].append(s)
+    for k, frames in sorted(buckets.items()):
+        clip_id = f&quot;{sc[&#x27;name&#x27;]}_{k:03d}&quot;
+        poses = [ego[lid.loc[s[&quot;token&quot;], &quot;ego_pose_token&quot;]] for s in frames if s[&quot;token&quot;] in lid.index]
+        # 行为：累计偏航角变化 + 平均速度
+        yaws = [E.yaw_of(p[&quot;rotation&quot;]) for p in poses]
+        dyaw = sum(((b - a + math.pi) % (2 * math.pi) - math.pi) for a, b in zip(yaws, yaws[1:]))
+        dist = sum(math.dist(a[&quot;translation&quot;][:2], b[&quot;translation&quot;][:2]) for a, b in zip(poses, poses[1:]))
+        dur = (frames[-1][&quot;timestamp&quot;] - frames[0][&quot;timestamp&quot;]) / 1e6
+        speed = dist / dur if dur &gt; 0 else 0.0
+        motion = (&quot;stop&quot; if speed &lt; args.stop_mps else
+                  &quot;turn_left&quot; if math.degrees(dyaw) &gt;= args.turn_deg else
+                  &quot;turn_right&quot; if math.degrees(dyaw) &lt;= -args.turn_deg else &quot;straight&quot;)
+        # 参与者：每帧按类别计数，片段取最大；最近距离用目标中心到自车的水平距离
+        per_frame = defaultdict(list)
+        nearest = defaultdict(lambda: 1e9)
+        for s, p in zip(frames, poses):
+            cnt = defaultdict(int)
+            for a in anns[s[&quot;token&quot;]]:
+                g = group_of(cat[inst[a[&quot;instance_token&quot;]][&quot;category_token&quot;]][&quot;name&quot;])
+                if not g:
+                    continue
+                cnt[g] += 1
+                nearest[g] = min(nearest[g], math.dist(a[&quot;translation&quot;][:2], p[&quot;translation&quot;][:2]))
+            for g in (&quot;pedestrian&quot;, &quot;vehicle&quot;, &quot;cyclist&quot;):
+                per_frame[g].append(cnt[g])
+        n = {g: max(v) if v else 0 for g, v in per_frame.items()}
+        clips.append({&quot;clip_id&quot;: clip_id, &quot;scene&quot;: sc[&quot;name&quot;], &quot;start_ts&quot;: frames[0][&quot;timestamp&quot;], &quot;end_ts&quot;: frames[-1][&quot;timestamp&quot;],
+                      &quot;n_frames&quot;: len(frames), &quot;description&quot;: sc.get(&quot;description&quot;, &quot;&quot;)})
+        for g in (&quot;pedestrian&quot;, &quot;vehicle&quot;, &quot;cyclist&quot;):
+            objs.append({&quot;clip_id&quot;: clip_id, &quot;obj_group&quot;: g, &quot;max_count&quot;: n.get(g, 0),
+                         &quot;nearest_m&quot;: round(nearest[g], 2) if nearest[g] &lt; 1e9 else None})
+        wide.append({&quot;clip_id&quot;: clip_id, &quot;scene&quot;: sc[&quot;name&quot;], &quot;start_ts&quot;: frames[0][&quot;timestamp&quot;],
+                     &quot;is_night&quot;: &quot;night&quot; in desc, &quot;is_rain&quot;: &quot;rain&quot; in desc,
+                     &quot;motion&quot;: motion, &quot;avg_speed_mps&quot;: round(speed, 2), &quot;yaw_change_deg&quot;: round(math.degrees(dyaw), 1),
+                     &quot;n_pedestrian&quot;: n.get(&quot;pedestrian&quot;, 0), &quot;n_vehicle&quot;: n.get(&quot;vehicle&quot;, 0), &quot;n_cyclist&quot;: n.get(&quot;cyclist&quot;, 0),
+                     &quot;nearest_ped_m&quot;: round(nearest[&quot;pedestrian&quot;], 2) if nearest[&quot;pedestrian&quot;] &lt; 1e9 else None,
+                     &quot;first_sample_token&quot;: frames[0][&quot;token&quot;]})
+
+wide = pd.DataFrame(wide)
+print(f&quot;{len(wide)} 个片段（{args.clip_sec}s/片），标签分布：&quot;)
+print(&quot;  motion:&quot;, wide.motion.value_counts().to_dict())
+print(&quot;  夜间片段:&quot;, int(wide.is_night.sum()), &quot; 雨天片段:&quot;, int(wide.is_rain.sum()), &quot; 有行人(≥3):&quot;, int((wide.n_pedestrian &gt;= 3).sum()))
+os.makedirs(os.path.join(E.OUT, &quot;scene&quot;), exist_ok=True)
+wide.to_parquet(os.path.join(E.OUT, &quot;scene&quot;, &quot;scene_tag_wide.parquet&quot;), index=False)
+E.to_iceberg(pd.DataFrame(clips), &quot;dws.scene_clip&quot;, [&quot;scene&quot;])
+E.to_iceberg(pd.DataFrame(objs), &quot;dws.clip_objects&quot;, [&quot;obj_group&quot;])
+E.to_iceberg(wide, &quot;ads.scene_tag_wide&quot;, [&quot;scene&quot;])
+</code></pre></details>
+
+<h3>3.2 检索 SQL</h3>
+<p>在 DBeaver 里打开 <code>labs/surround/s3_search.sql</code>，连接 Trino，逐条执行。第 4 条"标签覆盖度"最重要：数量最少的组合，就是该向车队提的数据需求。</p>
+<details class="src"><summary><code>labs/surround/s3_search.sql</code> · 完整代码（39 行）</summary><pre><code>-- 阶段 3.2：场景检索 SQL（在 DBeaver 里连 Trino 执行；目录 iceberg）
+-- 每一条都对应一个真实的&quot;找数据&quot;需求
+
+-- 1) 夜间 + 有行人 + 自车转弯
+SELECT clip_id, scene, motion, n_pedestrian, nearest_ped_m
+FROM iceberg.ads.scene_tag_wide
+WHERE is_night AND n_pedestrian &gt;= 3 AND motion LIKE &#x27;turn%&#x27;
+ORDER BY n_pedestrian DESC;
+
+-- 2) 近距离行人（10 米内），按距离排序：行人安全类难例
+SELECT clip_id, scene, nearest_ped_m, avg_speed_mps
+FROM iceberg.ads.scene_tag_wide
+WHERE nearest_ped_m &lt; 10
+ORDER BY nearest_ped_m;
+
+-- 3) 高密度交通（车辆 ≥ 20）且在移动
+SELECT clip_id, scene, n_vehicle, avg_speed_mps
+FROM iceberg.ads.scene_tag_wide
+WHERE n_vehicle &gt;= 20 AND motion &lt;&gt; &#x27;stop&#x27;;
+
+-- 4) 标签覆盖度：每种组合有多少片段——数量少的组合就是&quot;数据需求&quot;
+SELECT is_night, is_rain, motion, count(*) AS clips
+FROM iceberg.ads.scene_tag_wide
+GROUP BY 1, 2, 3
+ORDER BY clips;
+
+-- 5) 维度表关联：每个片段最多同时出现多少骑行者（从明细表 clip_objects 查）
+SELECT w.clip_id, w.motion, o.max_count AS cyclists, o.nearest_m
+FROM iceberg.ads.scene_tag_wide w
+JOIN iceberg.dws.clip_objects o ON o.clip_id = w.clip_id AND o.obj_group = &#x27;cyclist&#x27;
+WHERE o.max_count &gt; 0
+ORDER BY o.max_count DESC;
+
+-- 6) 场景级汇总：每个场景的片段数、夜间占比、平均车速
+SELECT scene, count(*) AS clips, avg(CASE WHEN is_night THEN 1.0 ELSE 0 END) AS night_share,
+       round(avg(avg_speed_mps), 2) AS avg_speed
+FROM iceberg.ads.scene_tag_wide
+GROUP BY scene
+ORDER BY scene;
+</code></pre></details>
+
+<h3>3.3 算图像向量</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s3_embed.py --channels CAM_FRONT</code></pre>
+<p class="expect">预期：首次运行会下载约 600 MB 的模型权重；之后约 400 张图在 Mac 上 1–3 分钟算完，生成 <code>out/embed/vectors.npy</code>（512 维），并写入 <code>dws.frame_embedding</code>。</p>
+<details class="src"><summary><code>labs/surround/s3_embed.py</code> · 完整代码（51 行）</summary><pre><code>&quot;&quot;&quot;阶段 3.3：用 CLIP 给每个关键帧的相机图算向量，存成 parquet，供以图搜图和文字搜图。
+
+模型：open_clip ViT-B-32（权重 laion2b_s34b_b79k，首次运行自动下载约 600MB），设备优先 MPS。
+输出：out/embed/embeddings.parquet（sample_token, channel, filename, scene, vec[512]）和 Iceberg 表 dws.frame_embedding
+
+运行：python labs/surround/s3_embed.py --channels CAM_FRONT          （约 400 张，Mac 上 1–3 分钟）
+      python labs/surround/s3_embed.py --channels CAM_FRONT,CAM_BACK
+&quot;&quot;&quot;
+import argparse
+import os
+
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--channels&quot;, default=&quot;CAM_FRONT&quot;)
+ap.add_argument(&quot;--batch&quot;, type=int, default=32)
+ap.add_argument(&quot;--model&quot;, default=&quot;ViT-B-32&quot;)
+ap.add_argument(&quot;--pretrained&quot;, default=&quot;laion2b_s34b_b79k&quot;)
+args = ap.parse_args()
+
+import open_clip
+
+device = &quot;mps&quot; if torch.backends.mps.is_available() else &quot;cpu&quot;
+model, _, preprocess = open_clip.create_model_and_transforms(args.model, pretrained=args.pretrained, device=device)
+model.eval()
+
+df = E.sample_data_flat()
+items = df[df.is_key_frame &amp; df.channel.isin(args.channels.split(&quot;,&quot;))].reset_index(drop=True)
+vecs = []
+with torch.no_grad():
+    for i in range(0, len(items), args.batch):
+        chunk = items.iloc[i:i + args.batch]
+        x = torch.stack([preprocess(Image.open(os.path.join(E.NU_ROOT, f)).convert(&quot;RGB&quot;)) for f in chunk.filename]).to(device)
+        v = model.encode_image(x)
+        v = v / v.norm(dim=-1, keepdim=True)            # 归一化后，内积 = 余弦相似度
+        vecs.append(v.float().cpu().numpy())
+        print(f&quot;\r{min(i + args.batch, len(items))}/{len(items)}&quot;, end=&quot;&quot;)
+print()
+V = np.concatenate(vecs)
+out = items[[&quot;sample_token&quot;, &quot;channel&quot;, &quot;filename&quot;, &quot;scene&quot;, &quot;timestamp&quot;]].copy()
+out[&quot;vec&quot;] = list(V.astype(&quot;float32&quot;))
+os.makedirs(os.path.join(E.OUT, &quot;embed&quot;), exist_ok=True)
+out.to_parquet(os.path.join(E.OUT, &quot;embed&quot;, &quot;embeddings.parquet&quot;), index=False)
+np.save(os.path.join(E.OUT, &quot;embed&quot;, &quot;vectors.npy&quot;), V.astype(&quot;float32&quot;))
+print(f&quot;已生成 {len(out)} 个 {V.shape[1]} 维向量（{device}）&quot;)
+E.to_iceberg(out.assign(vec=[v.tolist() for v in out.vec]), &quot;dws.frame_embedding&quot;, [&quot;channel&quot;])
+</code></pre></details>
+
+<h3>3.4 以图搜图、用文字搜场景</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s3_search_vec.py --text &quot;a pedestrian crossing the street at night&quot;
+open labs/surround/out/search_text.jpg
+python labs/surround/s3_search_vec.py --image-index 10
+open labs/surround/out/search_img10.jpg</code></pre>
+<p class="expect">预期：文字检索的前几名应该大多来自夜间场景；以图搜图的第一名是查询图本身（相似度约 1.0），后面多是同一场景的相邻帧。<b>这正好说明了为什么要按场景切分防泄漏。</b></p>
+<details class="src"><summary><code>labs/surround/s3_search_vec.py</code> · 完整代码（65 行）</summary><pre><code>&quot;&quot;&quot;阶段 3.4：FAISS 向量检索——以图搜图、用文字搜场景。
+
+索引：IndexFlatIP（精确内积，向量已归一化，所以就是余弦相似度）。数据量到百万级时换 IVF / HNSW 近似索引。
+输出：检索结果拼图 out/search_*.jpg，方便人工检查结果是否合理。
+
+运行：python labs/surround/s3_search_vec.py --text &quot;a pedestrian crossing the street at night&quot;
+      python labs/surround/s3_search_vec.py --image-index 10
+      python labs/surround/s3_search_vec.py --text &quot;rainy road&quot; --k 12
+&quot;&quot;&quot;
+import argparse
+import os
+
+import faiss
+import matplotlib
+matplotlib.use(&quot;Agg&quot;)
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--text&quot;, default=&quot;&quot;)
+ap.add_argument(&quot;--image-index&quot;, type=int, default=-1, help=&quot;用第几张已入库图片做查询&quot;)
+ap.add_argument(&quot;--k&quot;, type=int, default=9)
+args = ap.parse_args()
+
+meta = pd.read_parquet(os.path.join(E.OUT, &quot;embed&quot;, &quot;embeddings.parquet&quot;))
+V = np.load(os.path.join(E.OUT, &quot;embed&quot;, &quot;vectors.npy&quot;))
+index = faiss.IndexFlatIP(V.shape[1])
+index.add(V)
+
+if args.text:
+    import open_clip
+    model, _, _ = open_clip.create_model_and_transforms(&quot;ViT-B-32&quot;, pretrained=&quot;laion2b_s34b_b79k&quot;)
+    tok = open_clip.get_tokenizer(&quot;ViT-B-32&quot;)
+    with torch.no_grad():
+        q = model.encode_text(tok([args.text]))
+        q = (q / q.norm(dim=-1, keepdim=True)).float().numpy()
+    title, tag = f&quot;文本：{args.text}&quot;, &quot;text&quot;
+else:
+    i = max(0, args.image_index)
+    q = V[i:i + 1]
+    title, tag = f&quot;以图搜图：{meta.filename[i].split(&#x27;/&#x27;)[-1]}&quot;, f&quot;img{i}&quot;
+
+scores, ids = index.search(q, args.k)
+cols = 3
+rows = (args.k + cols - 1) // cols
+fig, axes = plt.subplots(rows, cols, figsize=(15, 3 * rows))
+for ax, s, j in zip(axes.flat, scores[0], ids[0]):
+    r = meta.iloc[j]
+    ax.imshow(Image.open(os.path.join(E.NU_ROOT, r.filename)))
+    ax.set_title(f&quot;{r.scene} {r.channel}  sim={s:.3f}&quot;, fontsize=9)
+    ax.axis(&quot;off&quot;)
+for ax in list(axes.flat)[len(ids[0]):]:
+    ax.axis(&quot;off&quot;)
+fig.suptitle(title)
+plt.tight_layout()
+out = os.path.join(E.OUT, f&quot;search_{tag}.jpg&quot;)
+plt.savefig(out, dpi=70)
+print(f&quot;结果拼图：{out}&quot;)
+for s, j in zip(scores[0], ids[0]):
+    print(f&quot;  {s:.3f}  {meta.scene[j]}  {meta.filename[j]}&quot;)
+</code></pre></details>
+<h3>阶段 3 交付物</h3>
+<ul class="check"><li>三张场景表和 6 条检索 SQL 的结果截图</li><li>标签覆盖度表，以及数据最缺的 3 类场景</li><li>文字检索和以图搜图的结果拼图</li></ul>
+</section>
+<section id="s4">
+<h2><span class="tag">阶段 4 · 第 6–7 周</span>训练集工程：可复现、无泄漏、可按配比抽样、可追溯</h2>
+<div class="goal"><b>本阶段目标：</b>任何一个模型都能追溯到它用的那份数据：训练集绑定 Iceberg 快照，按场景切分防泄漏，支持按标签配比抽样，实验登记到 MLflow。</div>
+<p class="note">需要一份平台产出的 nuScenes 2D 数据集。在环视闭环项目里运行「nuScenes 3D→2D 建集」，然后在数据台账里打开这个资产，复制它的目录路径，后面用 <code>$DS</code> 表示：</p>
+<pre class="sh"><code>DS=&quot;./data/projects/&lt;环视项目ID&gt;/assets/dataset/dataset.nuscenes-2d/v1/nuscenes_dataset&quot;
+ls &quot;$DS&quot;</code></pre>
+<p class="expect">应该能看到 <code>images/</code>、<code>annotations/</code>、<code>manifest.parquet</code>、<code>build_report.json</code>。</p>
+
+<h3>4.1 训练集绑定快照，演示时间旅行</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s4_snapshot_bind.py --table ads.scene_tag_wide --name night_v1 --where &quot;is_night&quot; --demo-time-travel
+cat labs/surround/out/train_sets/night_v1.json</code></pre>
+<p class="expect">预期：打印快照 ID 和指纹；追加一行之后，"当前版本"多一行，"快照版本"行数不变。在 DBeaver 里也可以直接看快照历史：</p>
+<pre class="sh"><code>SELECT snapshot_id, committed_at, operation
+FROM iceberg.ads.&quot;scene_tag_wide$snapshots&quot;
+ORDER BY committed_at;</code></pre>
+<p>演示完记得重跑 <code>s3_clips.py</code>，把表恢复干净。</p>
+<details class="src"><summary><code>labs/surround/s4_snapshot_bind.py</code> · 完整代码（43 行）</summary><pre><code>&quot;&quot;&quot;阶段 4.1：训练集绑定 Iceberg 快照——任何时候都能用快照 ID 读回&quot;当时那份数据&quot;。
+
+做法：
+1. 查 Iceberg 元数据表 &lt;table&gt;$snapshots，拿当前最新 snapshot_id
+2. 把快照 ID、表名、行数、数据指纹写进 out/train_sets/&lt;name&gt;.json（训练集卡片）
+3. 演示时间旅行：先往表里追加一行&quot;脏数据&quot;，再用 FOR VERSION AS OF 读回旧快照，证明结果不受影响
+
+运行：python labs/surround/s4_snapshot_bind.py --table ads.scene_tag_wide --name night_v1 --where &quot;is_night&quot;
+&quot;&quot;&quot;
+import argparse
+import hashlib
+import json
+import os
+import time
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--table&quot;, default=&quot;ads.scene_tag_wide&quot;)
+ap.add_argument(&quot;--name&quot;, default=&quot;trainset_v1&quot;)
+ap.add_argument(&quot;--where&quot;, default=&quot;1=1&quot;, help=&quot;训练集筛选条件（SQL WHERE 子句）&quot;)
+ap.add_argument(&quot;--demo-time-travel&quot;, action=&quot;store_true&quot;, help=&quot;追加一行再回读旧快照，演示可复现&quot;)
+args = ap.parse_args()
+
+t = args.table
+_, snaps = E.trino(f&#x27;SELECT snapshot_id, committed_at FROM iceberg.{t.split(&quot;.&quot;)[0]}.&quot;{t.split(&quot;.&quot;)[1]}$snapshots&quot; ORDER BY committed_at DESC LIMIT 1&#x27;)
+snap_id = snaps[0][0]
+sql = f&quot;SELECT clip_id FROM iceberg.{t} FOR VERSION AS OF {snap_id} WHERE {args.where} ORDER BY clip_id&quot;
+_, rows = E.trino(sql)
+ids = [r[0] for r in rows]
+fp = hashlib.sha1(&quot;,&quot;.join(ids).encode()).hexdigest()[:16]
+card = {&quot;name&quot;: args.name, &quot;table&quot;: f&quot;iceberg.{t}&quot;, &quot;snapshot_id&quot;: snap_id, &quot;where&quot;: args.where,
+        &quot;rows&quot;: len(ids), &quot;clip_ids_sha1&quot;: fp, &quot;query&quot;: sql, &quot;created_at&quot;: time.strftime(&quot;%Y-%m-%d %H:%M:%S&quot;)}
+os.makedirs(os.path.join(E.OUT, &quot;train_sets&quot;), exist_ok=True)
+p = os.path.join(E.OUT, &quot;train_sets&quot;, f&quot;{args.name}.json&quot;)
+json.dump(card, open(p, &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)
+print(f&quot;训练集 {args.name}：{len(ids)} 个片段，快照 {snap_id}，指纹 {fp}\n卡片：{p}&quot;)
+
+if args.demo_time_travel:
+    E.spark_sql(f&quot;INSERT INTO demo.{t} SELECT * FROM demo.{t} LIMIT 1;&quot;)
+    _, now = E.trino(f&quot;SELECT count(*) FROM iceberg.{t} WHERE {args.where}&quot;)
+    _, old = E.trino(f&quot;SELECT count(*) FROM iceberg.{t} FOR VERSION AS OF {snap_id} WHERE {args.where}&quot;)
+    print(f&quot;追加一行后：当前版本 {now[0][0]} 行，快照 {snap_id} 仍是 {old[0][0]} 行 → 训练集可复现&quot;)
+</code></pre></details>
+
+<h3>4.2 按场景标签配比抽样</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s4_scene_mix.py --base &quot;$DS&quot; --mix &quot;night=0.3,turn=0.2,ped=0.2&quot; --n 600</code></pre>
+<p class="expect">预期：打印一张"目标 / 实际 / 可用"对照表。mini 的夜间场景很少，夜间的实际比例很可能达不到 0.3。<b>"可用量不足"本身就是要写进数据卡片的结论。</b>输出目录和平台数据集同构，可以直接交给训练作业。</p>
+<details class="src"><summary><code>labs/surround/s4_scene_mix.py</code> · 完整代码（92 行）</summary><pre><code>&quot;&quot;&quot;阶段 4.2：按场景标签配比抽样，产出 COCO 版式训练集 + 数据卡片。
+
+输入：
+  - 平台已产出的 nuScenes 2D 数据集（dataset.nuscenes-2d 的产物，COCO 版式，manifest 里有 scene/camera）
+  - 场景标签宽表 out/scene/scene_tag_wide.parquet（s3_clips.py 产出）
+  - 配比，例如 --mix &quot;night=0.3,turn=0.2,ped=0.2&quot;，剩余比例由&quot;其它&quot;补足
+规则：
+  - 只从 train 切分里抽，test/val 原样保留（test_ids_hash 不变，和平台评测兼容）
+  - 每张图按&quot;它所在场景的片段标签&quot;归类：先匹配到的类别优先
+  - 抽样固定种子，可复现；卡片写出目标配比、实际配比、各类可用量
+
+运行：python labs/surround/s4_scene_mix.py --base &lt;nuscenes_dataset 目录&gt; --mix &quot;night=0.3,turn=0.2,ped=0.2&quot; --n 600
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+import random
+import shutil
+
+import pandas as pd
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--base&quot;, required=True, help=&quot;nuScenes 2D 数据集目录（含 images/ annotations/ manifest.parquet）&quot;)
+ap.add_argument(&quot;--mix&quot;, default=&quot;night=0.3,turn=0.2,ped=0.2&quot;)
+ap.add_argument(&quot;--n&quot;, type=int, default=600, help=&quot;训练集目标图片数&quot;)
+ap.add_argument(&quot;--seed&quot;, type=int, default=42)
+ap.add_argument(&quot;--out&quot;, default=os.path.join(E.OUT, &quot;scene_mix_dataset&quot;))
+args = ap.parse_args()
+
+RULES = {  # 类别名 -&gt; 片段标签上的判定
+    &quot;night&quot;: lambda w: w.is_night.any(),
+    &quot;turn&quot;: lambda w: w.motion.str.startswith(&quot;turn&quot;).any(),
+    &quot;ped&quot;: lambda w: (w.n_pedestrian &gt;= 5).any(),
+    &quot;rain&quot;: lambda w: w.is_rain.any(),
+}
+target = {k: float(v) for k, v in (x.split(&quot;=&quot;) for x in args.mix.split(&quot;,&quot;))}
+target[&quot;other&quot;] = max(0.0, 1 - sum(target.values()))
+
+mf = pd.read_parquet(os.path.join(args.base, &quot;manifest.parquet&quot;))
+wide = pd.read_parquet(os.path.join(E.OUT, &quot;scene&quot;, &quot;scene_tag_wide.parquet&quot;))
+tags_by_scene = {sc: g for sc, g in wide.groupby(&quot;scene&quot;)}
+
+
+def bucket(scene):
+    w = tags_by_scene.get(scene)
+    if w is None:
+        return &quot;other&quot;
+    for k in target:
+        if k != &quot;other&quot; and RULES[k](w):
+            return k
+    return &quot;other&quot;
+
+
+train = mf[mf.split == &quot;train&quot;].copy()
+train[&quot;bucket&quot;] = train.scene.map(bucket)
+rng = random.Random(args.seed)
+picked, avail = [], train.bucket.value_counts().to_dict()
+for k, share in target.items():
+    pool = train[train.bucket == k].image_id.tolist()
+    rng.shuffle(pool)
+    picked += pool[: int(round(share * args.n))]
+keep = set(picked) | set(mf[mf.split != &quot;train&quot;].image_id)
+
+# 写出 COCO 版式数据集（标注按 image_id 过滤，图片软链接）
+os.makedirs(os.path.join(args.out, &quot;annotations&quot;), exist_ok=True)
+img_out = os.path.join(args.out, &quot;images&quot;)
+os.makedirs(img_out, exist_ok=True)
+for sp in (&quot;train&quot;, &quot;val&quot;, &quot;test&quot;):
+    d = json.load(open(os.path.join(args.base, &quot;annotations&quot;, f&quot;instances_{sp}.json&quot;), encoding=&quot;utf-8&quot;))
+    ids = {im[&quot;id&quot;] for im in d[&quot;images&quot;] if im[&quot;id&quot;] in keep}
+    d[&quot;images&quot;] = [im for im in d[&quot;images&quot;] if im[&quot;id&quot;] in ids]
+    d[&quot;annotations&quot;] = [a for a in d[&quot;annotations&quot;] if a[&quot;image_id&quot;] in ids]
+    json.dump(d, open(os.path.join(args.out, &quot;annotations&quot;, f&quot;instances_{sp}.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;))
+    for im in d[&quot;images&quot;]:
+        dst = os.path.join(img_out, im[&quot;file_name&quot;])
+        if not os.path.lexists(dst):
+            os.symlink(os.path.abspath(os.path.join(args.base, &quot;images&quot;, im[&quot;file_name&quot;])), dst)
+sub = mf[mf.image_id.isin(keep)]
+sub.to_parquet(os.path.join(args.out, &quot;manifest.parquet&quot;), index=False)
+br = json.load(open(os.path.join(args.base, &quot;build_report.json&quot;), encoding=&quot;utf-8&quot;))
+actual = train[train.image_id.isin(picked)].bucket.value_counts(normalize=True).round(3).to_dict()
+br.update({&quot;task&quot;: &quot;按场景标签配比抽样&quot;, &quot;mode&quot;: &quot;scene-mix&quot;, &quot;base&quot;: os.path.abspath(args.base),
+           &quot;mix_target&quot;: target, &quot;mix_actual&quot;: actual, &quot;available&quot;: avail, &quot;seed&quot;: args.seed,
+           &quot;train&quot;: {&quot;images&quot;: int((sub.split == &quot;train&quot;).sum())}})
+json.dump(br, open(os.path.join(args.out, &quot;build_report.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)
+card = &quot;# 配比训练集\n\n| 类别 | 目标 | 实际 | 可用 |\n|---|---|---|---|\n&quot; + &quot;\n&quot;.join(
+    f&quot;| {k} | {target[k]:.2f} | {actual.get(k, 0):.2f} | {avail.get(k, 0)} |&quot; for k in target)
+open(os.path.join(args.out, &quot;DATASET_CARD.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(card)
+print(card)
+print(f&quot;\n输出：{args.out}（test_ids_hash 沿用 {br.get(&#x27;test_ids_hash&#x27;)}）&quot;)
+</code></pre></details>
+
+<h3>4.3 泄漏检查</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s4_leak_check.py --dataset &quot;$DS&quot;
+python labs/surround/s4_leak_check.py --dataset &quot;$DS&quot; --inject</code></pre>
+<p class="expect">预期：第一条两项都是 ✓；加 <code>--inject</code> 后，场景交叉和近似重复都会报 ✗。</p>
+<details class="src"><summary><code>labs/surround/s4_leak_check.py</code> · 完整代码（51 行）</summary><pre><code>&quot;&quot;&quot;阶段 4.3：训练集 / 测试集泄漏检查——同场景跨切分 + 近似重复图片。
+
+检查 1：同一个 scene 是否同时出现在 train 和 test（相邻帧几乎一样，会让指标虚高）
+检查 2：dHash 近似重复：train 与 test 之间汉明距离 ≤ 阈值的图片对
+
+运行：python labs/surround/s4_leak_check.py --dataset &lt;数据集目录&gt;
+      python labs/surround/s4_leak_check.py --dataset &lt;目录&gt; --inject   （故意把一个 test 场景复制进 train，确认能查出来）
+&quot;&quot;&quot;
+import argparse
+import os
+
+import numpy as np
+import pandas as pd
+from PIL import Image
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--dataset&quot;, required=True)
+ap.add_argument(&quot;--max-hamming&quot;, type=int, default=5)
+ap.add_argument(&quot;--inject&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+
+
+def dhash(path, size=9):
+    &quot;&quot;&quot;差值哈希：缩成 9x8 灰度图，比较相邻像素大小，得到 64 位指纹。&quot;&quot;&quot;
+    a = np.asarray(Image.open(path).convert(&quot;L&quot;).resize((size, size - 1)), dtype=np.int16)
+    return np.packbits((a[:, 1:] &gt; a[:, :-1]).flatten())
+
+
+mf = pd.read_parquet(os.path.join(args.dataset, &quot;manifest.parquet&quot;))
+if args.inject:
+    victim = mf[mf.split == &quot;test&quot;].scene.iloc[0]
+    extra = mf[(mf.split == &quot;test&quot;) &amp; (mf.scene == victim)].copy()
+    extra[&quot;split&quot;] = &quot;train&quot;
+    mf = pd.concat([mf, extra])
+    print(f&quot;[注入] 把 test 场景 {victim} 的 {len(extra)} 张图复制进 train&quot;)
+
+tr_sc, te_sc = set(mf[mf.split == &quot;train&quot;].scene), set(mf[mf.split == &quot;test&quot;].scene)
+both = tr_sc &amp; te_sc
+print(f&quot;检查 1 场景交叉：{&#x27;✗ &#x27; + str(sorted(both)) if both else &#x27;✓ 无&#x27;}&quot;)
+
+img = lambda f: os.path.join(args.dataset, &quot;images&quot;, f)
+tr = mf[mf.split == &quot;train&quot;].file_name.tolist()
+te = mf[mf.split == &quot;test&quot;].file_name.tolist()
+H_tr = np.stack([dhash(img(f)) for f in tr])
+H_te = np.stack([dhash(img(f)) for f in te])
+# 按位异或后数 1 的个数 = 汉明距离；矩阵化计算 train × test
+dist = np.unpackbits(np.bitwise_xor(H_tr[:, None, :], H_te[None, :, :]), axis=-1).sum(-1)
+pairs = np.argwhere(dist &lt;= args.max_hamming)
+print(f&quot;检查 2 近似重复（汉明距离 ≤ {args.max_hamming}）：{&#x27;✗ &#x27; + str(len(pairs)) + &#x27; 对&#x27; if len(pairs) else &#x27;✓ 无&#x27;}&quot;)
+for i, j in pairs[:5]:
+    print(f&quot;   train {tr[i]}  ~  test {te[j]}  距离 {dist[i, j]}&quot;)
+</code></pre></details>
+
+<h3>4.4 登记到 MLflow</h3>
+<p>先在平台上用这份数据集跑一次「YOLOv8n 检测微调」和「COCO 真实 mAP 评测」（输入都选 nuScenes 数据集），再在数据台账里复制训练产物 <code>yolo_out</code> 和评测产物 <code>eval/coco</code> 的目录路径。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+mlflow server --host 127.0.0.1 --port 5001 \
+  --backend-store-uri sqlite:///labs/surround/out/mlflow.db \
+  --default-artifact-root labs/surround/out/mlruns</code></pre>
+<p>上面这条保持运行，另开一个终端：</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s4_mlflow_log.py \
+  --train-dir &quot;&lt;yolo_out 目录&gt;&quot; \
+  --eval-dir &quot;&lt;eval/coco 目录&gt;&quot; \
+  --card labs/surround/out/train_sets/night_v1.json
+open http://127.0.0.1:5001</code></pre>
+<p class="expect">预期：MLflow 页面里有一次实验，参数、指标齐全，标签里有 <code>data.snapshot_id</code> 和 <code>test_ids_hash</code>，产物里有数据卡片。</p>
+<details class="src"><summary><code>labs/surround/s4_mlflow_log.py</code> · 完整代码（47 行）</summary><pre><code>&quot;&quot;&quot;阶段 4.4：把一次训练登记到 MLflow：参数、指标、数据快照 ID、数据卡片——从实验一路追溯到数据。
+
+读取平台训练产物 train_report.json 和评测产物 coco_metrics.json（在数据台账里找到对应版本目录），
+以及阶段 4.1 生成的训练集卡片。
+
+先启动 MLflow（另开终端）：
+  mlflow server --host 127.0.0.1 --port 5001 --backend-store-uri sqlite:///labs/surround/out/mlflow.db \
+    --default-artifact-root labs/surround/out/mlruns
+运行：
+  python labs/surround/s4_mlflow_log.py --train-dir &lt;yolo_out 版本目录&gt; --eval-dir &lt;eval/coco 版本目录&gt; --card labs/surround/out/train_sets/night_v1.json
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+
+import mlflow
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--train-dir&quot;, required=True, help=&quot;含 train_report.json 的目录&quot;)
+ap.add_argument(&quot;--eval-dir&quot;, default=&quot;&quot;, help=&quot;含 coco_metrics.json 的目录（可选）&quot;)
+ap.add_argument(&quot;--card&quot;, default=&quot;&quot;, help=&quot;训练集卡片（s4_snapshot_bind.py 输出，可选）&quot;)
+ap.add_argument(&quot;--experiment&quot;, default=&quot;surround-2d&quot;)
+args = ap.parse_args()
+
+mlflow.set_tracking_uri(&quot;http://127.0.0.1:5001&quot;)
+mlflow.set_experiment(args.experiment)
+tr = json.load(open(os.path.join(args.train_dir, &quot;train_report.json&quot;), encoding=&quot;utf-8&quot;))
+with mlflow.start_run(run_name=os.path.basename(os.path.normpath(args.train_dir))):
+    mlflow.log_params({k: tr.get(k) for k in (&quot;epochs&quot;, &quot;imgsz&quot;, &quot;batch&quot;, &quot;freeze&quot;, &quot;optimizer&quot;, &quot;lr0&quot;, &quot;seed&quot;) if tr.get(k) is not None})
+    ident = tr.get(&quot;dataset_identity&quot;) or {}
+    mlflow.set_tags({&quot;dataset&quot;: tr.get(&quot;dataset&quot;, &quot;&quot;), &quot;test_ids_hash&quot;: ident.get(&quot;test_ids_hash&quot;, &quot;&quot;),
+                     &quot;device&quot;: tr.get(&quot;device&quot;, &quot;&quot;)})
+    for k, v in (tr.get(&quot;metrics&quot;) or {}).items():
+        mlflow.log_metric(f&quot;val_{k}&quot;.replace(&quot;-&quot;, &quot;_&quot;), float(v))
+    if args.eval_dir:
+        m = json.load(open(os.path.join(args.eval_dir, &quot;coco_metrics.json&quot;), encoding=&quot;utf-8&quot;))
+        if m.get(&quot;delta&quot;):
+            mlflow.log_metric(&quot;test_delta_mAP50&quot;, float(m[&quot;delta&quot;][&quot;mAP50&quot;]))
+        ft = next((r for r in m.get(&quot;results&quot;, []) if r.get(&quot;label&quot;) == &quot;fine_tuned&quot;), {})
+        if ft.get(&quot;mAP50&quot;) is not None:
+            mlflow.log_metric(&quot;test_mAP50&quot;, float(ft[&quot;mAP50&quot;]))
+    if args.card:
+        c = json.load(open(args.card, encoding=&quot;utf-8&quot;))
+        mlflow.set_tags({&quot;data.snapshot_id&quot;: str(c[&quot;snapshot_id&quot;]), &quot;data.table&quot;: c[&quot;table&quot;], &quot;data.fingerprint&quot;: c[&quot;clip_ids_sha1&quot;]})
+        mlflow.log_artifact(args.card, &quot;data_card&quot;)
+    mlflow.log_artifact(os.path.join(args.train_dir, &quot;train_report.json&quot;), &quot;train&quot;)
+print(&quot;已登记，打开 http://127.0.0.1:5001 查看&quot;)
+</code></pre></details>
+<h3>阶段 4 交付物</h3>
+<ul class="check"><li>一张血缘图：原始数据 → 帧级清单 → 片段 → 训练集快照 → 模型 → 指标</li><li>配比训练集和它的数据卡片</li><li>泄漏检查的正常与注入两次结果</li><li>MLflow 里至少 3 次实验，都能追溯到数据快照</li></ul>
+</section>
+<section id="s5">
+<h2><span class="tag">阶段 5 · 第 8–9 周</span>规模与成本：数据放大 50 倍后，哪里先出问题</h2>
+<div class="goal"><b>本阶段目标：</b>在放大后的数据上，对比单机和 PySpark 的耗时，复现并解决一次数据倾斜，再给出存储分层和保留策略。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>PySpark 的优先级</b>：DataFrame API（等价于 SQL）＞ pandas UDF ＞ 普通 Python UDF。能用内置函数就不要写 UDF。</li>
+  <li><b>数据倾斜</b>：某个 key 的数据远多于其它 key，聚合时少数任务拖住整个作业。常用解法：加盐两阶段聚合、调整分区、开启自适应查询执行（AQE）。</li>
+  <li><b>存储分层</b>：热、温、冷三档存储和生命周期规则，按"数据还有没有用"决定保留多久。</li>
+</ul>
+
+<h3>5.1 把元数据放大 50 倍</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s5_amplify.py --times 50
+python labs/surround/s5_amplify.py --times 20 --skew</code></pre>
+<p class="expect">预期：<code>sample_data</code> 从约 3.1 万行放大到约 157 万行。只复制元数据，所有副本指向同一批图片，不额外占磁盘。</p>
+<details class="src"><summary><code>labs/surround/s5_amplify.py</code> · 完整代码（65 行）</summary><pre><code>&quot;&quot;&quot;阶段 5.1：把 mini 的元数据按场景复制放大 N 倍，模拟车队规模（只复制元数据，不复制图片）。
+
+每份副本：场景名加后缀 _rXX，token 加前缀，时间戳整体后移，文件路径不变（多份元数据指向同一批图片）。
+可选 --skew：让其中一个场景放大 20 倍，制造数据倾斜。
+输出：out/meta_x&lt;N&gt;/ —— 用 NU_META 指向它，就能让任意练习脚本跑在放大后的数据上。
+
+运行：python labs/surround/s5_amplify.py --times 50
+      python labs/surround/s5_amplify.py --times 20 --skew
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+import shutil
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--times&quot;, type=int, default=50)
+ap.add_argument(&quot;--skew&quot;, action=&quot;store_true&quot;, help=&quot;第一个场景额外放大 20 倍，制造倾斜&quot;)
+args = ap.parse_args()
+
+dst = os.path.join(E.OUT, f&quot;meta_x{args.times}{&#x27;_skew&#x27; if args.skew else &#x27;&#x27;}&quot;)
+if os.path.isdir(dst):
+    shutil.rmtree(dst)
+os.makedirs(dst)
+TOKEN_FIELDS = {&quot;token&quot;, &quot;sample_token&quot;, &quot;scene_token&quot;, &quot;next&quot;, &quot;prev&quot;, &quot;first_sample_token&quot;, &quot;last_sample_token&quot;,
+                &quot;ego_pose_token&quot;, &quot;instance_token&quot;, &quot;first_annotation_token&quot;, &quot;last_annotation_token&quot;, &quot;log_token&quot;}
+TIME_FIELDS = {&quot;timestamp&quot;}
+copy_tables = [&quot;scene&quot;, &quot;sample&quot;, &quot;sample_data&quot;, &quot;ego_pose&quot;, &quot;sample_annotation&quot;, &quot;instance&quot;]
+static_tables = [&quot;calibrated_sensor&quot;, &quot;sensor&quot;, &quot;category&quot;, &quot;attribute&quot;, &quot;visibility&quot;, &quot;log&quot;, &quot;map&quot;]
+first_scene = sorted(E.table(&quot;scene&quot;), key=lambda s: s[&quot;name&quot;])[0][&quot;token&quot;]
+
+
+def rewrite(rec, k, shift_us):
+    r = dict(rec)
+    for f in TOKEN_FIELDS &amp; r.keys():
+        if r[f] and f != &quot;log_token&quot;:
+            r[f] = f&quot;r{k:03d}{r[f]}&quot;
+    for f in TIME_FIELDS &amp; r.keys():
+        r[f] = r[f] + shift_us
+    if &quot;name&quot; in r and str(r[&quot;name&quot;]).startswith(&quot;scene-&quot;):
+        r[&quot;name&quot;] = f&quot;{r[&#x27;name&#x27;]}_r{k:03d}&quot;
+    return r
+
+
+sample_scene = {s[&quot;token&quot;]: s[&quot;scene_token&quot;] for s in E.table(&quot;sample&quot;)}
+for t in copy_tables:
+    src = E.table(t)
+    out = []
+    for k in range(args.times):
+        for rec in src:
+            out.append(rewrite(rec, k, k * 3_600_000_000))
+    if args.skew:  # 倾斜：第一个场景再多复制 20 份
+        for k in range(args.times, args.times + 20):
+            for rec in src:
+                sc = rec.get(&quot;scene_token&quot;) or sample_scene.get(rec.get(&quot;sample_token&quot;), &quot;&quot;) or rec.get(&quot;token&quot;)
+                if sc == first_scene:
+                    out.append(rewrite(rec, k, k * 3_600_000_000))
+    json.dump(out, open(os.path.join(dst, t + &quot;.json&quot;), &quot;w&quot;))
+    print(f&quot;{t}: {len(src)} → {len(out)}&quot;)
+for t in static_tables:
+    p = os.path.join(E.NU_META, t + &quot;.json&quot;)
+    if os.path.isfile(p):
+        shutil.copy(p, dst)
+print(f&quot;放大后的元数据：{dst}\n用法：NU_META={dst} python labs/surround/s2_sync_stats.py&quot;)
+</code></pre></details>
+
+<h3>5.2 单机 vs PySpark</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+time python labs/surround/s2_sync_stats.py
+time python labs/surround/s5_sync_pyspark.py
+NU_META=labs/surround/out/meta_x50 python labs/surround/s5_sync_pyspark.py</code></pre>
+<p class="expect">预期：原始 mini 上单机脚本更快，因为 Spark 启动本身就要十几秒；放大 50 倍后，PySpark 的优势才显现出来。运行期间打开 <code>http://localhost:4040</code>，看各 stage 的耗时和 shuffle 量。</p>
+<p>单机脚本也可以跑放大版做对比（<code>NU_META=labs/surround/out/meta_x50 python labs/surround/s2_sync_stats.py</code>），不过它最后会写表，跑完记得用原始数据再跑一遍恢复。</p>
+
+<h3>5.3 制造倾斜并解决</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+NU_META=labs/surround/out/meta_x20_skew python labs/surround/s5_sync_pyspark.py --show-skew
+NU_META=labs/surround/out/meta_x20_skew python labs/surround/s5_sync_pyspark.py --salt 8</code></pre>
+<p class="expect">预期：<code>--show-skew</code> 显示一个场景的数据量远超其它场景；在 Spark UI 里，聚合 stage 有一个任务明显慢于其它任务。加盐之后再看同一个 stage，任务耗时会更均匀。两次结果的统计值应该一致。</p>
+<details class="src"><summary><code>labs/surround/s5_sync_pyspark.py</code> · 完整代码（58 行）</summary><pre><code>&quot;&quot;&quot;阶段 5.2：同步统计的 PySpark 版本——和 s2_sync_stats.py 算同样的指标，用来对比单机与分布式。
+
+思路：sample_data 读成 DataFrame → 关键帧按 sample 分组，算每路相机与 LIDAR_TOP 的时间差 → 聚合分位数。
+全部用 DataFrame API（相当于 SQL），只在必要时才用 UDF——这是 PySpark 性能最好的写法。
+
+运行（本机 local 模式，需要 JDK 17 和 pip install pyspark）：
+  python labs/surround/s5_sync_pyspark.py                                   # 原始 mini
+  NU_META=labs/surround/out/meta_x50 python labs/surround/s5_sync_pyspark.py
+  NU_META=labs/surround/out/meta_x20_skew python labs/surround/s5_sync_pyspark.py --show-skew
+运行时打开 http://localhost:4040 看 Spark UI（stage、task 耗时、shuffle 量）。
+&quot;&quot;&quot;
+import argparse
+import os
+import time
+
+from pyspark.sql import SparkSession, functions as F
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--partitions&quot;, type=int, default=16)
+ap.add_argument(&quot;--show-skew&quot;, action=&quot;store_true&quot;, help=&quot;打印每个 scene 的任务量，观察倾斜&quot;)
+ap.add_argument(&quot;--salt&quot;, type=int, default=0, help=&quot;&gt;0 时用加盐两阶段聚合缓解倾斜&quot;)
+args = ap.parse_args()
+
+spark = (SparkSession.builder.master(&quot;local[*]&quot;).appName(&quot;sync_stats&quot;)
+         .config(&quot;spark.sql.shuffle.partitions&quot;, args.partitions).getOrCreate())
+t0 = time.time()
+# multiLine：nuScenes 元数据是一个大 JSON 数组
+sd = spark.read.option(&quot;multiLine&quot;, True).json(os.path.join(E.NU_META, &quot;sample_data.json&quot;))
+cs = spark.read.option(&quot;multiLine&quot;, True).json(os.path.join(E.NU_META, &quot;calibrated_sensor.json&quot;))
+sen = spark.read.option(&quot;multiLine&quot;, True).json(os.path.join(E.NU_META, &quot;sensor.json&quot;))
+smp = spark.read.option(&quot;multiLine&quot;, True).json(os.path.join(E.NU_META, &quot;sample.json&quot;)).select(F.col(&quot;token&quot;).alias(&quot;sample_token&quot;), &quot;scene_token&quot;)
+
+chan = cs.join(sen, cs.sensor_token == sen.token).select(cs.token.alias(&quot;cs_token&quot;), &quot;channel&quot;)
+key = (sd.filter(&quot;is_key_frame&quot;).join(chan, sd.calibrated_sensor_token == chan.cs_token)
+         .select(&quot;sample_token&quot;, &quot;channel&quot;, &quot;timestamp&quot;).join(smp, &quot;sample_token&quot;))
+
+lidar = key.filter(F.col(&quot;channel&quot;) == &quot;LIDAR_TOP&quot;).select(&quot;sample_token&quot;, F.col(&quot;timestamp&quot;).alias(&quot;lidar_ts&quot;))
+cams = key.filter(F.col(&quot;channel&quot;).startswith(&quot;CAM_&quot;))
+dt = (cams.join(lidar, &quot;sample_token&quot;)
+          .withColumn(&quot;abs_dt_ms&quot;, F.abs(F.col(&quot;timestamp&quot;) - F.col(&quot;lidar_ts&quot;)) / 1000))
+
+if args.salt &gt; 0:   # 加盐：先按 (scene, 盐) 局部聚合，再按 scene 汇总，把大 key 拆散
+    dt = dt.withColumn(&quot;salt&quot;, (F.rand(7) * args.salt).cast(&quot;int&quot;))
+    per_frame = (dt.groupBy(&quot;scene_token&quot;, &quot;salt&quot;, &quot;sample_token&quot;).agg(F.max(&quot;abs_dt_ms&quot;).alias(&quot;max_dt&quot;), F.count(&quot;*&quot;).alias(&quot;n_cams&quot;))
+                   .groupBy(&quot;scene_token&quot;, &quot;sample_token&quot;).agg(F.max(&quot;max_dt&quot;).alias(&quot;max_dt&quot;), F.sum(&quot;n_cams&quot;).alias(&quot;n_cams&quot;)))
+else:
+    per_frame = dt.groupBy(&quot;scene_token&quot;, &quot;sample_token&quot;).agg(F.max(&quot;abs_dt_ms&quot;).alias(&quot;max_dt&quot;), F.count(&quot;*&quot;).alias(&quot;n_cams&quot;))
+
+stats = per_frame.agg(F.count(&quot;*&quot;).alias(&quot;frames&quot;),
+                      F.expr(&quot;percentile_approx(max_dt, array(0.5, 0.95, 0.99))&quot;).alias(&quot;p50_p95_p99&quot;),
+                      F.avg(F.when(F.col(&quot;n_cams&quot;) == 6, 1.0).otherwise(0.0)).alias(&quot;full_cam_rate&quot;))
+stats.show(truncate=False)
+if args.show_skew:
+    per_frame.groupBy(&quot;scene_token&quot;).count().orderBy(F.desc(&quot;count&quot;)).show(5, truncate=False)
+print(f&quot;耗时 {time.time() - t0:.1f}s · 元数据 {E.NU_META}&quot;)
+spark.stop()
+</code></pre></details>
+
+<h3>5.4 成本看板与保留策略</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/s5_cost.py --daily-scale 200 --price-hot 0.12 --price-cold 0.03</code></pre>
+<p class="expect">预期：按"200 辆车，每天每车一份 mini 数据量"估算每天的数据量，对比"全部永久保留"和"关键帧 90 天、sweeps 30 天"两种策略的一年存储费。价格是示例参数，请换成你所在云厂商的实际价格。</p>
+<details class="src"><summary><code>labs/surround/s5_cost.py</code> · 完整代码（39 行）</summary><pre><code>&quot;&quot;&quot;阶段 5.3：存储成本看板——按通道和&quot;保留等级&quot;统计存储，估算保留策略能省多少。
+
+保留策略（可改）：
+  训练集里用到的关键帧图片  → 永久（hot）
+  其它关键帧                 → 保留 90 天（warm）
+  sweeps 非关键帧            → 保留 30 天（cold）
+输入：raw.sensor_files（阶段 1.3 生成）；可选 --trainset 指定训练集 manifest，用来标记&quot;入选训练集&quot;
+输出：各等级容量、按 ¥/GB/月 的月成本、一年总量对比（全保留 vs 按策略）
+
+运行：python labs/surround/s5_cost.py --daily-scale 200 --price-hot 0.12 --price-cold 0.03
+&quot;&quot;&quot;
+import argparse
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--daily-scale&quot;, type=float, default=200, help=&quot;把 mini 的数据量当作 1 辆车 1 天，乘以车辆数&quot;)
+ap.add_argument(&quot;--price-hot&quot;, type=float, default=0.12, help=&quot;标准存储 ¥/GB/月（示例值，按你的云厂商改）&quot;)
+ap.add_argument(&quot;--price-cold&quot;, type=float, default=0.03, help=&quot;低频/归档存储 ¥/GB/月（示例值）&quot;)
+args = ap.parse_args()
+
+df = E.trino_df(&quot;&quot;&quot;
+SELECT channel, modality, is_key_frame, count(*) AS files, sum(bytes) / 1e9 AS gb
+FROM iceberg.raw.sensor_files GROUP BY 1, 2, 3
+&quot;&quot;&quot;)
+df[&quot;tier&quot;] = df.apply(lambda r: &quot;warm(90d)&quot; if r.is_key_frame else &quot;cold(30d)&quot;, axis=1)
+print(df.groupby([&quot;modality&quot;, &quot;tier&quot;]).gb.sum().round(3).to_string())
+
+day_gb = df.gb.sum() * args.daily_scale
+key_gb = df[df.is_key_frame].gb.sum() * args.daily_scale
+sweep_gb = day_gb - key_gb
+keep_all = day_gb * 365                                       # 全部永久保留一年后的总量
+policy = key_gb * 90 + sweep_gb * 30                          # 稳态：关键帧留 90 天、sweeps 留 30 天
+month_all = keep_all * args.price_hot
+month_policy = key_gb * 90 * args.price_hot + sweep_gb * 30 * args.price_cold
+print(f&quot;\n假设每天 {args.daily_scale:.0f} 份 mini 的数据量：每天 {day_gb:,.0f} GB（关键帧 {key_gb:,.0f} / sweeps {sweep_gb:,.0f}）&quot;)
+print(f&quot;一年后全保留：{keep_all/1e3:,.1f} TB，月存储费约 ¥{month_all:,.0f}&quot;)
+print(f&quot;按保留策略稳态：{policy/1e3:,.1f} TB，月存储费约 ¥{month_policy:,.0f}（节省 {1 - month_policy / month_all:.0%}）&quot;)
+print(&quot;注：价格是示例参数，训练集永久保留部分很小，未单列；真实估算请用你所在云的价格表。&quot;)
+</code></pre></details>
+<h3>阶段 5 交付物</h3>
+<ul class="check"><li>单机与 PySpark 在两种规模下的耗时对比表</li><li>倾斜问题的 Spark UI 截图和加盐前后对比</li><li>存储分层与保留策略说明，附成本估算</li></ul>
+</section>
+<section id="xa">
+<h2><span class="tag">延展 A</span>KITTI：两个数据集统一到同一张目标表</h2>
+<p>真实工作里，数据来自不同车型、不同传感器方案，第一件事往往是统一规范。这个练习把 KITTI 和 nuScenes 的 3D 框统一到同一个车身坐标系和同一套类别，写进 <code>dwd.object_3d</code>。</p>
+<p class="note">需要先在平台上运行「KITTI 标签入库」。KITTI 只用了相机坐标系的标签，没有使用激光雷达外参，所以车身坐标是近似值，脚本注释里写了转换公式。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/x_kitti_unify.py --limit 2000</code></pre>
+<p class="expect">预期：打印两个数据集的类别分布、目标距离分布和车辆尺寸中位数。两个数据集的车辆尺寸应该很接近，这本身就是"坐标和尺寸顺序转换对了"的检验。然后在 DBeaver 里对比：</p>
+<pre class="sh"><code>SELECT source, cls, count(*) AS n, approx_percentile(dist_m, 0.5) AS p50_dist
+FROM iceberg.dwd.object_3d
+GROUP BY 1, 2 ORDER BY 1, n DESC;</code></pre>
+<p>思考题：KITTI 上训练的模型用到 nuScenes，最可能在哪类目标、哪个距离段变差？</p>
+<details class="src"><summary><code>labs/surround/x_kitti_unify.py</code> · 完整代码（82 行）</summary><pre><code>&quot;&quot;&quot;延展 A：KITTI 与 nuScenes 统一到同一张 3D 目标表 dwd.object_3d（车身/相机坐标系对齐、类别统一）。
+
+坐标系差异：
+  KITTI label_2 的 3D 框在&quot;相机坐标系&quot;：x 右、y 下、z 前；location 是框底面中心；尺寸顺序 h, w, l；
+                rotation_y 绕相机 y 轴（向下）
+  nuScenes 的 3D 框在&quot;世界坐标系&quot;：x/y 水平、z 向上；translation 是框中心；尺寸 w, l, h；朝向是四元数
+统一规范（本练习约定）：车身坐标系 x 前、y 左、z 上，框中心，尺寸 (l, w, h)，yaw 绕 z 轴
+  - KITTI：没有 velodyne 外参时，近似把相机坐标转成&quot;相机所在车身&quot;：x_ego = z_cam, y_ego = -x_cam, z_ego = -y_cam + h/2
+           yaw_ego = -rotation_y - pi/2（再归一化到 [-pi, pi]）
+  - nuScenes：世界 → 车身（用该关键帧 LIDAR_TOP 的自车位姿逆变换）
+类别统一：car / truck / bus / pedestrian / cyclist / other
+
+运行：python labs/surround/x_kitti_unify.py --kitti-labels ../../dataclose/datasets/data/training/label_2 --limit 2000
+&quot;&quot;&quot;
+import argparse
+import glob
+import math
+import os
+
+import numpy as np
+import pandas as pd
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--kitti-labels&quot;, default=os.path.join(E.NU_ROOT, &quot;training&quot;, &quot;label_2&quot;))
+ap.add_argument(&quot;--limit&quot;, type=int, default=2000, help=&quot;读取的 KITTI 标注文件数&quot;)
+args = ap.parse_args()
+
+wrap = lambda a: (a + math.pi) % (2 * math.pi) - math.pi
+KITTI_CLS = {&quot;Car&quot;: &quot;car&quot;, &quot;Van&quot;: &quot;car&quot;, &quot;Truck&quot;: &quot;truck&quot;, &quot;Pedestrian&quot;: &quot;pedestrian&quot;, &quot;Person_sitting&quot;: &quot;pedestrian&quot;,
+             &quot;Cyclist&quot;: &quot;cyclist&quot;, &quot;Tram&quot;: &quot;other&quot;, &quot;Misc&quot;: &quot;other&quot;}
+
+
+def nu_cls(name):
+    for pre, c in ((&quot;human.pedestrian&quot;, &quot;pedestrian&quot;), (&quot;vehicle.bicycle&quot;, &quot;cyclist&quot;), (&quot;vehicle.motorcycle&quot;, &quot;cyclist&quot;),
+                   (&quot;vehicle.car&quot;, &quot;car&quot;), (&quot;vehicle.truck&quot;, &quot;truck&quot;), (&quot;vehicle.bus&quot;, &quot;bus&quot;)):
+        if name.startswith(pre):
+            return c
+    return &quot;other&quot;
+
+
+rows = []
+# ── KITTI ──
+for p in sorted(glob.glob(os.path.join(args.kitti_labels, &quot;*.txt&quot;)))[: args.limit]:
+    frame = os.path.basename(p)[:-4]
+    for line in open(p):
+        f = line.split()
+        if len(f) &lt; 15 or f[0] == &quot;DontCare&quot;:
+            continue
+        h, w, l = map(float, f[8:11])
+        x, y, z = map(float, f[11:14])
+        ry = float(f[14])
+        rows.append({&quot;source&quot;: &quot;kitti&quot;, &quot;frame&quot;: frame, &quot;cls&quot;: KITTI_CLS.get(f[0], &quot;other&quot;),
+                     &quot;x&quot;: z, &quot;y&quot;: -x, &quot;z&quot;: -y + h / 2, &quot;l&quot;: l, &quot;w&quot;: w, &quot;h&quot;: h, &quot;yaw&quot;: wrap(-ry - math.pi / 2)})
+
+# ── nuScenes ──
+ego = E.index(&quot;ego_pose&quot;)
+inst, cat = E.index(&quot;instance&quot;), E.index(&quot;category&quot;)
+df = E.sample_data_flat()
+lid = df[(df.channel == &quot;LIDAR_TOP&quot;) &amp; df.is_key_frame].set_index(&quot;sample_token&quot;)
+for a in E.table(&quot;sample_annotation&quot;):
+    if a[&quot;sample_token&quot;] not in lid.index:
+        continue
+    e = ego[lid.loc[a[&quot;sample_token&quot;], &quot;ego_pose_token&quot;]]
+    R = E.quat_to_R(e[&quot;rotation&quot;])
+    c = R.T @ (np.array(a[&quot;translation&quot;]) - np.array(e[&quot;translation&quot;]))      # 世界 → 车身
+    yaw = wrap(E.yaw_of(a[&quot;rotation&quot;]) - E.yaw_of(e[&quot;rotation&quot;]))
+    w, l, h = a[&quot;size&quot;]
+    rows.append({&quot;source&quot;: &quot;nuscenes&quot;, &quot;frame&quot;: a[&quot;sample_token&quot;], &quot;cls&quot;: nu_cls(cat[inst[a[&quot;instance_token&quot;]][&quot;category_token&quot;]][&quot;name&quot;]),
+                 &quot;x&quot;: c[0], &quot;y&quot;: c[1], &quot;z&quot;: c[2], &quot;l&quot;: l, &quot;w&quot;: w, &quot;h&quot;: h, &quot;yaw&quot;: yaw})
+
+obj = pd.DataFrame(rows)
+obj[&quot;dist_m&quot;] = np.hypot(obj.x, obj.y).round(2)
+for col in (&quot;x&quot;, &quot;y&quot;, &quot;z&quot;, &quot;l&quot;, &quot;w&quot;, &quot;h&quot;, &quot;yaw&quot;):
+    obj[col] = obj[col].astype(float).round(3)
+print(obj.groupby([&quot;source&quot;, &quot;cls&quot;]).size().unstack(fill_value=0))
+print(&quot;\n距离分布（米）：&quot;)
+print(obj.groupby(&quot;source&quot;).dist_m.describe(percentiles=[.5, .9]).round(1))
+print(&quot;\n车辆尺寸中位数（l, w, h）：&quot;)
+print(obj[obj.cls == &quot;car&quot;].groupby(&quot;source&quot;)[[&quot;l&quot;, &quot;w&quot;, &quot;h&quot;]].median().round(2))
+E.to_iceberg(obj, &quot;dwd.object_3d&quot;, [&quot;source&quot;])
+</code></pre></details>
+</section>
+
+<section id="xb">
+<h2><span class="tag">延展 B</span>CAN bus：高频车辆信号，让行为标签更准</h2>
+<p>阶段 3 的"转弯、停车"是用 2Hz 的位姿推算的，比较粗。CAN bus 提供车速、方向盘转角、刹车和 50Hz 的加速度，可以识别急刹和急转。</p>
+<ol class="steps">
+<li><b>下载 CAN bus 扩展包</b><p>在 nuScenes 官网的下载页登录后，下载 <b>CAN bus expansion</b>，解压到 nuScenes 数据目录下的 <code>can_bus/</code>：</p><pre class="sh"><code>cd ../../dataclose/datasets/data
+unzip ~/Downloads/can_bus.zip
+ls can_bus | head</code></pre></li>
+<li><b>运行</b><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/x_can_bus.py --brake-decel 3.0 --steer-rate 60</code></pre></li>
+</ol>
+<p class="expect">预期：把各信号统一到 10Hz 时间网格，打印急刹和急转事件数；最后对比阶段 3 的位姿标签，列出"位姿说直行、CAN bus 却检测到急转"的片段数。生成 <code>raw.can_signal_10hz</code> 和 <code>dws.can_events</code> 两张表。</p>
+<details class="src"><summary><code>labs/surround/x_can_bus.py</code> · 完整代码（72 行）</summary><pre><code>&quot;&quot;&quot;延展 B：nuScenes CAN bus 高频车辆信号 → 重采样对齐到关键帧 → 识别急刹 / 急转事件。
+
+前置：nuScenes 官网下载 &quot;CAN bus expansion&quot;（can_bus.zip），解压到 NU_ROOT/can_bus/
+     文件形如 scene-0061_vehicle_monitor.json（约 2Hz：车速、方向盘转角、油门、刹车）
+             scene-0061_pose.json（约 50Hz：速度、加速度、角速度）
+运行：python labs/surround/x_can_bus.py --brake-decel 3.0 --steer-rate 60
+&quot;&quot;&quot;
+import argparse
+import glob
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+import lab_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--can-dir&quot;, default=os.path.join(E.NU_ROOT, &quot;can_bus&quot;))
+ap.add_argument(&quot;--brake-decel&quot;, type=float, default=3.0, help=&quot;纵向减速度 ≥ 该值（m/s²）记为急刹&quot;)
+ap.add_argument(&quot;--steer-rate&quot;, type=float, default=60.0, help=&quot;方向盘转角变化率 ≥ 该值（度/秒）记为急转&quot;)
+args = ap.parse_args()
+if not os.path.isdir(args.can_dir):
+    raise SystemExit(f&quot;没找到 {args.can_dir}：先从 nuScenes 官网下载 CAN bus expansion 并解压&quot;)
+
+mini_scenes = {s[&quot;name&quot;] for s in E.table(&quot;scene&quot;)}
+sig_rows, events = [], []
+for sc in sorted(mini_scenes):
+    vm_p = os.path.join(args.can_dir, f&quot;{sc}_vehicle_monitor.json&quot;)
+    pose_p = os.path.join(args.can_dir, f&quot;{sc}_pose.json&quot;)
+    if not (os.path.isfile(vm_p) and os.path.isfile(pose_p)):
+        print(f&quot;跳过 {sc}（没有 CAN 数据，nuScenes 少数场景本来就缺）&quot;)
+        continue
+    vm = pd.DataFrame(json.load(open(vm_p)))          # utime, vehicle_speed(km/h), steering(deg), brake, throttle ...
+    pose = pd.DataFrame(json.load(open(pose_p)))      # utime, accel[3], vel[3], rotation_rate[3]
+    pose[&quot;ax&quot;] = pose.accel.map(lambda a: a[0])        # 纵向加速度
+    # 1) 统一到 10Hz 时间网格：高频的取均值，低频的线性插值
+    t = pd.to_datetime(pose.utime, unit=&quot;us&quot;)
+    p10 = pose.assign(t=t).set_index(&quot;t&quot;)[[&quot;ax&quot;]].resample(&quot;100ms&quot;).mean()
+    v = vm.assign(t=pd.to_datetime(vm.utime, unit=&quot;us&quot;)).set_index(&quot;t&quot;)[[&quot;vehicle_speed&quot;, &quot;steering&quot;, &quot;brake&quot;]]
+    v10 = v.resample(&quot;100ms&quot;).mean().interpolate(limit=20)
+    g = p10.join(v10, how=&quot;inner&quot;).dropna(subset=[&quot;ax&quot;, &quot;vehicle_speed&quot;])
+    g[&quot;steer_rate&quot;] = g.steering.diff().abs() / 0.1
+    g[&quot;scene&quot;] = sc
+    # 2) 事件：连续 ≥ 3 个点超阈值才算（去抖）
+    for name, cond in ((&quot;hard_brake&quot;, g.ax &lt;= -args.brake_decel), (&quot;sharp_steer&quot;, g.steer_rate &gt;= args.steer_rate)):
+        run = (cond != cond.shift()).cumsum()
+        for _, seg in g[cond].groupby(run[cond]):
+            if len(seg) &gt;= 3:
+                events.append({&quot;scene&quot;: sc, &quot;event&quot;: name, &quot;start&quot;: seg.index[0], &quot;end&quot;: seg.index[-1],
+                               &quot;peak&quot;: float(seg.ax.min() if name == &quot;hard_brake&quot; else seg.steer_rate.max())})
+    sig_rows.append(g.reset_index())
+
+sig = pd.concat(sig_rows) if sig_rows else pd.DataFrame()
+ev = pd.DataFrame(events)
+print(f&quot;信号：{len(sig)} 行（10Hz），事件：{len(ev)} 个&quot;)
+if len(ev):
+    print(ev.groupby(&quot;event&quot;).size().to_string())
+    print(ev.head(10).to_string(index=False))
+# 3) 和阶段 3 的位姿标签对比：位姿说&quot;直行&quot;但 CAN 检测到急转的片段，就是标签需要修正的地方
+wide_p = os.path.join(E.OUT, &quot;scene&quot;, &quot;scene_tag_wide.parquet&quot;)
+if len(ev) and os.path.isfile(wide_p):
+    wide = pd.read_parquet(wide_p)
+    st = ev[ev.event == &quot;sharp_steer&quot;].scene.unique()
+    mismatch = wide[(wide.scene.isin(st)) &amp; (wide.motion == &quot;straight&quot;)]
+    print(f&quot;\n位姿标签为 straight、但所在场景有急转事件的片段：{len(mismatch)} 个（逐个核对时间段）&quot;)
+if len(sig):
+    sig[&quot;t&quot;] = sig[&quot;t&quot;].astype(&quot;int64&quot;) // 1000
+    E.to_iceberg(sig.rename(columns={&quot;t&quot;: &quot;utime&quot;}), &quot;raw.can_signal_10hz&quot;, [&quot;scene&quot;])
+if len(ev):
+    ev[&quot;start&quot;], ev[&quot;end&quot;] = ev.start.astype(&quot;int64&quot;) // 1000, ev.end.astype(&quot;int64&quot;) // 1000
+    E.to_iceberg(ev, &quot;dws.can_events&quot;, [&quot;event&quot;])
+</code></pre></details>
+</section>
+
+<section id="xc">
+<h2><span class="tag">延展 C</span>地图扩展：补上路口、人行横道这类道路维度</h2>
+<ol class="steps">
+<li><b>下载地图扩展包</b><p>在 nuScenes 官网下载 <b>Map expansion</b>（v1.3），解压到 nuScenes 数据目录下的 <code>maps/</code>，确认 <code>maps/expansion/</code> 里有 4 个城市的 json。</p></li>
+<li><b>运行</b><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/surround/x_map_tags.py</code></pre></li>
+</ol>
+<p class="expect">预期：给每个片段加上"是否在路口"和"到最近人行横道的距离"两列，回写到 <code>ads.scene_tag_wide</code>。之后可以检索"路口 + 行人 + 夜间"。</p>
+<details class="src"><summary><code>labs/surround/x_map_tags.py</code> · 完整代码（43 行）</summary><pre><code>&quot;&quot;&quot;延展 C：用 nuScenes 地图扩展给片段加道路标签：是否在路口、到最近人行横道的距离。
+
+前置：nuScenes 官网下载 &quot;Map expansion&quot;（v1.3），解压到 NU_ROOT/maps/expansion/
+     需要 nuscenes-devkit（.venv-nu 里已装）
+运行：python labs/surround/x_map_tags.py
+&quot;&quot;&quot;
+import os
+
+import pandas as pd
+from shapely.geometry import Point
+from nuscenes.map_expansion.map_api import NuScenesMap
+from nuscenes.nuscenes import NuScenes
+
+import lab_env as E
+
+wide_p = os.path.join(E.OUT, &quot;scene&quot;, &quot;scene_tag_wide.parquet&quot;)
+if not os.path.isfile(wide_p):
+    raise SystemExit(&quot;先运行 s3_clips.py 生成片段标签&quot;)
+nusc = NuScenes(version=&quot;v1.0-mini&quot;, dataroot=E.NU_ROOT, verbose=False)
+maps = {}
+wide = pd.read_parquet(wide_p)
+in_inter, ped_dist = [], []
+for r in wide.itertuples():
+    s = nusc.get(&quot;sample&quot;, r.first_sample_token)
+    loc = nusc.get(&quot;log&quot;, nusc.get(&quot;scene&quot;, s[&quot;scene_token&quot;])[&quot;log_token&quot;])[&quot;location&quot;]
+    m = maps.setdefault(loc, NuScenesMap(dataroot=E.NU_ROOT, map_name=loc))
+    x, y = nusc.get(&quot;ego_pose&quot;, nusc.get(&quot;sample_data&quot;, s[&quot;data&quot;][&quot;LIDAR_TOP&quot;])[&quot;ego_pose_token&quot;])[&quot;translation&quot;][:2]
+    rec = m.layers_on_point(x, y)                                   # 自车所在位置的各图层（返回各层的 token）
+    seg = rec.get(&quot;road_segment&quot;)
+    in_inter.append(bool(seg) and bool(m.get(&quot;road_segment&quot;, seg).get(&quot;is_intersection&quot;, False)))
+    near = m.get_records_in_radius(x, y, 50, [&quot;ped_crossing&quot;])[&quot;ped_crossing&quot;]
+    d = None
+    for tok in near:
+        poly = m.extract_polygon(m.get(&quot;ped_crossing&quot;, tok)[&quot;polygon_token&quot;])
+        dd = poly.distance(Point(x, y))
+        d = dd if d is None else min(d, dd)
+    ped_dist.append(round(d, 1) if d is not None else None)
+wide[&quot;at_intersection&quot;] = in_inter
+wide[&quot;nearest_ped_crossing_m&quot;] = ped_dist
+print(wide[[&quot;clip_id&quot;, &quot;at_intersection&quot;, &quot;nearest_ped_crossing_m&quot;]].head(15).to_string(index=False))
+print(f&quot;\n在路口的片段 {int(wide.at_intersection.sum())}/{len(wide)}&quot;)
+wide.to_parquet(wide_p, index=False)
+E.to_iceberg(wide, &quot;ads.scene_tag_wide&quot;, [&quot;scene&quot;])
+</code></pre></details>
+</section>
+
+<section id="xd">
+<h2><span class="tag">延展 D</span>更多方向</h2>
+<div class="tbl"><table>
+<thead><tr><th>方向</th><th>做法提示</th><th>可复用的代码</th></tr></thead>
+<tbody>
+<tr><td>时序一致性挖掘</td><td>用平台训练出的模型在 sweeps 上逐帧推理，同一目标时有时无的片段就是难例，不需要真值</td><td><code>s3_clips.py</code> 的片段划分</td></tr>
+<tr><td>跨相机一致性</td><td>相邻相机视野重叠区（如 CAM_FRONT 与 CAM_FRONT_LEFT 的边缘）检测结果不一致，说明有问题</td><td><code>s2_project_lidar.py</code> 的投影</td></tr>
+<tr><td>流式接入</td><td>用平台的 Kafka 作业，把 sweeps 按时间戳顺序发送，模拟车端实时回传，用 Flink 实时计算时间差</td><td><code>s2_sync_stats.py</code> 的指标定义</td></tr>
+<tr><td>数据脱敏</td><td>图像入湖前检测人脸和车牌并模糊，记录脱敏版本</td><td><code>s1_sensor_files.py</code> 的文件目录</td></tr>
+<tr><td>具身智能迁移</td><td>LeRobot 数据集同样是"parquet 元数据 + 视频"，阶段 1、3、4 的方法可以直接套用</td><td>阶段 1 的视频抽帧</td></tr>
+</tbody></table></div>
+</section>
+<section id="trouble">
+<h2><span class="tag">附录 A</span>常见报错</h2>
+<div class="tbl"><table>
+<thead><tr><th>报错</th><th>原因与处理</th></tr></thead>
+<tbody>
+<tr><td><code>spark-sql 失败 … No such container</code></td><td>湖仓栈没启动：在 dataclose 目录运行 <code>./start.sh</code></td></tr>
+<tr><td><code>Path does not exist: file:/home/iceberg/notebooks/notebooks/sdc/…</code></td><td>交换目录没有挂载进容器。检查 <code>docker inspect spark-iceberg</code> 的 Mounts，把 <code>lab_env.py</code> 里的 <code>EXCHANGE_HOST</code> / <code>EXCHANGE_CT</code> 改成实际挂载的一对路径</td></tr>
+<tr><td>Trino 查不到刚建的表</td><td>Trino 里用 <code>iceberg.</code> 前缀，Spark 里用 <code>demo.</code>；两者指向同一个 REST 目录。查询前可执行 <code>SHOW SCHEMAS FROM iceberg</code> 确认</td></tr>
+<tr><td><code>缺少 nuScenes 元数据</code></td><td>没下载，或路径不对。用 <code>NU_ROOT=实际目录</code> 覆盖，或修改 <code>lab_env.py</code></td></tr>
+<tr><td>open_clip 下载权重很慢</td><td>可以在 <code>.env</code> 里配置代理，或手动下载权重后用 <code>--pretrained 本地文件路径</code></td></tr>
+<tr><td>PySpark 报 <code>JAVA_HOME is not set</code></td><td>没装 JDK 17，或没有设置 <code>JAVA_HOME</code>：见第 0 步</td></tr>
+<tr><td>Rerun 窗口没弹出</td><td>先在另一个终端运行 <code>rerun</code>，再运行脚本</td></tr>
+<tr><td>dbt 报 <code>source not found</code></td><td>要在 <code>labs/surround/dbt</code> 目录下执行，并带上 <code>--profiles-dir .</code>；对应的表要先由练习脚本生成</td></tr>
+</tbody></table></div>
+<p class="note">包和服务的版本会更新，接口可能有细微变化，报错时以各项目官网文档为准。</p>
+</section>
+
+<section id="plan">
+<h2><span class="tag">附录 B</span>十周排期</h2>
+<div class="tbl"><table>
+<thead><tr><th>周</th><th>练习</th><th>完成标志</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td>第 0 步、1.1–1.4</td><td><code>raw.sensor_files</code>、打包对比结论</td></tr>
+<tr><td class="num">2</td><td>2.1–2.2，补线性代数和相机模型</td><td>6 路相机投影图、同步表</td></tr>
+<tr><td class="num">3</td><td>2.3–2.5</td><td>dbt 能拦住坏数据、Rerun 录屏</td></tr>
+<tr><td class="num">4</td><td>3.1–3.2</td><td>标签宽表、覆盖度统计</td></tr>
+<tr><td class="num">5</td><td>3.3–3.4</td><td>文字搜图、以图搜图</td></tr>
+<tr><td class="num">6</td><td>4.1、4.3</td><td>快照可复现、泄漏检查</td></tr>
+<tr><td class="num">7</td><td>4.2、4.4</td><td>配比训练集、MLflow 追溯</td></tr>
+<tr><td class="num">8</td><td>5.1–5.2</td><td>耗时对比表</td></tr>
+<tr><td class="num">9</td><td>5.3–5.4</td><td>倾斜解决、成本估算</td></tr>
+<tr><td class="num">10</td><td>延展 A 或 B 任选其一，整理项目文档</td><td>可讲的完整项目</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="interview">
+<h2><span class="tag">附录 C</span>面试时按数据工程师视角讲</h2>
+<ul>
+  <li><b>多传感器对齐</b>："我把 6 路相机、激光雷达和自车位姿按关键帧对齐，用点云投影叠加检查标定，用 dbt 断言拦住失步和缺相机的数据版本，还故意制造了三类坏数据验证断言有效。"</li>
+  <li><b>场景库</b>："我按 4 秒片段建了维度模型，支持 SQL 组合检索和 CLIP 向量检索，并用覆盖度统计找出最缺的场景，作为数据需求。"</li>
+  <li><b>训练集工程</b>："训练集绑定 Iceberg 快照，按场景切分并做近似重复检查防泄漏，支持按标签配比抽样，每次实验都登记到 MLflow，从模型能追溯到数据。"</li>
+  <li><b>规模和成本</b>："我把元数据放大 50 倍做压测，用 PySpark 复现并用加盐解决了数据倾斜，并按冷热分层估算了保留策略的成本。"</li>
+</ul>
+<p class="note">每一条都对应这份教程里的一个交付物，面试时可以直接展示表结构、SQL 或截图。</p>
+</section>
+<footer>self-data-close · labs/surround · 环视闭环数据工程实操教程 · 2026-11 · 数据集使用前请确认许可条款（nuScenes、KITTI 均以非商业或学术用途为主）</footer>
+</main>
+</div>
+</body>
+</html>

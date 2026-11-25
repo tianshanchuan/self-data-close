@@ -1,0 +1,2384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目 A 做深 · 预训练数据工程实操（7 步）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --page-ink:#16202a; --page-ink-2:#4a5562; --page-mute:#8a939d;
+  --page-line:#e3e6ea; --page-line-2:#cdd2d8; --page-bg:#ffffff; --page-tint:#f5f7f8;
+  --page-signal:#1d4ed8; --page-signal-tint:#eaf0fd;
+  --page-sans:"IBM Plex Sans","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --page-mono:"IBM Plex Mono","SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--page-bg);color:var(--page-ink);font-family:var(--page-sans);font-size:15.5px;line-height:1.7}
+.wrap{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1240px;margin:0 auto}
+nav.toc{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;padding:36px 20px 36px 28px;border-right:1px solid var(--page-line);font-size:13.5px}
+nav.toc .brand{font-family:var(--page-mono);font-size:12px;color:var(--page-mute);margin-bottom:18px}
+nav.toc a{display:block;color:var(--page-ink-2);text-decoration:none;padding:5px 0;border-left:2px solid transparent;padding-left:10px;margin-left:-12px}
+nav.toc a:hover{color:var(--page-signal)}
+nav.toc a.sub{padding-left:24px;font-size:12.5px;color:var(--page-mute)}
+nav.toc .grp{margin-top:16px;font-weight:600;color:var(--page-ink);font-size:12.5px}
+main{padding:48px 56px 120px;min-width:0}
+header.hero{border-bottom:2px solid var(--page-ink);padding-bottom:28px;margin-bottom:40px}
+header.hero .eyebrow{font-family:var(--page-mono);font-size:12.5px;color:var(--page-signal)}
+h1{font-size:clamp(28px,4.2vw,44px);line-height:1.15;margin:10px 0 14px;font-weight:600;letter-spacing:-.01em}
+header.hero p.lead{font-size:17px;color:var(--page-ink-2);max-width:760px;margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:28px;margin-top:22px;font-size:13px;color:var(--page-ink-2)}
+.meta b{display:block;font-family:var(--page-mono);font-size:20px;color:var(--page-ink);font-weight:500}
+h2{font-size:clamp(22px,2.8vw,28px);line-height:1.25;margin:64px 0 6px;font-weight:600;scroll-margin-top:20px}
+h2 .tag{font-family:var(--page-mono);font-size:13px;color:var(--page-signal);font-weight:500;display:block;margin-bottom:6px}
+h3{font-size:17.5px;margin:34px 0 8px;font-weight:600;scroll-margin-top:20px}
+h4{font-size:15px;margin:22px 0 6px;font-weight:600;color:var(--page-ink-2)}
+p{margin:10px 0}
+.goal{border-left:3px solid var(--page-signal);background:var(--page-signal-tint);padding:12px 16px;margin:16px 0 8px;font-size:14.5px}
+.goal b{color:var(--page-signal)}
+.note{border-left:3px solid var(--page-line-2);background:var(--page-tint);padding:10px 16px;margin:14px 0;font-size:14px;color:var(--page-ink-2)}
+ul,ol{padding-left:22px;margin:8px 0}
+li{margin:4px 0}
+code{font-family:var(--page-mono);font-size:13px;background:var(--page-tint);padding:1px 5px;border-radius:3px}
+pre{font-family:var(--page-mono);font-size:12.8px;line-height:1.55;background:#0f1720;color:#e6edf3;padding:14px 16px;border-radius:4px;overflow-x:auto;margin:12px 0}
+pre code{background:none;padding:0;color:inherit}
+.tbl{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:13.8px;min-width:560px}
+th{text-align:left;font-weight:600;color:var(--page-ink-2);border-bottom:1.5px solid var(--page-ink);padding:8px 10px;white-space:nowrap}
+td{border-bottom:1px solid var(--page-line);padding:8px 10px;vertical-align:top}
+td.num{text-align:right;font-family:var(--page-mono);font-variant-numeric:tabular-nums}
+.steps{counter-reset:s;list-style:none;padding-left:0}
+.steps>li{counter-increment:s;position:relative;padding-left:40px;margin:14px 0}
+.steps>li::before{content:counter(s);position:absolute;left:0;top:1px;width:26px;height:26px;border:1.5px solid var(--page-signal);color:var(--page-signal);border-radius:50%;font-family:var(--page-mono);font-size:12.5px;display:flex;align-items:center;justify-content:center}
+.check{list-style:none;padding-left:0}
+.check li{padding-left:24px;position:relative}
+.check li::before{content:"";position:absolute;left:2px;top:9px;width:11px;height:11px;border:1.5px solid var(--page-ink-2);border-radius:2px}
+.flow{overflow-x:auto;margin:18px 0 8px}
+.flow svg{display:block;min-width:820px}
+.ext{border:1px solid var(--page-line-2);padding:4px 18px 14px;margin:18px 0}
+.ext h4{color:var(--page-signal)}
+.pill{display:inline-block;font-family:var(--page-mono);font-size:11.5px;border:1px solid var(--page-line-2);padding:0 7px;border-radius:10px;color:var(--page-ink-2);margin-right:4px}
+.pill.on{border-color:var(--page-signal);color:var(--page-signal)}
+footer{margin-top:80px;padding-top:20px;border-top:1px solid var(--page-line);font-size:12.5px;color:var(--page-mute)}
+@media (max-width:900px){
+  .wrap{grid-template-columns:minmax(0,1fr)}
+  nav.toc{position:static;height:auto;border-right:0;border-bottom:1px solid var(--page-line);padding:20px}
+  main{padding:28px 18px 80px}
+}
+
+details.src{border:1px solid var(--page-line-2);margin:10px 0;background:#fff}
+details.src summary{cursor:pointer;padding:8px 12px;font-size:13.5px;color:var(--page-ink-2);list-style:none}
+details.src summary::before{content:"+ ";font-family:var(--page-mono);color:var(--page-signal)}
+details.src[open] summary::before{content:"− "}
+details.src pre{margin:0;border-radius:0;max-height:620px}
+pre.sh{background:#f5f7f8;color:var(--page-ink);border-left:3px solid var(--page-signal)}
+.expect{font-size:13.5px;color:var(--page-ink-2);margin:6px 0 2px}
+.expect b{color:var(--page-ink)}
+.files{font-family:var(--page-mono);font-size:12.5px;line-height:1.6;background:var(--page-tint);padding:12px 16px;overflow-x:auto;white-space:pre}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="toc" aria-label="目录">
+  <div class="brand">self-data-close / labs/pretrain</div>
+  <a href="#why">为什么这样做</a>
+  <a href="#map">7 步与 JD 的对应</a>
+  <a href="#s0">第 0 步 · 环境</a>
+  <div class="grp">主线</div>
+  <a href="#s1">1 · 10 万篇入库</a>
+  <a href="#s2">2 · 启发式过滤漏斗</a>
+  <a href="#s3">3 · 三级去重</a>
+  <a href="#s4">4 · 语言与质量打分（三版本）</a>
+  <a href="#s5">5 · 配比与版本</a>
+  <a href="#s6">6 · 去污染</a>
+  <a href="#s7">7 · 数据消融实验</a>
+  <div class="grp">之后</div>
+  <a href="#scale">PySpark / datatrove 放大</a>
+  <a href="#platform">升级成平台作业</a>
+  <a href="#dbt">dbt 断言总结</a>
+  <a href="#trouble">常见报错</a>
+  <a href="#interview">面试讲法</a>
+  <a href="#reading">必读资料</a>
+</nav>
+<main>
+<header class="hero">
+  <div class="eyebrow">对标：基座模型数据工程师 · 预训练数据方向</div>
+  <h1>用同一个小模型、同样多的 token 证明：你的数据筛选策略让验证 loss 下降了多少</h1>
+  <p class="lead">项目 A 原来只有 300 篇、偏流程演示。这里把它做成一条真实的预训练数据链路：10 万篇 FineWeb → 启发式过滤 → 三级去重 → 质量打分 → 配比 → 去污染，最后用数据消融实验给出"哪种数据更好"的结论。每一步都给出命令、带注释的完整代码和预期输出。</p>
+  <div class="meta">
+    <div><b>7</b>步</div>
+    <div><b>10 万</b>篇网页</div>
+    <div><b>20M</b>参数小模型</div>
+    <div><b>约 3 周</b>含消融训练</div>
+  </div>
+</header>
+
+<section id="why">
+<h2><span class="tag">00</span>预训练数据工程师的产出，是"可证明有效的数据策略"</h2>
+<p>JD 里的关键词是"定义并持续迭代数据筛选策略"和"分析数据质量对模型效果的影响"。这意味着只把数据洗干净还不够，要能回答三个问题：</p>
+<ol>
+  <li><b>删了什么</b>：每条规则删掉多少、删得对不对（漏斗加人工抽检）。</li>
+  <li><b>为什么这么删</b>：阈值和参数怎么定（比如 MinHash 的概率曲线、质量分的分档）。</li>
+  <li><b>删了以后模型变好没有</b>：同模型、同 token 预算，只换数据，比较验证 loss，并给出置信区间。</li>
+</ol>
+<p class="note">这三点也是 FineWeb、Dolma、DCLM 这些公开数据集技术报告的核心结构。做完这 7 步，你就能用同样的结构讲自己的项目。</p>
+</section>
+
+<section id="map">
+<h2><span class="tag">01</span>7 步分别对应 JD 的哪一条</h2>
+<div class="tbl"><table>
+<thead><tr><th>步</th><th>做什么</th><th>产出</th><th>对应 JD</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td>FineWeb 流式取 10 万篇，留 2000 篇固定验证集</td><td>文档表</td><td>数据理解与建设</td></tr>
+<tr><td class="num">2</td><td>13 条启发式规则、过滤漏斗、人工抽检</td><td><code>funnel.csv</code>、<code>review.md</code></td><td>清洗、质量过滤、筛选策略</td></tr>
+<tr><td class="num">3</td><td>精确 → URL → MinHash LSH，参数曲线、误判抽检</td><td>去重率、重复簇样例</td><td>去重</td></tr>
+<tr><td class="num">4</td><td>fastText 语言识别 + FineWeb-Edu 质量分类器</td><td>语言、教育价值分</td><td>质量评估</td></tr>
+<tr><td class="num">5</td><td>5 种配比方案，每种同样 2000 万 token，带数据卡片</td><td><code>train.bin</code>、<code>card.json</code></td><td>配比采样、版本管理</td></tr>
+<tr><td class="num">6</td><td>13-gram 重叠检测评测集污染</td><td>污染报告</td><td>质量评估</td></tr>
+<tr><td class="num">7</td><td>同一个小 GPT 分别在各方案上训练，配对 bootstrap 比较</td><td>对比表、学习曲线</td><td>分析数据质量对模型效果的影响</td></tr>
+</tbody></table></div>
+<div class="files">labs/pretrain/
+├── p_env.py         公共配置：每一步的输出目录、读写分片、入湖（复用 labs/surround/lab_env.py）
+├── p0_check.py      环境自检
+├── p1_ingest.py     第 1 步
+├── p2_heuristic.py  第 2 步
+├── p3_dedup.py      第 3 步
+├── p4_score.py      第 4 步 单机版
+├── p4_score_parallel.py  第 4 步 多进程版（推荐）
+├── p4_workers.py    多进程版的子进程工作函数
+├── p4_score_spark.py     第 4 步 PySpark 版
+├── p5_mix.py        第 5 步
+├── p6_decontam.py   第 6 步
+├── p7_train.py      第 7 步 训练一个方案
+├── p7_compare.py    第 7 步 汇总对比
+├── p_lake_sync.py   各步骤产物写入 Iceberg（DBeaver 分析、dbt 断言用）
+├── dbt/             项目 A 的 dbt 断言（见"dbt 断言总结"）
+└── out/01_raw … 07_ablation    每一步的输出（已加入 .gitignore）</div>
+<details class="src"><summary><code>labs/pretrain/p_env.py</code> · 完整代码（56 行）</summary><pre><code>&quot;&quot;&quot;预训练数据练习的公共配置。湖仓读写（写 Iceberg、查 Trino、跑 spark-sql）复用环视练习的 lab_env。
+
+目录约定：所有中间结果写 out/，一步一个子目录：
+  out/01_raw/        原始文档（parquet 分片）
+  out/02_filtered/   启发式过滤结果 + 每条规则的命中
+  out/03_dedup/      去重结果 + 重复簇
+  out/04_scored/     语言 + 质量分
+  out/05_mix/        各配比方案的训练集（token 化后的 .bin）
+  out/06_decontam/   去污染报告
+  out/07_ablation/   小模型训练与对比
+&quot;&quot;&quot;
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))  # 本文件所在目录 labs/pretrain；__file__ 是当前脚本的路径
+sys.path.insert(0, os.path.join(HERE, &quot;..&quot;, &quot;surround&quot;))  # 把 labs/surround 放到模块搜索路径最前面，下一行才能 import lab_env
+import lab_env as _L  # noqa: E402 —— 复用环视练习的公共模块；noqa 让检查工具忽略&quot;import 不在文件开头&quot;的提示
+
+trino, trino_df, spark_sql, to_iceberg, to_iceberg_many, cfg = _L.trino, _L.trino_df, _L.spark_sql, _L.to_iceberg, _L.to_iceberg_many, _L.cfg  # 多重赋值：取出常用函数，其它脚本直接用 E.trino(...)
+OUT = cfg(&quot;PRE_OUT&quot;, os.path.join(HERE, &quot;out&quot;))  # 输出根目录：环境变量 PRE_OUT 优先，默认 labs/pretrain/out
+STEP = {k: os.path.join(OUT, k) for k in (&quot;01_raw&quot;, &quot;02_filtered&quot;, &quot;03_dedup&quot;, &quot;04_scored&quot;, &quot;05_mix&quot;, &quot;06_decontam&quot;, &quot;07_ablation&quot;)}  # 字典推导式：步骤名 → 该步的输出目录
+for d in STEP.values():
+    os.makedirs(d, exist_ok=True)  # exist_ok=True：目录已存在也不报错
+PROXY = cfg(&quot;HTTPS_PROXY&quot;, &quot;&quot;)  # .env 里的代理，下载 Hugging Face 数据和模型时用
+if PROXY:
+    os.environ.setdefault(&quot;HTTPS_PROXY&quot;, PROXY)  # setdefault：环境变量没设置时才写入，不覆盖你手动 export 的值
+    os.environ.setdefault(&quot;HTTP_PROXY&quot;, PROXY)
+
+
+def read_docs(step, cols=None):
+    &quot;&quot;&quot;读某一步输出的全部 parquet 分片，合成一个 pandas DataFrame。&quot;&quot;&quot;
+    import glob  # 按通配符查找文件
+
+    import pandas as pd
+
+    files = sorted(glob.glob(os.path.join(STEP[step], &quot;docs-*.parquet&quot;)))  # 找到这一步的所有分片，sorted 保证顺序固定
+    if not files:
+        raise SystemExit(f&quot;{STEP[step]} 里没有 docs-*.parquet，先运行上一步&quot;)  # SystemExit：打印信息后结束脚本，不显示长长的报错堆栈
+    return pd.concat([pd.read_parquet(f, columns=cols) for f in files], ignore_index=True)  # 逐个读分片再上下拼接；columns 只读指定列省内存；ignore_index 让行号重新从 0 编
+
+
+def write_docs(df, step, shard_rows=20000):
+    &quot;&quot;&quot;按行数切成多个 parquet 分片写出（大表不要写成一个巨大的文件）。&quot;&quot;&quot;
+    import glob
+
+    for f in glob.glob(os.path.join(STEP[step], &quot;docs-*.parquet&quot;)):
+        os.remove(f)  # 先删旧分片，避免上次运行多出来的分片混进本次结果
+    for i in range(0, len(df), shard_rows):  # range(起点, 终点, 步长)：i 依次为 0、20000、40000 ...
+        df.iloc[i:i + shard_rows].to_parquet(os.path.join(STEP[step], f&quot;docs-{i // shard_rows:04d}.parquet&quot;), index=False)  # iloc 按行号切片；// 整除；:04d 补零到 4 位（docs-0000）；index=False 不写行号
+    print(f&quot;写出 {len(df)} 篇 → {STEP[step]}（{(len(df) + shard_rows - 1) // shard_rows} 个分片）&quot;)  # (n + k - 1) // k 是向上取整的写法
+
+
+def stats_to_iceberg(df, table):
+    &quot;&quot;&quot;只把统计/元数据列入湖（不带正文），便于用 DBeaver 做分析。&quot;&quot;&quot;
+    keep = [c for c in df.columns if c != &quot;text&quot;]  # 列表推导式：除正文 text 以外的所有列（正文太大，不进表）
+    to_iceberg(df[keep].copy(), table)  # copy() 复制一份再处理，不改动原 DataFrame
+</code></pre></details>
+</section>
+
+<section id="s0">
+<h2><span class="tag">第 0 步</span>环境：沿用 .venv-nu，补几个包</h2>
+<p>如果还没有建环视练习的虚拟环境，先按环视教程第 0 步建好 <code>.venv-nu</code>。然后：</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+pip install -r labs/pretrain/requirements.txt
+python labs/pretrain/p0_check.py
+cd labs/pretrain/dbt &amp;&amp; dbt debug --profiles-dir .</code></pre>
+<p class="expect">预期：每行都是 <b>✓</b>，最后的 <code>dbt debug</code> 显示 <b>All checks passed!</b>（湖仓栈要先启动）。如果"访问 Hugging Face 失败"，执行 <code>export HF_ENDPOINT=https://hf-mirror.com</code>，或者确认 <code>.env</code> 里的 <code>HTTPS_PROXY</code> 可用。Trino 连不上只影响入湖分析，不影响主流程。</p>
+<details class="src"><summary><code>labs/pretrain/p0_check.py</code> · 完整代码（39 行）</summary><pre><code>&quot;&quot;&quot;第 0 步：预训练练习的环境自检。运行：python labs/pretrain/p0_check.py&quot;&quot;&quot;
+import shutil  # shutil.which 用来查命令行工具是否已安装
+
+import p_env as E
+
+
+def ok(flag, msg):
+    print((&quot;✓ &quot; if flag else &quot;✗ &quot;) + msg)  # 条件表达式：A if 条件 else B
+
+
+for mod in [&quot;datasets&quot;, &quot;huggingface_hub&quot;, &quot;datasketch&quot;, &quot;xxhash&quot;, &quot;transformers&quot;, &quot;tiktoken&quot;, &quot;fasttext&quot;, &quot;nltk&quot;, &quot;torch&quot;, &quot;pandas&quot;, &quot;pyarrow&quot;]:
+    try:
+        __import__(mod)  # 按字符串名字导入模块，导入失败会抛异常
+        ok(True, f&quot;python 包 {mod}&quot;)
+    except Exception as e:  # noqa: BLE001 —— 捕获任何异常，只为把失败原因打印出来
+        ok(False, f&quot;python 包 {mod}：{e}&quot;)
+import sys
+
+print(f&quot;当前 Python：{sys.executable}（应在 .venv-nu 里）&quot;)  # sys.executable 是正在运行本脚本的 Python 解释器路径
+try:
+    import torch
+
+    ok(torch.backends.mps.is_available(), &quot;MPS 可用（第 4、7 步用 Mac GPU）&quot;)  # MPS 是 PyTorch 对 Mac GPU 的支持
+except ImportError:
+    ok(False, &quot;torch 未安装：pip install torch&quot;)
+ok(shutil.which(&quot;docker&quot;) is not None, &quot;docker（入湖用）&quot;)  # which 找不到命令时返回 None
+ok(shutil.which(&quot;dbt&quot;) is not None, &quot;dbt（数据质量断言用，pip install dbt-trino）&quot;)
+try:
+    E.trino(&quot;SELECT 1&quot;)  # 能执行最简单的查询就说明 Trino 连得上
+    ok(True, &quot;Trino 可连接&quot;)
+except Exception as e:  # noqa: BLE001
+    ok(False, f&quot;Trino：{e}（只影响入湖分析，不影响主流程）&quot;)
+try:
+    from huggingface_hub import HfApi
+
+    HfApi().dataset_info(&quot;HuggingFaceFW/fineweb&quot;)  # 查一次数据集信息，测试网络能否访问 Hugging Face
+    ok(True, f&quot;能访问 Hugging Face（代理：{E.PROXY or &#x27;直连&#x27;}）&quot;)  # x or y：x 为空时取 y
+except Exception as e:  # noqa: BLE001
+    ok(False, f&quot;访问 Hugging Face 失败：{e}（在 .env 设置 HTTPS_PROXY，或 export HF_ENDPOINT=https://hf-mirror.com）&quot;)
+</code></pre></details>
+<p class="note">磁盘：10 万篇正文约 500 MB，各步骤产物加起来 3–5 GB；模型权重和分类器约 1 GB。</p>
+</section>
+
+<section id="s1">
+<h2><span class="tag">第 1 步 · 约 20 分钟</span>取 10 万篇，先把验证集隔离出来</h2>
+<div class="goal"><b>目标：</b>得到一个足够做统计的文档池，并留出一份<b>永远不参与任何处理和训练</b>的固定验证集，第 7 步所有方案都在它上面比较。</div>
+<h3>必学</h3>
+<ul>
+  <li>FineWeb 来自 CommonCrawl，<code>dump</code> 字段是抓取批次，<code>url</code> 可以提取域名。域名和 dump 是后面配比、分析的重要维度。</li>
+  <li>验证集必须在数据处理之前就切出来。如果先过滤再切，验证集会和训练集"一样干净"，看不出过滤的效果。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p1_ingest.py --n 100000 --to-iceberg</code></pre>
+<p class="expect">预期：每 1 万篇打印一次进度；最后打印字符数分位数（中位数约两三千字符）、域名数量和最多的域名、dump 分布。<code>out/01_raw/</code> 里有 5 个分片和 <code>heldout_val.parquet</code>。</p>
+<p>入湖后在 DBeaver 里看看数据长什么样。第一次用 DBeaver 先建连接：<b>数据库 → 新建数据库连接 → Trino</b>，主机 <code>127.0.0.1</code>、端口 <code>8090</code>、数据库填 <code>iceberg</code>、用户名 <code>admin</code>、密码留空，点"测试连接"成功后保存。连上后在左侧导航里展开 <code>iceberg → pretrain</code> 就能看到表，右键连接选择 <b>SQL 编辑器 → 新建 SQL 脚本</b> 开始写查询。表名在 DBeaver 里统一写成 <code>iceberg.pretrain.表名</code>。</p>
+<pre class="sh"><code>-- 每个域名的文档数和平均长度：配比时会用到
+SELECT domain, count(*) AS docs, avg(n_chars) AS avg_chars
+FROM iceberg.pretrain.docs_raw
+GROUP BY domain ORDER BY docs DESC LIMIT 20;
+
+-- 长度分布（分桶）
+SELECT width_bucket(n_chars, 0, 20000, 20) AS bucket, count(*) AS docs
+FROM iceberg.pretrain.docs_raw GROUP BY 1 ORDER BY 1;</code></pre>
+<h3>dbt 断言：第 1 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_raw</code>、<code>heldout_val</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_heldout_disjoint</code></td><td>固定验证集和训练候选池没有同一篇文档（按 doc_id），也没有正文完全相同的文档（按 sha1）</td><td>验证集一旦混进训练数据，第 7 步的验证 loss 就会偏低，所有结论都不可信</td></tr><tr><td><code>assert_heldout_size</code></td><td>固定验证集正好 2000 篇</td><td>表为空时，上一条的 join 返回 0 行会"空通过"；这条兜住前提</td></tr><tr><td><code>assert_raw_min_docs</code></td><td>候选池至少 5 万篇</td><td>样本太少，后面的去重率、过滤率统计没有意义</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>doc_id</code> 非空且唯一、<code>sha1</code> 非空、<code>n_chars</code> ≥ 1</td><td>主键和指纹是后面所有关联的基础</td></tr></tbody></table></div>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 1
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s1&quot; &quot;source:pretrain.docs_raw&quot; &quot;source:pretrain.heldout_val&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s1/assert_heldout_size.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 1 步：固定验证集必须正好 2000 篇；为空时 assert_heldout_disjoint 的 join 会返回 0 行而&quot;空通过&quot;，这条断言兜住这个前提
+select count(*) as docs
+from {{ source(&#x27;pretrain&#x27;, &#x27;heldout_val&#x27;) }}
+having count(*) &lt;&gt; 2000
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s1/assert_heldout_disjoint.sql</code> · 完整代码（8 行）</summary><pre><code>-- 第 1 步：固定验证集和训练候选池不能有同一篇文档（按 doc_id），也不能有正文完全相同的文档（按 sha1）
+select &#x27;doc_id&#x27; as by_key, v.doc_id as key_value
+from {{ source(&#x27;pretrain&#x27;, &#x27;heldout_val&#x27;) }} v
+join {{ source(&#x27;pretrain&#x27;, &#x27;docs_raw&#x27;) }} d on d.doc_id = v.doc_id
+union all
+select &#x27;sha1&#x27;, v.sha1
+from {{ source(&#x27;pretrain&#x27;, &#x27;heldout_val&#x27;) }} v
+join {{ source(&#x27;pretrain&#x27;, &#x27;docs_raw&#x27;) }} d on d.sha1 = v.sha1
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s1/assert_raw_min_docs.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 1 步：训练候选池至少要有 5 万篇，否则去重率、过滤率这些统计没有意义
+select count(*) as docs
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_raw&#x27;) }}
+having count(*) &lt; 50000
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p1_ingest.py</code> · 完整代码（51 行）</summary><pre><code>&quot;&quot;&quot;第 1 步：从 FineWeb 流式取 N 篇网页（默认 10 万篇），建文档表。
+
+为什么流式：sample-10BT 有约 1500 万篇、几十 GB，流式读取只拉需要的前 N 篇。
+每篇记录：doc_id、正文、url、域名、dump（CommonCrawl 抓取批次）、字符数、正文 sha1。
+同时留出 2000 篇作为&quot;固定验证集&quot;（第 7 步所有对比实验都在它上面算 loss，必须和训练数据完全隔离）。
+
+运行：python labs/pretrain/p1_ingest.py --n 100000
+      python labs/pretrain/p1_ingest.py --n 100000 --to-iceberg      （元数据列写入 iceberg.pretrain.docs_raw）
+国内网络：export HF_ENDPOINT=https://hf-mirror.com 后再运行
+&quot;&quot;&quot;
+import argparse  # 命令行参数解析
+import hashlib  # 计算 sha1 指纹
+import os
+import time
+from urllib.parse import urlparse  # 解析 URL，取出域名
+
+import pandas as pd
+
+import p_env as E
+
+ap = argparse.ArgumentParser()  # 让脚本支持 --n 100000 这类参数
+ap.add_argument(&quot;--n&quot;, type=int, default=100000)  # type=int 把命令行里的字符串转成整数
+ap.add_argument(&quot;--val&quot;, type=int, default=2000, help=&quot;留作固定验证集的篇数（取在训练池之后，不重叠）&quot;)
+ap.add_argument(&quot;--config&quot;, default=&quot;sample-10BT&quot;)  # FineWeb 子集名：官方抽样的约 100 亿 token 版本
+ap.add_argument(&quot;--to-iceberg&quot;, action=&quot;store_true&quot;)  # store_true：命令里写了这个开关就是 True，没写就是 False
+args = ap.parse_args()  # 之后用 args.n、args.to_iceberg 取值（参数名里的 - 自动变成 _）
+
+from datasets import load_dataset  # Hugging Face 数据集库；放在参数解析之后导入，运行 --help 时不用等它加载
+
+t0 = time.time()  # 记录开始时间，用来算耗时
+ds = load_dataset(&quot;HuggingFaceFW/fineweb&quot;, name=args.config, split=&quot;train&quot;, streaming=True)  # streaming=True：边下载边读，不把整个数据集下载到本地
+rows = []
+for i, r in enumerate(ds):  # enumerate 同时给出序号 i 和每条记录 r
+    if i &gt;= args.n + args.val:
+        break  # 取够&quot;训练池 + 验证集&quot;就停
+    text = r[&quot;text&quot;]
+    rows.append({&quot;doc_id&quot;: r[&quot;id&quot;], &quot;text&quot;: text, &quot;url&quot;: r[&quot;url&quot;], &quot;domain&quot;: urlparse(r[&quot;url&quot;]).netloc.lower().removeprefix(&quot;www.&quot;),  # netloc 是 URL 的域名部分；removeprefix 去掉开头的 www.
+                 &quot;dump&quot;: r[&quot;dump&quot;], &quot;n_chars&quot;: len(text), &quot;sha1&quot;: hashlib.sha1(text.encode(&quot;utf-8&quot;)).hexdigest()})  # sha1 是正文指纹；encode 先把字符串转成字节，hexdigest 得到十六进制字符串
+    if (i + 1) % 10000 == 0:  # % 取余：每 1 万篇打印一次进度
+        print(f&quot;  已取 {i + 1} 篇，{time.time() - t0:.0f}s&quot;)  # :.0f 保留 0 位小数
+df = pd.DataFrame(rows)  # 字典列表转成表格，每个字典是一行
+val = df.iloc[args.n:].reset_index(drop=True)  # 最后 2000 篇作固定验证集；reset_index(drop=True) 行号重新从 0 开始，丢掉旧行号
+df = df.iloc[: args.n].reset_index(drop=True)  # 前 n 篇作训练候选池
+val.to_parquet(os.path.join(E.STEP[&quot;01_raw&quot;], &quot;heldout_val.parquet&quot;), index=False)
+E.write_docs(df, &quot;01_raw&quot;)  # 每 2 万篇一个分片写出
+print(f&quot;训练候选池 {len(df)} 篇 · 固定验证集 {len(val)} 篇 · 总字符 {df.n_chars.sum() / 1e6:.0f}M · 耗时 {time.time() - t0:.0f}s&quot;)  # df.n_chars 等价于 df[&quot;n_chars&quot;]；1e6 即一百万
+print(f&quot;字符数分位数：{df.n_chars.quantile([.1, .5, .9, .99]).astype(int).to_dict()}&quot;)  # quantile 一次算多个分位数；.1 就是 0.1
+print(f&quot;域名数 {df.domain.nunique()}，最多的 5 个：{df.domain.value_counts().head(5).to_dict()}&quot;)  # nunique 不重复值个数；value_counts 计数并从多到少排序
+print(f&quot;dump 批次：{df.dump.value_counts().head(5).to_dict()}&quot;)
+if args.to_iceberg:
+    E.to_iceberg_many([(df.drop(columns=&quot;text&quot;), &quot;pretrain.docs_raw&quot;, None), (val.drop(columns=&quot;text&quot;), &quot;pretrain.heldout_val&quot;, None)])  # 候选池和固定验证集的元数据一次写入（不含正文）；dbt 用验证集检查泄漏
+</code></pre></details>
+</section>
+
+<section id="s2">
+<h2><span class="tag">第 2 步 · 约 10 分钟</span>启发式过滤：每条规则删多少、删得对不对</h2>
+<div class="goal"><b>目标：</b>用 13 条公开的启发式规则过滤低质量网页，输出两样东西：一张<b>过滤漏斗</b>（每一步再去掉多少），和一份<b>人工抽检</b>（被删文档是不是真的该删）。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>独立命中率和漏斗删除数不一样</b>：规则之间有重叠，一篇文档可能同时命中好几条。独立命中率反映规则本身的严格程度，漏斗反映它在这条流水线里的实际贡献。</li>
+  <li><b>规则顺序</b>：便宜、命中多的规则放前面，减少后续计算量。</li>
+  <li><b>调阈值的依据是抽检</b>：误删多就放宽，漏删多就收紧，每次调整都要重新出漏斗。这就是 JD 说的"持续迭代数据筛选策略"。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p2_heuristic.py --sample 5 --to-iceberg
+open labs/pretrain/out/02_filtered/review.md</code></pre>
+<p class="expect">预期：打印一张漏斗表，每条规则一行：独立命中率、漏斗中删除数、删掉的字符数、剩余篇数。FineWeb 已经过官方清洗，所以总体保留率会比较高（大约七八成）。如果你换成原始 CommonCrawl，删除比例会高得多。<code>review.md</code> 里每条规则有 5 篇被删样例。</p>
+<h3>练习：调一次阈值</h3>
+<ol class="steps">
+  <li>打开 <code>review.md</code>，找出误删最多的一条规则（比如 <code>c4_curly</code> 会把含代码片段的技术文章也删掉）。</li>
+  <li>修改 <code>p2_heuristic.py</code> 里 <code>RULES</code> 列表中这条规则的阈值，或者直接注释掉，重新运行。</li>
+  <li>把两次的 <code>funnel.csv</code> 放在一起比较，记下你的决定和理由。这份记录就是面试时"数据策略迭代"的素材。</li>
+</ol>
+<pre class="sh"><code>-- 被哪条规则删掉的最多、平均长度多少
+SELECT removed_by, count(*) AS docs, avg(n_chars) AS avg_chars
+FROM iceberg.pretrain.docs_filtered
+WHERE NOT kept GROUP BY 1 ORDER BY docs DESC;</code></pre>
+<h3>在 DBeaver 里按域名分析过滤结果</h3>
+<pre class="sh"><code>-- 每个域名被过滤掉多少、主要栽在哪条规则上
+SELECT domain,
+       count(*) AS docs,
+       round(100.0 * sum(CASE WHEN NOT kept THEN 1 ELSE 0 END) / count(*), 1) AS removed_pct,
+       max_by(removed_by, cnt) AS top_rule
+FROM (
+  SELECT domain, kept, removed_by,
+         count(*) OVER (PARTITION BY domain, removed_by) AS cnt
+  FROM iceberg.pretrain.docs_filtered
+) t
+GROUP BY domain
+HAVING count(*) &gt;= 20
+ORDER BY removed_pct DESC
+LIMIT 30;</code></pre>
+<p class="expect"><code>count(*) OVER (PARTITION BY …)</code> 是窗口函数，先算出"每个域名下每条规则删了几篇"；<code>max_by(removed_by, cnt)</code> 是 Trino 的聚合函数，取 <code>cnt</code> 最大的那一行的 <code>removed_by</code>，也就是这个域名最主要的被删原因。删除率极高的域名，可以考虑直接按域名加入黑名单，比逐条规则判断更省事。</p>
+<pre class="sh"><code>-- 某条规则的阈值附近有多少文档：调阈值前先看分布（以短行比例为例）
+SELECT round(f_short_line_ratio, 1) AS bucket, count(*) AS docs
+FROM iceberg.pretrain.docs_filtered
+GROUP BY 1 ORDER BY 1;</code></pre>
+<p class="expect">能看到短行比例从 0 到 1 每一档有多少文档。阈值 0.67 附近如果文档特别多，说明阈值稍微动一下就会影响大量文档，要配合人工抽检谨慎调整。</p>
+<h3>dbt 断言：第 2 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_filtered</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_filter_keep_rate</code></td><td>保留率在 50%–98% 之间</td><td>太低说明规则过严或数据源坏了，太高说明规则没起作用</td></tr><tr><td><code>assert_filter_kept_consistent</code></td><td><code>kept</code> 和 <code>removed_by</code> 一致：保留的没有删除原因，被删的写明是哪条规则</td><td>漏斗统计和抽检都依赖 <code>removed_by</code>，它错了报告就错了</td></tr><tr><td><code>assert_filter_no_rule_dominates</code></td><td>单条规则删掉的文档不超过总量 30%</td><td>某条规则一下删掉三成以上，通常是阈值方向写反了</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>doc_id</code> 唯一、<code>kept</code> 非空、三个比例特征在 [0, 1] 内</td><td>特征算错（比如比例超过 1）会让规则判定失真</td></tr></tbody></table></div>
+<p class="note">调阈值以后要重跑这组断言：保留率和"单条规则占比"两条最容易因为调参而越界。</p><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 2
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s2&quot; &quot;source:pretrain.docs_filtered&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s2/assert_filter_keep_rate.sql</code> · 完整代码（7 行）</summary><pre><code>-- 第 2 步：启发式过滤的保留率必须在 [50%, 98%]。太低说明规则过严或数据源坏了；太高说明规则没起作用
+select keep_rate
+from (
+  select avg(case when kept then 1.0 else 0.0 end) as keep_rate
+  from {{ source(&#x27;pretrain&#x27;, &#x27;docs_filtered&#x27;) }}
+) t
+where keep_rate &lt; 0.5 or keep_rate &gt; 0.98
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s2/assert_filter_kept_consistent.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 2 步：kept 必须和 removed_by 一致——保留的文档没有删除原因，被删的文档必须写明是哪条规则删的
+select doc_id, kept, removed_by
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_filtered&#x27;) }}
+where (kept and coalesce(removed_by, &#x27;&#x27;) &lt;&gt; &#x27;&#x27;)
+   or (not kept and coalesce(removed_by, &#x27;&#x27;) = &#x27;&#x27;)
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s2/assert_filter_no_rule_dominates.sql</code> · 完整代码（7 行）</summary><pre><code>-- 第 2 步：单条规则在漏斗里删掉的文档不能超过总量的 30%。超过通常是阈值写错了（比如方向写反）
+select removed_by, count(*) as removed, total
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_filtered&#x27;) }}
+cross join (select count(*) as total from {{ source(&#x27;pretrain&#x27;, &#x27;docs_filtered&#x27;) }}) t
+where not kept
+group by removed_by, total
+having count(*) &gt; 0.3 * total
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p2_heuristic.py</code> · 完整代码（118 行）</summary><pre><code>&quot;&quot;&quot;第 2 步：启发式质量过滤 + 过滤漏斗。
+
+规则参考公开做法（Gopher / C4 / FineWeb 技术报告），每条规则单独算一列&quot;是否命中&quot;，便于：
+  ① 统计每条规则的独立命中率；② 按固定顺序算漏斗（每一步再去掉多少）；③ 每条规则抽样被删文档，人工检查误删。
+
+规则（阈值都是参数，可调）：
+  gopher_words      词数不在 [50, 100000]
+  gopher_mean_len   平均词长不在 [3, 10]
+  gopher_symbol     &quot;#&quot;或&quot;...&quot;与词数之比 &gt; 0.1
+  gopher_bullet     以项目符号开头的行 &gt; 90%
+  gopher_ellipsis   以省略号结尾的行 &gt; 30%
+  gopher_alpha      含字母的词 &lt; 80%
+  gopher_stopwords  英文停用词（the/be/to/of/and/that/have/with）少于 2 个
+  rep_dup_line      重复行占行数比例 &gt; 30%
+  rep_top_2gram     最常见 2-gram 字符占比 &gt; 20%
+  c4_terminal       以句末标点结尾的行 &lt; 一半（C4 的&quot;行要以标点结尾&quot;放宽版）
+  c4_lorem / c4_curly   含 lorem ipsum / 含 &quot;{&quot;（代码、模板残留）
+  fw_short_lines    短行（&lt; 30 字符）占比 &gt; 67%（FineWeb 自定义规则）
+
+运行：python labs/pretrain/p2_heuristic.py
+      python labs/pretrain/p2_heuristic.py --sample 5     （每条规则抽 5 篇被删文档写进 review.md）
+&quot;&quot;&quot;
+import argparse
+import os
+import re  # 正则表达式
+from collections import Counter  # 计数器：统计每个元素出现几次
+
+import pandas as pd
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--sample&quot;, type=int, default=3, help=&quot;每条规则抽样多少篇被删文档供人工检查&quot;)
+ap.add_argument(&quot;--to-iceberg&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+
+STOP = {&quot;the&quot;, &quot;be&quot;, &quot;to&quot;, &quot;of&quot;, &quot;and&quot;, &quot;that&quot;, &quot;have&quot;, &quot;with&quot;}  # 集合 set：判断&quot;在不在里面&quot;比列表快
+WORD = re.compile(r&quot;\w+&quot;, re.UNICODE)  # 预编译正则：\w+ 匹配连续的字母/数字/下划线，即&quot;一个词&quot;；r&quot;...&quot; 是原始字符串，反斜杠不转义
+BULLET = re.compile(r&quot;^\s*[•\-\*–·]&quot;)  # ^ 行首，\s* 任意个空白，[...] 任意一个项目符号
+TERMINAL = (&quot;.&quot;, &quot;!&quot;, &quot;?&quot;, &#x27;&quot;&#x27;, &quot;&#x27;&quot;, &quot;”&quot;, &quot;’&quot;)  # 元组：句末标点；str.endswith 可以一次传入多个候选
+
+
+def features(text):
+    &quot;&quot;&quot;算一篇文档的全部特征，返回 dict。&quot;&quot;&quot;
+    words = WORD.findall(text)  # 找出所有词，返回列表
+    n = max(1, len(words))  # 至少为 1，防止后面除以 0
+    lines = [l for l in text.split(&quot;\n&quot;) if l.strip()]  # 按换行切分，strip() 去掉首尾空白后为空的行丢掉
+    nl = max(1, len(lines))
+    low = [w.lower() for w in words]  # 统一转小写再比较
+    bigrams = Counter(zip(low, low[1:]))  # zip(词表, 错开一位的词表) 得到相邻词对，Counter 统计每对出现几次
+    top2 = bigrams.most_common(1)  # 出现最多的那一对，格式 [((词1, 词2), 次数)]
+    top2_chars = (len(top2[0][0][0]) + len(top2[0][0][1])) * top2[0][1] if top2 else 0  # 这对词的字符数 × 出现次数；文章太短没有词对时记 0
+    return {
+        &quot;n_words&quot;: len(words),
+        &quot;mean_word_len&quot;: sum(map(len, words)) / n,  # map(len, words) 对每个词求长度
+        &quot;symbol_ratio&quot;: (text.count(&quot;#&quot;) + text.count(&quot;...&quot;) + text.count(&quot;…&quot;)) / n,  # str.count 统计子串出现次数
+        &quot;bullet_ratio&quot;: sum(bool(BULLET.match(l)) for l in lines) / nl,  # 对生成器求和：True 算 1、False 算 0，得到项目符号行的数量
+        &quot;ellipsis_ratio&quot;: sum(l.rstrip().endswith((&quot;...&quot;, &quot;…&quot;)) for l in lines) / nl,  # rstrip 去掉行尾空白再判断结尾
+        &quot;alpha_ratio&quot;: sum(any(c.isalpha() for c in w) for w in words) / n,  # any：词里只要有一个字母就算
+        &quot;stopwords&quot;: len(STOP &amp; set(low)),  # &amp; 是集合交集：文中出现了几个停用词
+        &quot;dup_line_ratio&quot;: 1 - len(set(lines)) / nl,  # set 去重后行数减少的比例 = 重复行占比
+        &quot;top2gram_ratio&quot;: top2_chars / max(1, sum(map(len, words))),
+        &quot;terminal_ratio&quot;: sum(l.rstrip().endswith(TERMINAL) for l in lines) / nl,
+        &quot;short_line_ratio&quot;: sum(len(l) &lt; 30 for l in lines) / nl,
+        &quot;has_lorem&quot;: &quot;lorem ipsum&quot; in text.lower(),  # in 判断子串是否存在
+        &quot;has_curly&quot;: &quot;{&quot; in text,
+    }
+
+
+RULES = [  # 规则表：(名字, 判定函数)，函数返回 True 表示该删；列表顺序就是漏斗顺序，便宜、命中多的放前面
+    (&quot;gopher_words&quot;, lambda f: not (50 &lt;= f[&quot;n_words&quot;] &lt;= 100000)),  # lambda 是匿名小函数，f 是一篇文档的特征字典；a &lt;= x &lt;= b 是链式比较
+    (&quot;gopher_mean_len&quot;, lambda f: not (3 &lt;= f[&quot;mean_word_len&quot;] &lt;= 10)),
+    (&quot;gopher_symbol&quot;, lambda f: f[&quot;symbol_ratio&quot;] &gt; 0.1),
+    (&quot;gopher_bullet&quot;, lambda f: f[&quot;bullet_ratio&quot;] &gt; 0.9),
+    (&quot;gopher_ellipsis&quot;, lambda f: f[&quot;ellipsis_ratio&quot;] &gt; 0.3),
+    (&quot;gopher_alpha&quot;, lambda f: f[&quot;alpha_ratio&quot;] &lt; 0.8),
+    (&quot;gopher_stopwords&quot;, lambda f: f[&quot;stopwords&quot;] &lt; 2),
+    (&quot;rep_dup_line&quot;, lambda f: f[&quot;dup_line_ratio&quot;] &gt; 0.3),
+    (&quot;rep_top_2gram&quot;, lambda f: f[&quot;top2gram_ratio&quot;] &gt; 0.2),
+    (&quot;c4_terminal&quot;, lambda f: f[&quot;terminal_ratio&quot;] &lt; 0.5),
+    (&quot;c4_lorem&quot;, lambda f: f[&quot;has_lorem&quot;]),
+    (&quot;c4_curly&quot;, lambda f: f[&quot;has_curly&quot;]),
+    (&quot;fw_short_lines&quot;, lambda f: f[&quot;short_line_ratio&quot;] &gt; 0.67),
+]
+
+df = E.read_docs(&quot;01_raw&quot;)
+feat = pd.DataFrame([features(t) for t in df.text])  # 每篇算一遍特征组成特征表，行顺序和 df 一致
+for name, fn in RULES:
+    df[&quot;hit_&quot; + name] = [fn(f) for f in feat.to_dict(&quot;records&quot;)]  # to_dict(&quot;records&quot;) 把每行转成字典，交给规则函数判断
+df = pd.concat([df, feat.add_prefix(&quot;f_&quot;)], axis=1)  # axis=1 左右拼接；add_prefix 给特征列名加 f_ 前缀，避免和已有列重名
+
+rows, alive = [], pd.Series(True, index=df.index)  # alive：漏斗里目前还保留的文档，初始全为 True
+first_hit = pd.Series(&quot;&quot;, index=df.index)  # 记录每篇文档在漏斗里是被哪条规则删掉的
+for name, _ in RULES:  # _ 表示这个值用不到
+    hit = df[&quot;hit_&quot; + name]
+    newly = alive &amp; hit  # &amp; 是逐行&quot;与&quot;：还保留着、又命中这条规则 = 这一步新删掉的
+    first_hit[newly] = name  # 布尔索引：只给 newly 为 True 的行赋值
+    rows.append({&quot;rule&quot;: name, &quot;standalone_hit&quot;: hit.mean(), &quot;removed_in_funnel&quot;: int(newly.sum()),  # 布尔列的 mean 是 True 的比例，sum 是 True 的个数
+                 &quot;chars_removed&quot;: int(df.loc[newly, &quot;n_chars&quot;].sum()), &quot;remaining&quot;: int((alive &amp; ~hit).sum())})  # loc[行条件, 列名] 取子集；~ 是逐行取反
+    alive &amp;= ~hit  # 去掉命中的文档，进入下一条规则
+funnel = pd.DataFrame(rows)
+df[&quot;kept&quot;] = alive
+df[&quot;removed_by&quot;] = first_hit
+print(funnel.assign(standalone_hit=lambda d: (d.standalone_hit * 100).round(1).astype(str) + &quot;%&quot;).to_string(index=False))  # assign 返回替换了这一列的副本，只为显示成百分比；to_string 打印完整表格
+print(f&quot;\n保留 {int(alive.sum())}/{len(df)} 篇（{alive.mean():.1%}），字符保留 {df.loc[alive, &#x27;n_chars&#x27;].sum() / df.n_chars.sum():.1%}&quot;)  # :.1% 显示成保留 1 位小数的百分比
+
+review = [&quot;# 启发式过滤人工抽检\n&quot;, &quot;每条规则抽样被删文档（截前 600 字符）。看它们是不是真的该删：误删多的规则要放宽阈值。\n&quot;]  # 抽检报告：先放标题，后面逐条规则追加
+for name, _ in RULES:
+    s = df[df.removed_by == name].sample(min(args.sample, int((df.removed_by == name).sum())), random_state=0)  # sample 随机抽 n 行，n 不能超过实际行数；random_state 固定种子，每次抽到同样的文档
+    review.append(f&quot;\n## {name}（漏斗中删除 {int((df.removed_by == name).sum())} 篇）\n&quot;)
+    for r in s.itertuples():  # itertuples 逐行遍历，每行是具名元组，可以用 r.doc_id 取值
+        review.append(f&quot;\n**{r.doc_id}** · {r.domain} · {r.n_chars} 字符\n\n```\n{r.text[:600]}\n```\n&quot;)  # [:600] 取前 600 个字符
+open(os.path.join(E.STEP[&quot;02_filtered&quot;], &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(review))  # &quot;&quot;.join 把字符串列表拼成一个长字符串
+funnel.to_csv(os.path.join(E.STEP[&quot;02_filtered&quot;], &quot;funnel.csv&quot;), index=False)
+E.write_docs(df, &quot;02_filtered&quot;)
+print(f&quot;漏斗：{E.STEP[&#x27;02_filtered&#x27;]}/funnel.csv · 抽检：{E.STEP[&#x27;02_filtered&#x27;]}/review.md&quot;)
+if args.to_iceberg:
+    E.stats_to_iceberg(df, &quot;pretrain.docs_filtered&quot;)
+</code></pre></details>
+</section>
+
+<section id="s3">
+<h2><span class="tag">第 3 步 · 约 15 分钟</span>三级去重：参数怎么选，误判多少</h2>
+<div class="goal"><b>目标：</b>在过滤后的数据上做精确、URL、MinHash 三级去重，讲清楚 MinHash 参数的含义，并用抽检估计误判率。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>shingle</b>：把文档切成连续 5 个词的片段，两篇文档的相似度用 Jaccard（交集 / 并集）衡量。</li>
+  <li><b>MinHash</b>：用 b×r 个哈希函数给每篇文档算签名，两个签名对应位相等的概率等于 Jaccard 相似度。</li>
+  <li><b>LSH 分段</b>：签名分成 b 段、每段 r 行，只要有一段完全相同就成为候选。相似度为 s 时成为候选的概率是 <code>1 − (1 − s^r)^b</code>，是一条 S 形曲线，拐点约在 <code>(1/b)^(1/r)</code>。b 越大越容易判为重复（召回高），r 越大越严格（精度高）。</li>
+  <li>FineWeb 的设置是 5-gram、14 段 × 8 行，拐点约 0.72。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p3_dedup.py --to-iceberg</code></pre>
+<p class="expect">预期：先打印概率曲线，比如 s=0.8 时被判为候选的概率接近 1、s=0.5 时很低；然后是三级各自去掉的篇数和比例；最后是抽检结果：候选对真实 Jaccard 的中位数，以及 &lt; 0.5 的比例（这部分可能是误判）。<code>pairs.md</code> 里有重复对的样例。</p>
+<h3>练习：换参数对比</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p3_dedup.py --bands 20 --rows 5
+python labs/pretrain/p3_dedup.py --bands 9 --rows 13
+python labs/pretrain/p3_dedup.py</code></pre>
+<p>记录三组参数下的拐点、MinHash 去重率和误判率，画成一张表。最后一条命令用默认参数重新运行，恢复后续步骤要用的结果。</p>
+<h3>在 DBeaver 里分析去重结果</h3>
+<p>第 3 步加了 <code>--to-iceberg</code> 后，会生成表 <code>iceberg.pretrain.docs_dedup</code>，每篇文档一行，下面几列是分析的关键：</p>
+<div class="tbl"><table>
+<thead><tr><th>列</th><th>含义</th></tr></thead>
+<tbody>
+<tr><td><code>dup_exact</code></td><td>精确重复：归一化后的正文和前面某篇完全一样</td></tr>
+<tr><td><code>dup_url</code></td><td>URL 重复：不是精确重复，但同一个 URL 前面出现过</td></tr>
+<tr><td><code>dup_minhash</code></td><td>近似重复：被 MinHash LSH 判成和前面某篇相似</td></tr>
+<tr><td><code>dup_of_doc</code></td><td>近似重复的文档指向它所属重复簇的"代表文档"的 <code>doc_id</code>；不是近似重复时为空</td></tr>
+<tr><td><code>kept</code></td><td>三级去重之后是否保留</td></tr>
+</tbody></table></div>
+<p class="note">DBeaver 连 Trino 的方法见第 1 步。下面每段 SQL 选中后按 <b>Ctrl+Enter</b>（Mac 上是 <b>Cmd+Enter</b>）执行；一次执行整个脚本用 <b>Alt+X</b>。</p>
+
+<h4>1）各级去重率</h4>
+<p>布尔列用 <code>CASE WHEN … THEN 1 ELSE 0 END</code> 转成 0/1 再求和，这和数仓里统计"满足条件的行数"是同一个写法。</p>
+<pre class="sh"><code>SELECT
+  count(*)                                              AS docs_in,
+  sum(CASE WHEN dup_exact   THEN 1 ELSE 0 END)          AS exact_dup,
+  sum(CASE WHEN dup_url     THEN 1 ELSE 0 END)          AS url_dup,
+  sum(CASE WHEN dup_minhash THEN 1 ELSE 0 END)          AS minhash_dup,
+  sum(CASE WHEN kept        THEN 1 ELSE 0 END)          AS kept,
+  round(100.0 * sum(CASE WHEN NOT kept THEN 1 ELSE 0 END) / count(*), 2) AS dedup_rate_pct,
+  round(100.0 * sum(CASE WHEN NOT kept THEN n_chars ELSE 0 END) / sum(n_chars), 2) AS chars_removed_pct
+FROM iceberg.pretrain.docs_dedup;</code></pre>
+<p class="expect">一行结果。<code>dedup_rate_pct</code> 是按篇数算的去重率，<code>chars_removed_pct</code> 是按字符数算的。两者不一样很正常：如果被删的多是短页面，字符去重率会明显低于篇数去重率。</p>
+
+<h4>2）按域名看：哪些站点重复最多</h4>
+<pre class="sh"><code>SELECT
+  domain,
+  count(*)                                         AS docs,
+  sum(CASE WHEN NOT kept THEN 1 ELSE 0 END)        AS removed,
+  round(100.0 * sum(CASE WHEN NOT kept THEN 1 ELSE 0 END) / count(*), 1) AS dup_rate_pct,
+  sum(CASE WHEN dup_url     THEN 1 ELSE 0 END)     AS url_dup,
+  sum(CASE WHEN dup_minhash THEN 1 ELSE 0 END)     AS minhash_dup
+FROM iceberg.pretrain.docs_dedup
+GROUP BY domain
+HAVING count(*) &gt;= 20
+ORDER BY dup_rate_pct DESC
+LIMIT 30;</code></pre>
+<p class="expect"><code>HAVING count(*) &gt;= 20</code> 过滤掉文档太少的域名，否则 1 篇里删 1 篇就是 100%，排序没有意义。重复率高的站点通常是模板站、新闻转载站、论坛分页；<code>url_dup</code> 高说明同一页面被不同抓取批次反复抓到。</p>
+
+<h4>3）按抓取批次看：同一 URL 在多少个批次里出现</h4>
+<pre class="sh"><code>SELECT n_dumps, count(*) AS urls
+FROM (
+  SELECT url, count(DISTINCT dump) AS n_dumps
+  FROM iceberg.pretrain.docs_dedup
+  GROUP BY url
+) t
+GROUP BY n_dumps
+ORDER BY n_dumps;</code></pre>
+<p class="expect"><code>n_dumps = 1</code> 的 URL 只出现一次；大于 1 的就是 URL 去重要处理的情况。FineWeb 官方已经在每个批次内部去过重，但跨批次没有去，所以这里能看到一些。</p>
+
+<h4>4）重复簇：最大的簇有多大</h4>
+<p>近似重复的文档用 <code>dup_of_doc</code> 指向簇代表，所以"按 <code>dup_of_doc</code> 分组"就得到每个簇有几个重复成员；簇大小 = 成员数 + 1（代表本身）。</p>
+<pre class="sh"><code>SELECT
+  dup_of_doc              AS cluster_rep,
+  count(*) + 1            AS cluster_size,
+  count(DISTINCT domain)  AS n_domains
+FROM iceberg.pretrain.docs_dedup
+WHERE dup_minhash
+GROUP BY dup_of_doc
+ORDER BY cluster_size DESC
+LIMIT 20;</code></pre>
+<p class="expect"><code>n_domains</code> 等于 1，说明是同一站点内的模板页或分页；大于 1，说明是跨站点转载或抄袭。大簇值得逐个看，往往能发现新的过滤规则。</p>
+
+<h4>5）簇大小分布</h4>
+<pre class="sh"><code>SELECT cluster_size, count(*) AS clusters
+FROM (
+  SELECT dup_of_doc, count(*) + 1 AS cluster_size
+  FROM iceberg.pretrain.docs_dedup
+  WHERE dup_minhash
+  GROUP BY dup_of_doc
+) t
+GROUP BY cluster_size
+ORDER BY cluster_size;</code></pre>
+<p class="expect">一般是长尾分布：绝大多数簇只有 2 篇，少数簇有几十篇。把这张结果在 DBeaver 里切到图表视图（结果面板右侧的图表按钮），就是一张簇大小分布图。</p>
+
+<h4>6）看一个簇里具体是哪些文档</h4>
+<p>把上一段查到的某个 <code>cluster_rep</code> 填进来，用自关联把代表和成员放在一起看：</p>
+<pre class="sh"><code>SELECT d.doc_id, d.domain, d.url, d.n_chars,
+       CASE WHEN d.doc_id = r.doc_id THEN &#x27;代表&#x27; ELSE &#x27;成员&#x27; END AS role
+FROM iceberg.pretrain.docs_dedup d
+JOIN iceberg.pretrain.docs_dedup r
+  ON r.doc_id = &#x27;&lt;填 cluster_rep&gt;&#x27;
+ AND (d.doc_id = r.doc_id OR d.dup_of_doc = r.doc_id)
+ORDER BY role, d.doc_id;</code></pre>
+<p class="expect">能看到代表和所有成员的 URL、域名、长度。表里没有正文，想看内容就复制 URL 到浏览器打开，或者在 Jupyter 里按 <code>doc_id</code> 读第 3 步的分片。</p>
+<pre class="sh"><code>import p_env as E
+df = E.read_docs(&quot;03_dedup&quot;, [&quot;doc_id&quot;, &quot;text&quot;])
+rep = &quot;&lt;填 cluster_rep&gt;&quot;
+for t in df[df.doc_id == rep].text:
+    print(t[:800])</code></pre>
+
+<h4>7）去重和过滤的关系：被删的重复页，在第 2 步里长什么样</h4>
+<p>两张表按 <code>doc_id</code> 关联。第 2 步的表里有每篇文档的特征（<code>f_*</code> 列），可以比较重复文档和保留文档的特征差异：</p>
+<pre class="sh"><code>SELECT
+  CASE WHEN d.kept THEN &#x27;保留&#x27; ELSE &#x27;重复被删&#x27; END AS grp,
+  count(*)                           AS docs,
+  round(avg(f.f_n_words), 0)         AS avg_words,
+  round(avg(f.f_dup_line_ratio), 3)  AS avg_dup_line_ratio,
+  round(avg(f.f_short_line_ratio), 3) AS avg_short_line_ratio
+FROM iceberg.pretrain.docs_dedup d
+JOIN iceberg.pretrain.docs_filtered f ON f.doc_id = d.doc_id
+GROUP BY 1;</code></pre>
+<p class="expect">如果"重复被删"组的短行比例、重复行比例明显更高，说明这些页面本身质量就偏低，可以考虑在第 2 步收紧对应规则，让它们在去重之前就被过滤掉，减少去重的计算量。</p>
+
+<h4>8）参数对比：把不同 MinHash 参数的结果并排</h4>
+<p>按"练习：换参数对比"跑了几组参数后，每次运行都会覆盖同一张表。想并排比较，可以在每次运行后把汇总结果存成一张小表：</p>
+<pre class="sh"><code>CREATE TABLE IF NOT EXISTS iceberg.pretrain.dedup_param_runs (
+  run_tag varchar, bands integer, rows_per_band integer,
+  docs_in bigint, minhash_dup bigint, kept bigint, ts timestamp(6));
+
+INSERT INTO iceberg.pretrain.dedup_param_runs
+SELECT &#x27;b14r8&#x27;, 14, 8,
+       count(*),
+       sum(CASE WHEN dup_minhash THEN 1 ELSE 0 END),
+       sum(CASE WHEN kept THEN 1 ELSE 0 END),
+       current_timestamp
+FROM iceberg.pretrain.docs_dedup;
+
+SELECT run_tag, bands, rows_per_band, minhash_dup,
+       round(100.0 * minhash_dup / docs_in, 2) AS minhash_rate_pct
+FROM iceberg.pretrain.dedup_param_runs ORDER BY ts;</code></pre>
+<p class="expect">每跑完一组参数（加上 <code>--to-iceberg</code>），把 <code>INSERT</code> 里的 <code>run_tag</code>、<code>bands</code>、<code>rows_per_band</code> 改成对应值再执行一次。最后一条查询就是三组参数的去重率对比表，可以直接贴进数据策略报告。<code>CREATE TABLE</code> 只需要执行一次。</p>
+<h3>dbt 断言：第 3 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_dedup</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_dedup_input_is_filtered</code></td><td>去重表正好是第 2 步保留的文档，不多不少</td><td>防止被过滤掉的文档又混回来，或者有文档在中间丢了</td></tr><tr><td><code>assert_dedup_flags_exclusive</code></td><td>精确、URL、MinHash 三个重复标记互斥，且 <code>kept</code> = 三者都为假</td><td>保证各级去重率可以直接相加，统计不重复计算</td></tr><tr><td><code>assert_dedup_cluster_rep_kept</code></td><td>近似重复指向的簇代表必须存在且被保留</td><td>代表被删了，整个簇就一篇不剩，等于误删</td></tr><tr><td><code>assert_dedup_exact_unique_among_kept</code></td><td>保留文档里归一化正文指纹不重复</td><td>核对精确去重确实生效</td></tr></tbody></table></div>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 3
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s3&quot; &quot;source:pretrain.docs_dedup&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s3/assert_dedup_cluster_rep_kept.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 3 步：近似重复必须指向一个&quot;被保留&quot;的簇代表；代表文档自己不能也是重复
+select d.doc_id, d.dup_of_doc, r.kept as rep_kept
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }} d
+left join {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }} r on r.doc_id = d.dup_of_doc
+where d.dup_minhash and (d.dup_of_doc is null or r.doc_id is null or not r.kept)
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s3/assert_dedup_exact_unique_among_kept.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 3 步：保留下来的文档里，归一化正文指纹不能重复（精确去重的结果核对）
+select norm_sha1, count(*) as n
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }}
+where kept
+group by norm_sha1
+having count(*) &gt; 1
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s3/assert_dedup_flags_exclusive.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 3 步：一篇文档只能被一级去重删掉（精确、URL、MinHash 互斥），且 kept = 三个标记都为假
+select doc_id, dup_exact, dup_url, dup_minhash, kept
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }}
+where (case when dup_exact then 1 else 0 end + case when dup_url then 1 else 0 end + case when dup_minhash then 1 else 0 end) &gt; 1
+   or kept &lt;&gt; not (dup_exact or dup_url or dup_minhash)
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s3/assert_dedup_input_is_filtered.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 3 步：去重的输入必须正好是第 2 步保留的文档——不多（混进了被过滤的）、不少（丢了文档）
+select coalesce(d.doc_id, f.doc_id) as doc_id,
+       case when f.doc_id is null then &#x27;去重表里有、但第 2 步没保留&#x27; else &#x27;第 2 步保留了、但去重表里没有&#x27; end as problem
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }} d
+full outer join (select doc_id from {{ source(&#x27;pretrain&#x27;, &#x27;docs_filtered&#x27;) }} where kept) f on f.doc_id = d.doc_id
+where d.doc_id is null or f.doc_id is null
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p3_dedup.py</code> · 完整代码（86 行）</summary><pre><code>&quot;&quot;&quot;第 3 步：三级去重——精确去重 → URL 去重 → MinHash LSH 近似去重，只在第 2 步保留的文档上做。
+
+MinHash 参数怎么选：
+  num_perm = b × r（b 个 band，每个 band r 行）。两篇 Jaccard 相似度为 s 的文档，被判成候选重复的概率
+  P(s) = 1 − (1 − s^r)^b，是一条 S 形曲线，拐点约在 (1/b)^(1/r)。
+  FineWeb 用 5-gram、112 个哈希 = 14 band × 8 行，拐点 ≈ 0.72。本脚本默认同样设置，并打印曲线供你调参。
+去掉谁：同一重复簇只保留一篇（这里保留最早出现的那篇）。
+质量检查：抽样候选重复对，计算真实 Jaccard，估计误判率。
+
+运行：python labs/pretrain/p3_dedup.py
+      python labs/pretrain/p3_dedup.py --bands 20 --rows 5       （换参数对比去重率）
+&quot;&quot;&quot;
+import argparse
+import hashlib
+import os
+import re
+
+import pandas as pd
+from datasketch import MinHash, MinHashLSH  # datasketch：MinHash 签名和 LSH 索引的现成实现
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--ngram&quot;, type=int, default=5)  # shingle 长度：连续 5 个词为一个片段
+ap.add_argument(&quot;--bands&quot;, type=int, default=14)  # b：签名分成几段
+ap.add_argument(&quot;--rows&quot;, type=int, default=8)  # r：每段几个哈希值
+ap.add_argument(&quot;--check-pairs&quot;, type=int, default=200, help=&quot;抽样多少对候选重复计算真实 Jaccard&quot;)
+ap.add_argument(&quot;--to-iceberg&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+
+b, r = args.bands, args.rows  # 多重赋值
+print(&quot;候选概率曲线 P(s) = 1-(1-s^r)^b：&quot;, {s: round(1 - (1 - s ** r) ** b, 3) for s in (0.5, 0.6, 0.7, 0.8, 0.9)},  # 字典推导式：几个相似度下被判为候选的概率；** 是乘方
+      f&quot;拐点≈{(1 / b) ** (1 / r):.2f}&quot;)
+
+df = E.read_docs(&quot;02_filtered&quot;)
+df = df[df.kept].reset_index(drop=True)  # df[布尔列] 只取为 True 的行：只处理第 2 步保留的文档
+norm = lambda t: re.sub(r&quot;\s+&quot;, &quot; &quot;, re.sub(r&quot;[^\w\s]&quot;, &quot;&quot;, t.lower())).strip()  # 归一化：小写 → 删标点（[^\w\s] 指&quot;非词字符且非空白&quot;）→ 连续空白合成一个空格
+
+df[&quot;norm_sha1&quot;] = [hashlib.sha1(norm(t).encode()).hexdigest() for t in df.text]  # 第 1 级 精确去重：归一化后的指纹
+df[&quot;dup_exact&quot;] = df.duplicated(&quot;norm_sha1&quot;, keep=&quot;first&quot;)  # duplicated：这个值前面出现过就为 True；keep=&quot;first&quot; 保留第一次出现的
+df[&quot;dup_url&quot;] = ~df.dup_exact &amp; df.duplicated(&quot;url&quot;, keep=&quot;first&quot;)  # 第 2 级 URL 去重：不是精确重复、但 URL 出现过（同一网页被不同 dump 抓了多次）
+
+
+def shingles(t, n):
+    w = norm(t).split()  # 归一化后按空格切成词
+    return {&quot; &quot;.join(w[i:i + n]) for i in range(max(1, len(w) - n + 1))}  # 集合推导式：每 n 个相邻词拼成一个片段，set 自动去掉重复片段
+
+
+lsh = MinHashLSH(num_perm=b * r, params=(b, r))  # 第 3 级 MinHash LSH 索引；params 指定 (段数, 每段行数)
+mh, cluster = {}, {}  # cluster：重复文档的行号 → 它所属簇里最早那篇的行号
+for i, (t, gone) in enumerate(zip(df.text, df.dup_exact | df.dup_url)):  # zip 同时遍历正文和&quot;是否已被前两级删掉&quot;；(t, gone) 是元组解包
+    if gone:
+        continue  # 已被精确或 URL 去重删掉的跳过
+    m = MinHash(num_perm=b * r, seed=1)  # 每篇文档一个签名，seed 固定保证可复现
+    for s in shingles(t, args.ngram):
+        m.update(s.encode(&quot;utf-8&quot;))  # 把每个片段喂进签名
+    hits = lsh.query(m)  # 查索引：返回已入库、可能和它重复的文档行号
+    if hits:
+        cluster[i] = min(hits)  # 有候选就归入已有簇，指向簇里最早的那篇
+    else:
+        lsh.insert(i, m)  # 没有候选，作为新簇的代表放进索引
+    mh[i] = m
+    if (i + 1) % 20000 == 0:
+        print(f&quot;  MinHash {i + 1}/{len(df)}&quot;)
+df[&quot;dup_minhash&quot;] = df.index.isin(cluster.keys())  # isin：行号在 cluster 里就是 MinHash 重复
+df[&quot;dup_of&quot;] = [cluster.get(i, -1) for i in df.index]  # dict.get(键, 默认值)：不是重复的记为 -1
+df[&quot;dup_of_doc&quot;] = [df.doc_id[j] if j &gt;= 0 else None for j in df.dup_of]  # 簇代表文档的 doc_id：行号只在内存里有意义，入湖后要靠它在 SQL 里查重复簇
+df[&quot;kept&quot;] = ~(df.dup_exact | df.dup_url | df.dup_minhash)  # | 是逐行&quot;或&quot;：三级都没命中才保留
+
+n = len(df)
+lv = [(&quot;精确去重&quot;, df.dup_exact), (&quot;URL 去重&quot;, df.dup_url), (&quot;MinHash 近似去重&quot;, df.dup_minhash)]
+for name, s in lv:
+    print(f&quot;{name:12s} 去掉 {int(s.sum()):6d} 篇（{s.mean():.2%}）&quot;)  # :12s 左对齐占 12 格；:6d 整数占 6 格；:.2% 两位小数的百分比
+print(f&quot;去重后保留 {int(df.kept.sum())}/{n} 篇&quot;)
+
+pairs = [(i, j) for i, j in cluster.items()][: args.check_pairs]  # 质量检查：取前若干对 (重复文档, 它的代表)
+jac = [len(shingles(df.text[i], args.ngram) &amp; shingles(df.text[j], args.ngram)) /
+       max(1, len(shingles(df.text[i], args.ngram) | shingles(df.text[j], args.ngram))) for i, j in pairs]  # 真实 Jaccard = 片段交集大小 / 并集大小（&amp; 和 | 是集合运算）
+if jac:
+    js = pd.Series(jac)
+    print(f&quot;抽检 {len(js)} 对：真实 Jaccard 中位数 {js.median():.2f}，&lt; 0.5 的（可能误判）占 {(js &lt; 0.5).mean():.1%}&quot;)
+    ex = [f&quot;### Jaccard={j:.2f}\nA: {df.text[a][:300]}\n\nB: {df.text[c][:300]}\n&quot; for (a, c), j in zip(pairs[:5], jac[:5])]  # 前 5 对写成样例，便于肉眼对比
+    open(os.path.join(E.STEP[&quot;03_dedup&quot;], &quot;pairs.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;# 近似重复样例\n\n&quot; + &quot;\n&quot;.join(ex))
+E.write_docs(df, &quot;03_dedup&quot;)
+if args.to_iceberg:
+    E.stats_to_iceberg(df, &quot;pretrain.docs_dedup&quot;)
+</code></pre></details>
+</section>
+
+<section id="s4">
+<h2><span class="tag">第 4 步 · 30–60 分钟</span>语言识别和质量打分：用模型补规则做不到的部分</h2>
+<div class="goal"><b>目标：</b>给每篇文档打上语言和"教育价值"分数，为第 5 步按质量分档配比做准备。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>启发式规则只能抓"格式问题"</b>，判断不了内容有没有价值。质量分类器用来补这一块。</li>
+  <li><b>FineWeb-Edu 的做法</b>：先用大模型给几十万篇网页打 0–5 分的教育价值分，再训练一个小分类器去给全量数据打分。公开报告里，筛选 edu ≥ 3 的数据训练的模型在知识类评测上明显更好。</li>
+  <li><b>分数的用法</b>：既可以做硬阈值过滤，也可以分档后按比例配比。第 5 步两种都会做。</li>
+</ul>
+<h3>三个版本，选一个运行</h3>
+<p>第 4 步有三个脚本，<b>做的事和输出完全相同</b>（都写到 <code>out/04_scored/</code>，列也一样），第 5 步不用改。区别只在并行方式：</p>
+<div class="tbl"><table>
+<thead><tr><th>版本</th><th>脚本</th><th>语言识别</th><th>质量打分</th><th>适合</th></tr></thead>
+<tbody>
+<tr><td>单机版</td><td><code>p4_score.py</code></td><td>单进程</td><td>单进程，按原顺序分批</td><td>先读懂逻辑；作为耗时基准</td></tr>
+<tr><td>多进程版</td><td><code>p4_score_parallel.py</code></td><td>多进程（<code>--workers</code>）</td><td>分词线程 + GPU 推理流水线，按长度分桶，支持断点续跑</td><td><b>单机上最快，推荐日常使用</b></td></tr>
+<tr><td>PySpark 版</td><td><code>p4_score_spark.py</code></td><td>Spark 多分区（<code>mapInPandas</code>）</td><td>默认 1 个分区（只有一块 GPU）</td><td>练 Spark 写法；数据量大到要上集群时用</td></tr>
+</tbody></table></div>
+<p class="note">建议：每个版本都先用 <code>--limit 20000</code> 跑一次，记下耗时做对比；全量只需要用其中一个版本跑一次。三个版本写的是同一个输出目录，后跑的会覆盖先跑的。</p>
+
+<h4>版本 1：单机版</h4>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p4_score.py --limit 20000
+python labs/pretrain/p4_score.py --to-iceberg</code></pre>
+<p class="expect">先 2 万篇跑通，再跑全部并入湖。只有最后一行打印"打分 N/N"的原地进度，10 万篇在 MPS 上约 30–60 分钟。</p>
+
+<h4>版本 2：多进程版（推荐）</h4>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p4_score_parallel.py --limit 20000 --workers 6
+python labs/pretrain/p4_score_parallel.py --workers 6 --fp16 --to-iceberg</code></pre>
+<p class="expect">依次打印：读取第 3 步结果 → 语言识别启动提示和每 2000 篇一行进度 → 加载质量分类器 → 每段 5000 篇的"开始"、每 10 批一行进度（含当前批 token 长度、篇/秒、队列长度）和"完成"。</p>
+<div class="tbl"><table>
+<thead><tr><th>参数</th><th>作用</th></tr></thead>
+<tbody>
+<tr><td><code>--workers 6</code></td><td>语言识别的进程数，默认 CPU 核数 −2；<code>--workers 1</code> 不起子进程，排查问题时用</td></tr>
+<tr><td><code>--fp16</code></td><td>半精度推理，更快更省显存，分数有千分位级的微小差异；报错就去掉</td></tr>
+<tr><td><code>--batch 64</code></td><td>每批篇数；显存不够或很慢时降到 32 或 16</td></tr>
+<tr><td><code>--chunk 5000</code></td><td>每打完多少篇存一次断点；中断后重新运行会跳过已完成的段</td></tr>
+<tr><td><code>--fresh</code></td><td>删掉旧断点，从头打分</td></tr>
+</tbody></table></div>
+<p class="note">多进程版建议在终端运行。在 Jupyter 里用 <code>%run p4_score_parallel.py --limit 20000 --workers 6</code> 也可以，但要先重启内核；卡住时先在 Jupyter 里点 Kernel → Interrupt，或在终端执行 <code>pkill -f p4_score</code>。</p>
+
+<h4>版本 3：PySpark 版</h4>
+<p>需要 JDK 17。环视教程第 0 步已经装过的话，跳过第一条命令：</p>
+<pre class="sh"><code>brew install openjdk@17
+echo &#x27;export JAVA_HOME=$(/usr/libexec/java_home -v 17)&#x27; &gt;&gt; ~/.zshrc
+source ~/.zshrc</code></pre>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+pip install &quot;pyspark==3.5.*&quot;
+python labs/pretrain/p4_score_spark.py --limit 20000 --workers 6
+python labs/pretrain/p4_score_spark.py --workers 6 --to-iceberg</code></pre>
+<p class="expect">依次打印：① 语言识别的篇数、分区数、耗时和语言分布表；② 质量打分的分区数、设备、耗时；最后是分档统计和总耗时。运行期间打开 <code>http://localhost:4040</code>，在 Spark UI 的 Jobs 和 Stages 页面能看到两个阶段各有几个任务、每个任务多久。</p>
+<p>对比实验：不用 GPU，改成 CPU 上 4 个分区打分，看多分区在 CPU 上能快多少：</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p4_score_spark.py --limit 20000 --device cpu --score-partitions 4</code></pre>
+<div class="tbl"><table>
+<thead><tr><th>参数</th><th>作用</th></tr></thead>
+<tbody>
+<tr><td><code>--workers 6</code></td><td>Spark 本地并行度 <code>local[6]</code>，也是语言识别的分区数</td></tr>
+<tr><td><code>--score-partitions 1</code></td><td>打分阶段的分区数；用 GPU 时保持 1，用 CPU 时可以调大</td></tr>
+<tr><td><code>--device mps|cpu</code></td><td>打分设备</td></tr>
+<tr><td><code>--arrow-batch 2000</code></td><td>每次传给 Python 的行数；内存紧张时调小</td></tr>
+<tr><td><code>--fp16</code></td><td>同多进程版</td></tr>
+</tbody></table></div>
+<p class="note">和另外两个版本的一处差别：<code>--limit</code> 是按 <code>doc_id</code> 排序后取前 N 篇（Spark 读多个文件时不保证原始顺序），所以小样本时选中的文档和另外两个版本不同；全量运行时结果一致。</p>
+
+<h3>检查第 4 步到底打了多少篇</h3>
+<p>打分表的篇数应该等于第 3 步保留的篇数。用 <code>--limit</code> 试跑后忘了跑全量，第 5 步的高质量数据池就会偏小。三种检查方法：</p>
+<pre class="sh"><code>import p_env as E
+d = E.read_docs("03_dedup", ["kept"])
+s = E.read_docs("04_scored", ["kept", "edu_int"])
+print("第 3 步保留:", int(d.kept.sum()), " 第 4 步打分:", len(s))
+print("通过语言检查:", int(s.kept.sum()), " 其中 edu≥3:", int((s.kept &amp; (s.edu_int &gt;= 3)).sum()))
+print(s[s.kept].edu_int.value_counts().sort_index())</code></pre>
+<pre class="sh"><code>-- DBeaver：两步的篇数并排看
+SELECT (SELECT count(*) FROM iceberg.pretrain.docs_dedup WHERE kept) AS dedup_kept,
+       (SELECT count(*) FROM iceberg.pretrain.docs_scored)            AS scored,
+       (SELECT count(*) FROM iceberg.pretrain.docs_scored WHERE kept AND edu_int &gt;= 3) AS edu3_docs;</code></pre>
+<p>也可以跑 dbt 的 <code>assert_scored_coverage</code>（警告级，不会让整组断言失败）。多进程版的断点目录名里也带着篇数：<code>out/04_scored/parts_n75353</code> 表示这次给 75353 篇打了分。</p>
+<h3>练习：三个版本的耗时对比</h3>
+<p>三个版本都用 <code>--limit 20000</code> 跑过后，把每次打印的耗时填进下面这张表，作为面试时讲"数据处理性能优化"和"什么场景用什么框架"的素材：</p>
+<div class="tbl"><table>
+<thead><tr><th>版本</th><th>语言识别耗时</th><th>质量打分耗时</th><th>总耗时</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>单机版</td><td></td><td></td><td></td><td>基准</td></tr>
+<tr><td>多进程版</td><td></td><td></td><td></td><td>按长度分桶通常是最大的提速来源</td></tr>
+<tr><td>多进程版 + <code>--fp16</code></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>PySpark 版（MPS，1 分区）</td><td></td><td></td><td></td><td>多了 Spark 启动和数据传输开销</td></tr>
+<tr><td>PySpark 版（CPU，4 分区）</td><td></td><td></td><td></td><td></td></tr>
+</tbody></table></div>
+<p>检查不同版本的分数是否一致：在每个版本跑完后，于 Jupyter 里执行下面这段，比较打印出的统计值。单机版和多进程版（不开 <code>--fp16</code>）应该完全一致。</p>
+<pre class="sh"><code>import p_env as E
+a = E.read_docs(&quot;04_scored&quot;)
+print(a.edu_score.describe())
+print(a.lang.value_counts().head())</code></pre>
+<pre class="sh"><code>-- 质量分和域名的关系：哪些站点的平均教育价值高
+SELECT domain, count(*) AS docs, round(avg(edu_score), 2) AS avg_edu
+FROM iceberg.pretrain.docs_scored
+WHERE kept GROUP BY domain HAVING count(*) &gt;= 20
+ORDER BY avg_edu DESC LIMIT 20;</code></pre>
+<h3>dbt 断言：第 4 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_scored</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_scored_input_is_deduped</code></td><td>打分表的每篇都来自第 3 步保留的文档</td><td>血缘核对：打分的是去重后的数据</td></tr><tr><td><code>assert_scored_edu_int_matches</code></td><td><code>edu_int</code> 等于 <code>edu_score</code> 四舍五入后截到 0–5</td><td>三个版本的脚本都要满足，换版本后可以用它核对后处理</td></tr><tr><td><code>assert_scored_kept_rule</code></td><td><code>kept</code> 只能是"英文且置信度 ≥ 0.65"</td><td>和脚本默认参数一致；改了 <code>--lang-min</code> 这里要同步改</td></tr><tr><td><code>assert_scored_english_share</code></td><td>英文占比 ≥ 90%</td><td>FineWeb 是英文语料，明显偏低说明语言识别或输入有问题</td></tr><tr><td><code>assert_scored_coverage</code></td><td>打分篇数 = 第 3 步保留篇数（<b>警告级</b>）</td><td>用 <code>--limit</code> 只打了一部分时提醒你，第 5 步的高质量数据池会偏小</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>lang_score</code> 在 [0, 1]、<code>edu_int</code> 只能是 0–5</td><td>模型输出异常时第一时间发现</td></tr></tbody></table></div>
+<p class="note">三个版本（单机、多进程、PySpark）跑完后都可以跑这组断言，确认结果合格再继续。</p><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 4
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s4&quot; &quot;source:pretrain.docs_scored&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s4/assert_scored_coverage.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 4 步：打分覆盖率——打分表的篇数应等于第 3 步保留的篇数。用 --limit 只打部分时会触发（警告，不算失败）
+{{ config(severity=&#x27;warn&#x27;) }}
+select d.kept_docs, s.scored_docs, round(100.0 * s.scored_docs / d.kept_docs, 1) as coverage_pct
+from (select count(*) as kept_docs from {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }} where kept) d
+cross join (select count(*) as scored_docs from {{ source(&#x27;pretrain&#x27;, &#x27;docs_scored&#x27;) }}) s
+where s.scored_docs &lt;&gt; d.kept_docs
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s4/assert_scored_edu_int_matches.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 4 步：edu_int 必须等于 edu_score 四舍五入后截到 [0, 5]，防止后处理写错
+select doc_id, edu_score, edu_int
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_scored&#x27;) }}
+where edu_int &lt;&gt; greatest(0, least(5, cast(round(edu_score) as integer)))
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s4/assert_scored_english_share.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 4 步：英文占比应 ≥ 90%（FineWeb 本身是英文语料，明显偏低说明语言识别或输入出了问题）
+select en_share
+from (select avg(case when lang = &#x27;en&#x27; then 1.0 else 0.0 end) as en_share from {{ source(&#x27;pretrain&#x27;, &#x27;docs_scored&#x27;) }}) t
+where en_share &lt; 0.9
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s4/assert_scored_input_is_deduped.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 4 步：打分表里的每篇文档都必须是第 3 步保留的（--limit 时只是子集，所以只检查&quot;不能多出来&quot;）
+select s.doc_id
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_scored&#x27;) }} s
+left join {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }} d on d.doc_id = s.doc_id and d.kept
+where d.doc_id is null
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s4/assert_scored_kept_rule.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 4 步：kept 只能是&quot;英文且置信度 ≥ 0.65&quot;（和脚本默认 --lang-min 一致；改了参数这里也要改）
+select doc_id, lang, lang_score, kept
+from {{ source(&#x27;pretrain&#x27;, &#x27;docs_scored&#x27;) }}
+where kept &lt;&gt; (lang = &#x27;en&#x27; and lang_score &gt;= 0.65)
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p4_score.py</code> · 完整代码（65 行）</summary><pre><code>&quot;&quot;&quot;第 4 步：语言识别 + 模型质量打分。
+
+1) 语言识别：fastText lid.176（Facebook 公开模型，首次运行下载约 130MB），保留英文且置信度 ≥ --lang-min
+2) 质量分：Hugging Face 公开的 FineWeb-Edu 分类器（HuggingFaceFW/fineweb-edu-classifier）
+   用 Llama-3-70B 给网页&quot;教育价值&quot;打 0–5 分，再蒸馏成小模型；输出一个连续分数。
+   FineWeb-Edu 用 int(round(score)) ≥ 3 作为阈值。这里把分数存下来，第 5 步按分档配比。
+在 Mac MPS 上 10 万篇大约 30–60 分钟，可以先用 --limit 20000 跑通。
+
+运行：python labs/pretrain/p4_score.py --limit 20000
+&quot;&quot;&quot;
+import argparse
+import os
+import urllib.request  # 下载 fastText 模型文件
+
+import numpy as np
+import torch
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--limit&quot;, type=int, default=0, help=&quot;只给前 N 篇打分（0=全部）&quot;)
+ap.add_argument(&quot;--lang-min&quot;, type=float, default=0.65)  # 语言识别置信度下限
+ap.add_argument(&quot;--batch&quot;, type=int, default=64)  # 打分时每批多少篇
+ap.add_argument(&quot;--to-iceberg&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+
+df = E.read_docs(&quot;03_dedup&quot;)
+df = df[df.kept].reset_index(drop=True)  # 只给去重后保留的文档打分
+if args.limit:  # 0 在判断里等于 False，表示不截断
+    df = df.iloc[: args.limit].reset_index(drop=True)
+
+import fasttext  # 1) 语言识别：fastText 是 Facebook 的轻量文本分类库
+
+lid_path = os.path.join(E.OUT, &quot;lid.176.bin&quot;)  # 能识别 176 种语言的模型
+if not os.path.isfile(lid_path):
+    print(&quot;下载 fastText 语言识别模型 …&quot;)
+    urllib.request.urlretrieve(&quot;https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin&quot;, lid_path)  # 下载到本地，下次直接用
+lid = fasttext.load_model(lid_path)
+labels, probs = lid.predict([t.replace(&quot;\n&quot;, &quot; &quot;)[:2000] for t in df.text], k=1)  # fastText 要求单行输入，所以换行换成空格；取前 2000 字符就够判断；k=1 只要最可能的一种语言
+df[&quot;lang&quot;] = [l[0].replace(&quot;__label__&quot;, &quot;&quot;) for l in labels]  # 结果形如 &quot;__label__en&quot;，去掉前缀
+df[&quot;lang_score&quot;] = [float(p[0]) for p in probs]
+print(&quot;语言分布：&quot;, df.lang.value_counts().head(5).to_dict())
+
+from transformers import AutoModelForSequenceClassification, AutoTokenizer  # 2) 教育价值分：Hugging Face 的模型加载工具
+
+name = &quot;HuggingFaceFW/fineweb-edu-classifier&quot;
+tok = AutoTokenizer.from_pretrained(name)  # 分词器：把文本转成模型能读的 token 编号
+dev = &quot;mps&quot; if torch.backends.mps.is_available() else &quot;cpu&quot;  # 有 Mac GPU 就用 MPS
+model = AutoModelForSequenceClassification.from_pretrained(name).to(dev).eval()  # 加载模型并放到设备上；eval() 切到推理模式（关闭 dropout）
+scores = []
+with torch.no_grad():  # 推理不需要算梯度，省内存、更快
+    for i in range(0, len(df), args.batch):
+        enc = tok(list(df.text[i:i + args.batch]), truncation=True, max_length=512, padding=True, return_tensors=&quot;pt&quot;).to(dev)  # 一批文本分词：超过 512 token 截断，短的补齐到同样长度，返回 PyTorch 张量
+        scores.append(model(**enc).logits.squeeze(-1).float().cpu().numpy())  # **enc 把字典展开成关键字参数；logits 是输出分数，squeeze(-1) 去掉最后一个长度为 1 的维度；cpu().numpy() 转回 numpy
+        if (i // args.batch) % 50 == 0:
+            print(f&quot;\r  打分 {min(i + args.batch, len(df))}/{len(df)}&quot;, end=&quot;&quot;)  # \r 回到行首覆盖打印，end=&quot;&quot; 不换行，形成原地刷新的进度
+print()
+df[&quot;edu_score&quot;] = np.concatenate(scores).round(3)  # 把每批结果拼成一个数组
+df[&quot;edu_int&quot;] = df.edu_score.round().clip(0, 5).astype(int)  # 四舍五入取整，clip 截到 0–5 范围
+df[&quot;kept&quot;] = (df.lang == &quot;en&quot;) &amp; (df.lang_score &gt;= args.lang_min)  # 只保留英文且置信度够高的
+print(&quot;教育价值分档（整数）：&quot;, df[df.kept].edu_int.value_counts().sort_index().to_dict())  # sort_index 按分数从小到大排列
+print(f&quot;英文且置信度≥{args.lang_min}：{int(df.kept.sum())}/{len(df)}；其中 edu≥3：{int((df.kept &amp; (df.edu_int &gt;= 3)).sum())}&quot;)
+E.write_docs(df, &quot;04_scored&quot;)
+if args.to_iceberg:
+    E.stats_to_iceberg(df, &quot;pretrain.docs_scored&quot;)
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p4_score_parallel.py</code> · 完整代码（165 行）</summary><pre><code>&quot;&quot;&quot;第 4 步（并行版）：和 p4_score.py 做同样的事、输出完全相同的列，只是更快、能断点续跑。
+
+p4 的两部分瓶颈不一样，所以用了不同的并行方式：
+  ① 语言识别（fastText）：纯 CPU 计算 → 多进程 Pool，每个进程各加载一份模型，分块并行识别
+  ② 质量打分（Transformer）：GPU（MPS）计算 → 多开进程反而会抢同一块 GPU，所以不用多进程，而是：
+     - 生产者线程负责分词（CPU），主线程负责 GPU 推理，两者同时进行（分词不再让 GPU 干等）
+     - 按文本长度排序后再分批：同一批长度接近，padding 少，GPU 少做无用功（通常是最大的提速来源）
+     - 可选半精度 --fp16：MPS 上更快、更省显存，分数和单精度有极小差异
+  ③ 断点续跑：每打完 --chunk 篇就把分数存盘，中途中断后重新运行会跳过已完成的部分
+
+运行：python labs/pretrain/p4_score_parallel.py --limit 20000 --workers 6
+      python labs/pretrain/p4_score_parallel.py --workers 6 --fp16 --to-iceberg
+      python labs/pretrain/p4_score_parallel.py --fresh                       （清掉断点，从头打分）
+&quot;&quot;&quot;
+import argparse
+import glob
+import os
+import queue  # 线程安全的队列：生产者线程放、主线程取
+import threading
+import time
+import urllib.request
+import multiprocessing as mp  # 多进程：把任务分给多个子进程并行执行
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 让子进程也能 import 同目录的 p_env、p4_workers
+import p4_workers as W  # 多进程工作函数放在独立模块里，子进程才能导入（见该文件说明）
+import p_env as E
+
+LID_URL = &quot;https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin&quot;
+CLF = &quot;HuggingFaceFW/fineweb-edu-classifier&quot;
+def detect_lang(texts, path, workers, chunk=2000):
+    &quot;&quot;&quot;多进程语言识别：texts 切成若干块，交给进程池并行处理，结果按原顺序拼回。&quot;&quot;&quot;
+    blocks = [texts[i:i + chunk] for i in range(0, len(texts), chunk)]  # 每块 2000 篇
+    langs, scores = [], []
+    if workers &lt;= 1:  # 单进程模式：不起子进程，排查问题时用
+        W.lid_init(path)
+        res = map(W.lid_chunk, blocks)
+        pool = None
+    else:
+        ctx = mp.get_context(&quot;spawn&quot;)  # 显式用 spawn：macOS 默认方式，和 torch 一起用最稳妥（fork 可能死锁）
+        pool = ctx.Pool(processes=workers, initializer=W.lid_init, initargs=(path,))  # 每个子进程启动时加载一次模型
+        res = pool.imap(W.lid_chunk, blocks)  # imap 按提交顺序返回结果，所以拼接后顺序和输入一致
+    print(f&quot;  语言识别：{len(blocks)} 块 · {workers} 个进程（子进程启动、加载模型需要几秒）&quot;, flush=True)  # flush=True：立刻输出，不等缓冲区满
+    try:
+        for n, (l, s) in enumerate(res, 1):  # enumerate(..., 1) 序号从 1 开始
+            langs += l
+            scores += s
+            print(f&quot;  语言识别 {min(n * chunk, len(texts))}/{len(texts)}&quot;, flush=True)  # 每块一行；不用 \r 原地刷新，Jupyter 和重定向到文件时都能看到
+    finally:  # 无论成功还是出错都关闭进程池，避免残留子进程
+        if pool is not None:
+            pool.close()
+            pool.join()
+    return langs, scores
+
+
+def producer(tok, texts, order, batch, q, err):
+    &quot;&quot;&quot;生产者线程：按排好的顺序分词，把 (这批的原始行号, 分词结果) 放进队列。&quot;&quot;&quot;
+    try:
+        for i in range(0, len(order), batch):
+            idx = order[i:i + batch]  # 这一批在原表里的行号
+            enc = tok([texts[j] for j in idx], truncation=True, max_length=512, padding=True, return_tensors=&quot;pt&quot;)  # 同批长度相近，padding 很少
+            q.put((idx, enc))  # 队列满了会阻塞等待，自然限制了内存占用
+    except Exception as e:  # noqa: BLE001 —— 线程里的异常不会自动传给主线程，先存起来
+        err.append(e)
+    finally:  # finally：无论成功还是出错都会执行
+        q.put(None)  # 放一个 None 作为&quot;结束&quot;信号
+
+
+def score_edu(texts, dev, batch, fp16, part_dir, chunk):
+    &quot;&quot;&quot;GPU 打分：分词和推理流水线并行，按长度分桶，按 chunk 存盘支持断点续跑。&quot;&quot;&quot;
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(CLF)  # fast 分词器底层是 Rust，分词时会释放 GIL，所以放在线程里能和主线程真正并行
+    model = AutoModelForSequenceClassification.from_pretrained(CLF).to(dev).eval()
+    if fp16:
+        model = model.half()  # 权重转成半精度
+    out = np.full(len(texts), np.nan, dtype=np.float32)  # 先全部填 NaN，打完分的位置再写入；NaN 表示&quot;还没算&quot;
+    t0, done = time.time(), 0
+    for c0 in range(0, len(texts), chunk):  # 外层按 chunk 分段：每段独立完成、独立存盘
+        part = os.path.join(part_dir, f&quot;score-{c0 // chunk:04d}.npy&quot;)
+        if os.path.isfile(part):  # 断点续跑：这一段以前算过就直接读结果
+            out[c0:c0 + chunk] = np.load(part)
+            continue
+        seg = list(range(c0, min(c0 + chunk, len(texts))))  # 这一段的行号
+        order = sorted(seg, key=lambda j: len(texts[j]))  # 按字符长度从短到长排序，字符数和 token 数大致成正比
+        q, err = queue.Queue(maxsize=8), []  # 最多缓存 8 批分词结果
+        nb = 0  # 本段已推理的批数
+        th = threading.Thread(target=producer, args=(tok, texts, order, batch, q, err), daemon=True)  # daemon=True：主程序退出时线程跟着结束
+        th.start()
+        print(f&quot;  打分：第 {c0 // chunk + 1} 段（{len(seg)} 篇）开始&quot;, flush=True)
+        with torch.no_grad():  # 推理不算梯度
+            while (item := q.get()) is not None:  # := 海象运算符：取出一项并同时判断；取到 None 说明分词结束
+                idx, enc = item
+                enc = {k: v.to(dev) for k, v in enc.items()}  # 把 input_ids、attention_mask 搬到 GPU
+                logits = model(**enc).logits.squeeze(-1).float().cpu().numpy()  # .float() 把半精度结果转回单精度再存
+                out[idx] = logits  # numpy 花式索引：按行号列表一次写回原位置，排序带来的乱序在这里还原
+                done += len(idx)
+                nb += 1
+                if nb == 1 or nb % 10 == 0:  # 第 1 批和之后每 10 批打印一次，确认没有卡住
+                    print(f&quot;    批 {nb} · 本段已完成 {min(nb * batch, len(seg))}/{len(seg)} · 当前批 token 长度 {enc[&#x27;input_ids&#x27;].shape[1]} · {done / max(1e-6, time.time() - t0):.1f} 篇/秒 · q={q.qsize()}&quot;, flush=True)  # shape[1] 是本批补齐后的长度；q 是排队等推理的批数，长期为 0 说明分词跟不上
+        th.join()  # 等生产者线程彻底结束
+        if err:
+            raise err[0]  # 把线程里的异常在主线程重新抛出
+        np.save(part, out[c0:c0 + chunk])  # 这一段算完立刻存盘
+        rate = done / max(1e-6, time.time() - t0)
+        print(f&quot;  打分 {min(c0 + chunk, len(texts))}/{len(texts)} · {rate:.0f} 篇/秒（本次运行）&quot;, flush=True)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument(&quot;--limit&quot;, type=int, default=0, help=&quot;只给前 N 篇打分（0=全部）&quot;)
+    ap.add_argument(&quot;--lang-min&quot;, type=float, default=0.65)
+    ap.add_argument(&quot;--batch&quot;, type=int, default=64)
+    ap.add_argument(&quot;--workers&quot;, type=int, default=max(1, (os.cpu_count() or 2) - 2), help=&quot;语言识别的进程数，默认 CPU 核数 −2&quot;)  # 留两个核给系统和主进程
+    ap.add_argument(&quot;--chunk&quot;, type=int, default=5000, help=&quot;每打完多少篇存一次断点&quot;)
+    ap.add_argument(&quot;--fp16&quot;, action=&quot;store_true&quot;, help=&quot;半精度推理：更快，分数有极小差异&quot;)
+    ap.add_argument(&quot;--fresh&quot;, action=&quot;store_true&quot;, help=&quot;删除旧断点，从头打分&quot;)
+    ap.add_argument(&quot;--to-iceberg&quot;, action=&quot;store_true&quot;)
+    args = ap.parse_args()
+
+    import torch
+
+    print(f&quot;读取第 3 步结果 …&quot;, flush=True)
+    df = E.read_docs(&quot;03_dedup&quot;)
+    df = df[df.kept].reset_index(drop=True)
+    if args.limit:
+        df = df.iloc[: args.limit].reset_index(drop=True)
+    part_dir = os.path.join(E.STEP[&quot;04_scored&quot;], f&quot;parts_n{len(df)}{&#x27;_fp16&#x27; if args.fp16 else &#x27;&#x27;}&quot;)  # 断点目录名带上篇数和精度，换参数不会误用旧断点
+    if args.fresh:
+        for f in glob.glob(os.path.join(part_dir, &quot;*.npy&quot;)):
+            os.remove(f)
+    os.makedirs(part_dir, exist_ok=True)
+
+    lid_path = os.path.join(E.OUT, &quot;lid.176.bin&quot;)
+    if not os.path.isfile(lid_path):
+        print(&quot;下载 fastText 语言识别模型 …&quot;)
+        urllib.request.urlretrieve(LID_URL, lid_path)
+    t = time.time()
+    lang_in = [s.replace(&quot;\n&quot;, &quot; &quot;)[:2000] for s in df.text]  # fastText 要求单行输入；只送前 2000 字符，也减少传给子进程的数据量
+    df[&quot;lang&quot;], df[&quot;lang_score&quot;] = detect_lang(lang_in, lid_path, args.workers)  # 两个返回值分别赋给两列
+    print(f&quot;① 语言识别：{len(df)} 篇 · {args.workers} 个进程 · {time.time() - t:.1f}s · 分布 {df.lang.value_counts().head(5).to_dict()}&quot;)
+
+    dev = &quot;mps&quot; if torch.backends.mps.is_available() else &quot;cpu&quot;
+    print(f&quot;加载质量分类器（首次运行需下载约 400MB）…&quot;, flush=True)
+    t = time.time()
+    df[&quot;edu_score&quot;] = score_edu(list(df.text), dev, args.batch, args.fp16, part_dir, args.chunk).round(3)
+    print(f&quot;② 质量打分：{dev}{&#x27; · fp16&#x27; if args.fp16 else &#x27;&#x27;} · {time.time() - t:.0f}s&quot;)
+
+    df[&quot;edu_int&quot;] = df.edu_score.round().clip(0, 5).astype(int)  # 和 p4_score.py 完全相同的后处理，第 5 步无需改动
+    df[&quot;kept&quot;] = (df.lang == &quot;en&quot;) &amp; (df.lang_score &gt;= args.lang_min)
+    print(&quot;教育价值分档（整数）：&quot;, df[df.kept].edu_int.value_counts().sort_index().to_dict())
+    print(f&quot;英文且置信度≥{args.lang_min}：{int(df.kept.sum())}/{len(df)}；其中 edu≥3：{int((df.kept &amp; (df.edu_int &gt;= 3)).sum())}&quot;)
+    E.write_docs(df, &quot;04_scored&quot;)
+    if args.to_iceberg:
+        E.stats_to_iceberg(df, &quot;pretrain.docs_scored&quot;)
+
+
+if __name__ == &quot;__main__&quot;:  # 必须有：spawn 方式下子进程会重新导入本文件，没有这层保护会重复执行 main
+    os.environ.setdefault(&quot;TOKENIZERS_PARALLELISM&quot;, &quot;false&quot;)  # 关掉分词器自带的多线程，避免和多进程冲突
+    mp.freeze_support()  # 打包或特殊环境下多进程的兼容写法，普通运行时不起作用
+    main()
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p4_workers.py</code> · 完整代码（22 行）</summary><pre><code>&quot;&quot;&quot;p4_score_parallel.py 的多进程工作函数，单独放在一个可导入的模块里。
+
+为什么要单独成文件：macOS 上多进程用 spawn 方式启动子进程，子进程要重新 import 函数所在的模块。
+如果函数写在用 Jupyter %run 运行的脚本里，子进程找不到它们，会反复报错、反复重启，
+主进程一直等不到结果，表现就是&quot;卡住、不打印&quot;。放进普通模块后，子进程能正常 import。
+&quot;&quot;&quot;
+_lid = None  # 每个子进程自己的 fastText 模型（全局变量在各进程里互不影响）
+
+
+def lid_init(path):  # 进程池的初始化函数：每个子进程启动时调用一次，只加载一次模型
+    global _lid  # global：在函数里给模块级变量赋值
+    import fasttext
+
+    _lid = fasttext.load_model(path)
+
+
+def lid_chunk(texts):  # 子进程里执行：识别一块文本的语言
+    try:
+        labels, probs = _lid.predict(texts, k=1)  # k=1 只要最可能的一种语言
+    except ValueError:  # fasttext 0.9 与 numpy 2 不兼容会报 &quot;Unable to avoid copy&quot;，改调底层接口
+        labels, probs = _lid.f.multilinePredict(texts, 1, 0.0, &quot;strict&quot;)  # 底层 C++ 接口：返回同样的 (标签列表, 概率列表)
+    return [l[0].replace(&quot;__label__&quot;, &quot;&quot;) for l in labels], [float(p[0]) for p in probs]
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p4_score_spark.py</code> · 完整代码（152 行）</summary><pre><code>&quot;&quot;&quot;第 4 步（PySpark 版）：和 p4_score.py 做同样的事、输出相同的列，用 Spark 本地模式并行。
+
+结构和企业集群上的写法一致，只是这里 master 是 local[N]（一台机器上 N 个并行任务）：
+  ① 语言识别（CPU）：repartition 成 --workers 个分区，mapInPandas 让每个分区加载一次 fastText、按批识别 → 多核并行
+  ② 质量打分（GPU）：coalesce 成 --score-partitions 个分区（默认 1），同样用 mapInPandas，每个分区加载一次模型；
+     分区内按长度排序再分批（和单机并行版相同的提速技巧）。默认只开 1 个分区是因为 Mac 只有一块 GPU，
+     多个 Python 工作进程同时占用 MPS 会抢显存、反而变慢——这正是&quot;单机上 Spark 不如专用写法&quot;的原因
+  ③ Spark 结果先写到临时目录，再转成和其它步骤一样的 docs-*.parquet 分片，第 5 步无需改动
+与原版的区别：--limit 按 doc_id 排序后取前 N 篇（Spark 读多个文件时不保证原始顺序），所以小样本时和原版选中的文档不同；全量运行时结果一致。
+
+运行（需要 JDK 17：brew install openjdk@17，并设置 JAVA_HOME）：
+  python labs/pretrain/p4_score_spark.py --limit 20000 --workers 6
+  python labs/pretrain/p4_score_spark.py --workers 6 --to-iceberg
+  python labs/pretrain/p4_score_spark.py --limit 20000 --device cpu --score-partitions 4   （不用 GPU，CPU 上多分区打分，可对比）
+运行期间打开 http://localhost:4040 查看 Spark UI：两个阶段的任务数、每个任务耗时。
+&quot;&quot;&quot;
+import argparse
+import glob
+import os
+import shutil
+import sys
+import time
+import urllib.request
+
+LID_URL = &quot;https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin&quot;
+CLF = &quot;HuggingFaceFW/fineweb-edu-classifier&quot;
+
+
+def make_lang_fn(lid_path):
+    &quot;&quot;&quot;返回给 mapInPandas 用的函数。用闭包把模型路径带进去，工作进程里不需要 import p_env。&quot;&quot;&quot;
+
+    def lang_fn(batches):  # batches：这个分区的数据，按 Arrow 批次切成多个 pandas DataFrame 依次传入（迭代器）
+        import fasttext  # 在工作进程里导入，driver 进程不加载模型
+
+        model = fasttext.load_model(lid_path)  # 每个分区只加载一次，然后处理这个分区的所有批次
+        for pdf in batches:  # pdf 是一个普通的 pandas DataFrame
+            texts = [t.replace(&quot;\n&quot;, &quot; &quot;)[:2000] for t in pdf[&quot;text&quot;]]  # fastText 要求单行输入
+            try:
+                labels, probs = model.predict(texts, k=1)
+            except ValueError:  # fasttext 0.9 与 numpy 2 不兼容时报 &quot;Unable to avoid copy&quot;，改调底层接口
+                labels, probs = model.f.multilinePredict(texts, 1, 0.0, &quot;strict&quot;)
+            pdf[&quot;lang&quot;] = [l[0].replace(&quot;__label__&quot;, &quot;&quot;) for l in labels]
+            pdf[&quot;lang_score&quot;] = [float(p[0]) for p in probs]
+            yield pdf  # yield：每处理完一批就交还给 Spark，不需要把整个分区攒在内存里
+
+    return lang_fn
+
+
+def make_score_fn(device, batch, fp16):
+    &quot;&quot;&quot;返回打分用的 mapInPandas 函数：分区内按长度排序分批，推理后按原顺序写回。&quot;&quot;&quot;
+
+    def score_fn(batches):
+        import numpy as np
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        dev = device if device != &quot;mps&quot; or torch.backends.mps.is_available() else &quot;cpu&quot;  # 请求 mps 但不可用时退回 cpu
+        tok = AutoTokenizer.from_pretrained(CLF)
+        model = AutoModelForSequenceClassification.from_pretrained(CLF).to(dev).eval()
+        if fp16:
+            model = model.half()
+        for pdf in batches:
+            texts = list(pdf[&quot;text&quot;])
+            out = np.zeros(len(texts), dtype=np.float32)
+            order = sorted(range(len(texts)), key=lambda j: len(texts[j]))  # 按长度排序，同批长度接近、padding 少
+            with torch.no_grad():
+                for i in range(0, len(order), batch):
+                    idx = order[i:i + batch]
+                    enc = tok([texts[j] for j in idx], truncation=True, max_length=512, padding=True, return_tensors=&quot;pt&quot;).to(dev)
+                    out[idx] = model(**enc).logits.squeeze(-1).float().cpu().numpy()  # 花式索引按原位置写回，抵消排序造成的乱序
+            pdf[&quot;edu_score&quot;] = out.round(3).astype(&quot;float64&quot;)
+            yield pdf
+
+    return score_fn
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument(&quot;--limit&quot;, type=int, default=0, help=&quot;按 doc_id 排序取前 N 篇（0=全部）&quot;)
+    ap.add_argument(&quot;--lang-min&quot;, type=float, default=0.65)
+    ap.add_argument(&quot;--batch&quot;, type=int, default=64, help=&quot;打分时每个推理批次的篇数&quot;)
+    ap.add_argument(&quot;--workers&quot;, type=int, default=max(1, (os.cpu_count() or 2) - 2), help=&quot;Spark 本地并行度，也是语言识别的分区数&quot;)
+    ap.add_argument(&quot;--score-partitions&quot;, type=int, default=1, help=&quot;打分阶段的分区数；用 GPU 时保持 1&quot;)
+    ap.add_argument(&quot;--device&quot;, default=&quot;mps&quot;, choices=[&quot;mps&quot;, &quot;cpu&quot;])
+    ap.add_argument(&quot;--fp16&quot;, action=&quot;store_true&quot;)
+    ap.add_argument(&quot;--arrow-batch&quot;, type=int, default=2000, help=&quot;每个 Arrow 批次的行数，也就是 mapInPandas 每次拿到的行数&quot;)
+    ap.add_argument(&quot;--to-iceberg&quot;, action=&quot;store_true&quot;)
+    args = ap.parse_args()
+
+    import p_env as E
+
+    os.environ.setdefault(&quot;PYSPARK_PYTHON&quot;, sys.executable)  # 让 Spark 的 Python 工作进程也用当前虚拟环境，否则可能找不到 torch、fasttext
+    os.environ.setdefault(&quot;PYSPARK_DRIVER_PYTHON&quot;, sys.executable)
+    os.environ.setdefault(&quot;OBJC_DISABLE_INITIALIZE_FORK_SAFETY&quot;, &quot;YES&quot;)  # macOS 上 Spark 用 fork 启动工作进程，不设这个可能在加载 torch 时崩溃
+    os.environ.setdefault(&quot;TOKENIZERS_PARALLELISM&quot;, &quot;false&quot;)  # 分词器在 fork 出来的进程里自带多线程会刷警告，这里关掉
+
+    lid_path = os.path.join(E.OUT, &quot;lid.176.bin&quot;)
+    if not os.path.isfile(lid_path):
+        print(&quot;下载 fastText 语言识别模型 …&quot;)
+        urllib.request.urlretrieve(LID_URL, lid_path)
+
+    from pyspark.sql import SparkSession, functions as F
+    from pyspark.sql.types import DoubleType, StringType, StructField, StructType
+
+    spark = (SparkSession.builder.master(f&quot;local[{args.workers}]&quot;).appName(&quot;p4_score_spark&quot;)  # local[N]：本机 N 个并行任务
+             .config(&quot;spark.driver.memory&quot;, &quot;8g&quot;)  # 本地模式下 driver 和 executor 是同一个 JVM，内存都从这里分配
+             .config(&quot;spark.sql.execution.arrow.maxRecordsPerBatch&quot;, args.arrow_batch)  # 控制每次传给 Python 的行数
+             .config(&quot;spark.python.worker.reuse&quot;, &quot;true&quot;)  # 复用 Python 工作进程，避免每个任务都重新启动
+             .config(&quot;spark.sql.shuffle.partitions&quot;, args.workers)
+             .getOrCreate())
+    spark.sparkContext.setLogLevel(&quot;WARN&quot;)  # 只显示警告和错误，日志不刷屏
+
+    src = sorted(glob.glob(os.path.join(E.STEP[&quot;03_dedup&quot;], &quot;docs-*.parquet&quot;)))
+    if not src:
+        raise SystemExit(&quot;03_dedup 里没有数据，先运行第 3 步&quot;)
+    df = spark.read.parquet(*src).filter(F.col(&quot;kept&quot;))  # *src 把文件列表展开成多个参数；只处理去重后保留的文档
+    if args.limit:
+        df = df.orderBy(&quot;doc_id&quot;).limit(args.limit)  # 排序后取前 N 篇，保证每次取到同一批
+    df = df.drop(&quot;kept&quot;)  # kept 在本步会重新计算，先去掉旧的
+
+    t0 = time.time()  # ① 语言识别
+    lang_schema = StructType(df.schema.fields + [StructField(&quot;lang&quot;, StringType()), StructField(&quot;lang_score&quot;, DoubleType())])  # mapInPandas 必须提前声明输出结构：原有列 + 两个新列
+    df_l = df.repartition(args.workers).mapInPandas(make_lang_fn(lid_path), schema=lang_schema).cache()  # repartition 切成 workers 份并行；cache 把结果留在内存，下一阶段不用重算
+    n = df_l.count()  # Spark 是惰性执行的，count 这个&quot;动作&quot;才会真正触发计算
+    print(f&quot;① 语言识别：{n} 篇 · {args.workers} 个分区 · {time.time() - t0:.1f}s&quot;)
+    df_l.groupBy(&quot;lang&quot;).count().orderBy(F.desc(&quot;count&quot;)).show(5)
+
+    t1 = time.time()  # ② 质量打分
+    score_schema = StructType(df_l.schema.fields + [StructField(&quot;edu_score&quot;, DoubleType())])
+    df_s = df_l.coalesce(args.score_partitions).mapInPandas(make_score_fn(args.device, args.batch, args.fp16), schema=score_schema)  # coalesce 合并分区但不做 shuffle，比 repartition 便宜
+    tmp = os.path.join(E.STEP[&quot;04_scored&quot;], &quot;_spark_out&quot;)
+    shutil.rmtree(tmp, ignore_errors=True)  # 删掉上次的临时输出
+    df_s.write.mode(&quot;overwrite&quot;).parquet(tmp)  # 写文件是&quot;动作&quot;，这一步才真正执行打分
+    print(f&quot;② 质量打分：{args.score_partitions} 个分区 · {args.device}{&#x27; · fp16&#x27; if args.fp16 else &#x27;&#x27;} · {time.time() - t1:.0f}s&quot;)
+    spark.stop()
+
+    import pandas as pd  # ③ 转回和其它步骤一致的分片格式，后处理与 p4_score.py 完全相同
+
+    out = pd.read_parquet(tmp).sort_values(&quot;doc_id&quot;).reset_index(drop=True)  # 读整个目录下的 part 文件；按 doc_id 排序让结果顺序固定
+    out[&quot;edu_int&quot;] = out.edu_score.round().clip(0, 5).astype(int)
+    out[&quot;kept&quot;] = (out.lang == &quot;en&quot;) &amp; (out.lang_score &gt;= args.lang_min)
+    print(&quot;教育价值分档（整数）：&quot;, out[out.kept].edu_int.value_counts().sort_index().to_dict())
+    print(f&quot;英文且置信度≥{args.lang_min}：{int(out.kept.sum())}/{len(out)}；其中 edu≥3：{int((out.kept &amp; (out.edu_int &gt;= 3)).sum())}&quot;)
+    E.write_docs(out, &quot;04_scored&quot;)
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(f&quot;总耗时 {time.time() - t0:.0f}s&quot;)
+    if args.to_iceberg:
+        E.stats_to_iceberg(out, &quot;pretrain.docs_scored&quot;)
+
+
+if __name__ == &quot;__main__&quot;:  # Spark 工作进程会反序列化本文件里的函数；加这层保护，避免它们重复执行 main
+    main()
+</code></pre></details>
+</section>
+
+<section id="s5">
+<h2><span class="tag">第 5 步 · 约 15 分钟</span>配比：每个方案同样多的 token，只换数据</h2>
+<div class="goal"><b>目标：</b>产出 5 份训练集，token 数完全相同，每份附数据卡片，第 7 步拿来做公平对比。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>为什么要固定 token 数</b>：过滤会让数据变少。如果直接比较"过滤前训练 10 亿 token"和"过滤后训练 5 亿 token"，差异分不清来自数据质量还是数据量。固定 token 预算，才能单独看数据质量的影响。</li>
+  <li><b>数据卡片</b>：记录方案名、筛选条件、文档数、token 数、实际配比、文档 ID 指纹。任何人拿到卡片都能复现这份训练集。</li>
+</ul>
+<div class="tbl"><table>
+<thead><tr><th>方案</th><th>数据来源</th><th>想回答的问题</th></tr></thead>
+<tbody>
+<tr><td><code>raw</code></td><td>原始文档</td><td>基线</td></tr>
+<tr><td><code>heuristic</code></td><td>启发式过滤后</td><td>规则过滤有没有用</td></tr>
+<tr><td><code>dedup</code></td><td>过滤 + 去重</td><td>去重有没有额外收益</td></tr>
+<tr><td><code>edu3</code></td><td>再加 edu ≥ 3</td><td>质量分硬过滤效果如何</td></tr>
+<tr><td><code>mix_edu</code></td><td>按质量分档 60 / 30 / 10 配比</td><td>配比比硬过滤更好还是更差</td></tr>
+</tbody></table></div>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p5_mix.py --tokens 5000000
+cat labs/pretrain/out/05_mix/edu3/card.json</code></pre>
+<p class="expect">预期：每个方案一行：文档数、token 数（都是 20,000,000）、指纹。token 数相同时，平均越长的方案用到的文档越少：高质量文档通常更长，所以 <code>edu3</code> 用到的文档数一般<b>少于</b> <code>raw</code>（实测 500 万 token 时，<code>edu3</code> 约 1100 token/篇，<code>raw</code> 约 700 token/篇）。另外 edu ≥ 3 的文档只占约 6%，数据池很小，预算设大了会出现"可用 token 不足"的警告——这时降低 <code>--tokens</code>（脚本会提示所有方案都能满足的最大预算），或者增大第 1 步的 <code>--n</code>。最后打印固定验证集的 token 数。</p>
+<h3>dbt 断言：第 5 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>mix_cards</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_mix_equal_tokens</code></td><td>所有方案的 token 数相同</td><td>第 7 步"只换数据"对比公平的前提</td></tr><tr><td><code>assert_mix_share_deviation</code></td><td>分档配比的实际比例与目标比例偏差 ≤ 2 个百分点</td><td>配比是数据策略的一部分，偏差太大说明某一档数据不够</td></tr><tr><td><code>assert_mix_docs_source_valid</code></td><td>每个方案只用它声称的来源，比如 <code>edu3</code> 只能用 edu ≥ 3 且通过语言检查的文档</td><td>防止筛选条件写错，卡片描述和实际数据对不上</td></tr><tr><td><code>assert_mix_no_heldout_leak</code></td><td>训练文档的正文不能和固定验证集相同</td><td><code>p5_mix.py</code> 已按 sha1 剔除，这里做独立核对</td></tr><tr><td><code>assert_mix_cards_match_docs</code></td><td>卡片里的文档数等于实际文档数</td><td>数据卡片是复现依据，必须和数据一致</td></tr><tr><td><code>assert_mix_bucket_sufficient</code></td><td>每个方案的 token 数达到所有方案的最大值，并给出差额</td><td>直接指出是哪个方案数据池不够、差多少</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>recipe</code> 唯一、<code>doc_ids_sha1</code> 非空</td><td>方案名和指纹是第 7 步追溯数据的依据</td></tr></tbody></table></div>
+<p class="note">第 5 步的断言要跨表关联第 1–4 步的表，所以这里同步 1–5 步。<code>p5_mix.py</code> 这次改了两处：剔除和验证集正文相同的文档；数据卡片里多记一项目标配比 <code>mix_target</code>。<b>旧版本跑出的结果要重跑一次第 5 步</b>，否则配比偏差断言会因为缺少目标比例而失败。</p><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 1,2,3,4,5
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s5&quot; &quot;source:pretrain.mix_cards&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s5/assert_mix_bucket_sufficient.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 5 步：每个方案的 token 数必须达到所有方案中的最大值——某个方案&quot;数据池不够、被迫少取&quot;时在这里暴露，并给出差额
+select recipe, tokens, max_tokens, max_tokens - tokens as short_by
+from (select recipe, tokens, max(tokens) over () as max_tokens from {{ source(&#x27;pretrain&#x27;, &#x27;mix_cards&#x27;) }}) t
+where tokens &lt; max_tokens
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s5/assert_mix_cards_match_docs.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 5 步：数据卡片里写的文档数，必须等于 mix_docs 里该方案的实际行数
+select c.recipe, c.docs as card_docs, count(m.doc_id) as actual_docs
+from {{ source(&#x27;pretrain&#x27;, &#x27;mix_cards&#x27;) }} c
+left join {{ source(&#x27;pretrain&#x27;, &#x27;mix_docs&#x27;) }} m on m.recipe = c.recipe
+group by c.recipe, c.docs
+having c.docs &lt;&gt; count(m.doc_id)
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s5/assert_mix_docs_source_valid.sql</code> · 完整代码（13 行）</summary><pre><code>-- 第 5 步：每个方案只能用&quot;它声称的来源&quot;里的文档（例如 edu3 只能用 edu ≥ 3 且通过语言检查的）
+with m as (select recipe, doc_id from {{ source(&#x27;pretrain&#x27;, &#x27;mix_docs&#x27;) }})
+select m.recipe, m.doc_id
+from m
+left join {{ source(&#x27;pretrain&#x27;, &#x27;docs_raw&#x27;) }}      r on r.doc_id = m.doc_id
+left join {{ source(&#x27;pretrain&#x27;, &#x27;docs_filtered&#x27;) }} f on f.doc_id = m.doc_id
+left join {{ source(&#x27;pretrain&#x27;, &#x27;docs_dedup&#x27;) }}    d on d.doc_id = m.doc_id
+left join {{ source(&#x27;pretrain&#x27;, &#x27;docs_scored&#x27;) }}   s on s.doc_id = m.doc_id
+where (m.recipe = &#x27;raw&#x27;       and r.doc_id is null)
+   or (m.recipe = &#x27;heuristic&#x27; and coalesce(f.kept, false) = false)
+   or (m.recipe = &#x27;dedup&#x27;     and coalesce(d.kept, false) = false)
+   or (m.recipe = &#x27;edu3&#x27;      and not (coalesce(s.kept, false) and s.edu_int &gt;= 3))
+   or (m.recipe = &#x27;mix_edu&#x27;   and coalesce(s.kept, false) = false)
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s5/assert_mix_equal_tokens.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 5 步：所有配比方案的 token 数必须相同——这是第 7 步&quot;只换数据&quot;对比公平的前提
+select min(tokens) as min_tokens, max(tokens) as max_tokens, count(*) as recipes
+from {{ source(&#x27;pretrain&#x27;, &#x27;mix_cards&#x27;) }}
+having min(tokens) &lt;&gt; max(tokens)
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s5/assert_mix_no_heldout_leak.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 5 步：任何方案的训练文档都不能和固定验证集正文相同（p5_mix.py 已按 sha1 剔除，这里核对）
+select m.recipe, m.doc_id
+from {{ source(&#x27;pretrain&#x27;, &#x27;mix_docs&#x27;) }} m
+join {{ source(&#x27;pretrain&#x27;, &#x27;docs_raw&#x27;) }} r on r.doc_id = m.doc_id
+join {{ source(&#x27;pretrain&#x27;, &#x27;heldout_val&#x27;) }} v on v.sha1 = r.sha1
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s5/assert_mix_share_deviation.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 5 步：分档配比的实际比例和目标比例偏差不能超过 2 个百分点
+select recipe, bucket, target, actual, abs(actual - target) as deviation
+from {{ source(&#x27;pretrain&#x27;, &#x27;mix_shares&#x27;) }}
+where target is null or abs(actual - target) &gt; 0.02
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p5_mix.py</code> · 完整代码（104 行）</summary><pre><code>&quot;&quot;&quot;第 5 步：配比方案 → 定量 token 的训练集（GPT-2 分词，写成 uint16 .bin）+ 数据卡片。
+
+为了让第 7 步的对比公平，所有方案取&quot;同样多的 token&quot;（默认 2000 万），只改变数据来源和筛选方式：
+  raw            第 1 步的原始文档（随机抽）
+  heuristic      第 2 步启发式过滤后
+  dedup          第 2+3 步：过滤 + 去重
+  edu3           第 2+3+4 步：再加 edu ≥ 3
+  mix_edu        分档配比：edu≥3 占 60%、edu=2 占 30%、edu≤1 占 10%（演示&quot;质量分档配比&quot;）
+每个方案输出：out/05_mix/&lt;方案&gt;/train.bin、card.json（来源步骤、筛选条件、文档数、token 数、配比实际值、源数据指纹）
+
+运行：python labs/pretrain/p5_mix.py --tokens 20000000
+      python labs/pretrain/p5_mix.py --tokens 20000000 --recipes raw,dedup,edu3
+&quot;&quot;&quot;
+import argparse
+import hashlib
+import json
+import os
+
+import numpy as np
+import pandas as pd
+import tiktoken  # OpenAI 的分词库，这里用 GPT-2 词表
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--tokens&quot;, type=int, default=20_000_000)  # 每个方案的 token 预算；数字里的 _ 只是分隔符，等于 20000000
+ap.add_argument(&quot;--recipes&quot;, default=&quot;raw,heuristic,dedup,edu3,mix_edu&quot;)
+ap.add_argument(&quot;--seed&quot;, type=int, default=42)
+args = ap.parse_args()
+enc = tiktoken.get_encoding(&quot;gpt2&quot;)  # GPT-2 分词器，词表约 5 万
+EOT = enc.eot_token  # &quot;文档结束&quot;符号的编号，拼接文档时插在两篇之间
+VAL_SHA1 = set(pd.read_parquet(os.path.join(E.STEP[&quot;01_raw&quot;], &quot;heldout_val.parquet&quot;), columns=[&quot;sha1&quot;]).sha1)  # 固定验证集的正文指纹：每个方案都剔除和它完全相同的文档，防止泄漏（dbt 第 5 步断言会检查）
+EXC_PATH = os.path.join(E.STEP[&quot;06_decontam&quot;], &quot;exclude_doc_ids.parquet&quot;)  # 第 6 步判为污染的文档名单
+EXCLUDE = set(pd.read_parquet(EXC_PATH).doc_id) if os.path.isfile(EXC_PATH) else set()  # 没跑过第 6 步时为空集合
+if EXCLUDE:
+    print(f&quot;剔除第 6 步判为污染的文档 {len(EXCLUDE)} 篇&quot;)
+
+
+def take(df, n_tokens, seed, tag):
+    &quot;&quot;&quot;随机打乱后逐篇累加，直到 token 数够为止；返回 (token 数组, 用到的 doc_id)。&quot;&quot;&quot;
+    df = df[~df.sha1.isin(VAL_SHA1) &amp; ~df.doc_id.isin(EXCLUDE)].sample(frac=1, random_state=seed)  # 先剔除和验证集正文完全相同的、以及第 6 步判为污染的文档（~ 取反），再随机打乱（frac=1 抽取全部行）
+    out, ids, total = [], [], 0
+    for doc_id, t in zip(df.doc_id, df.text):
+        x = enc.encode_ordinary(t) + [EOT]  # encode_ordinary 把文本转成 token 编号（不解析特殊符号）；末尾加文档结束符
+        out.append(x)
+        ids.append(doc_id)
+        total += len(x)
+        if total &gt;= n_tokens:
+            break
+    if total &lt; n_tokens:
+        print(f&quot;  ⚠ {tag} 可用 token 只有 {total:,}，不足 {n_tokens:,}（数据池太小，增大第 1 步 --n）&quot;)  # :, 加千分位逗号
+    return np.concatenate(out)[:n_tokens].astype(np.uint16), ids  # 拼成一个长数组并截到正好 n_tokens；uint16 能存 0–65535，够放 GPT-2 词表，比 int64 省 4 倍空间
+
+
+raw = E.read_docs(&quot;01_raw&quot;)
+filt = E.read_docs(&quot;02_filtered&quot;)
+dd = E.read_docs(&quot;03_dedup&quot;)
+sc = E.read_docs(&quot;04_scored&quot;)
+pools = {  # 方案名 → (说明, 文档池)
+    &quot;raw&quot;: (&quot;01_raw 随机&quot;, raw),
+    &quot;heuristic&quot;: (&quot;02 启发式过滤后&quot;, filt[filt.kept]),
+    &quot;dedup&quot;: (&quot;02+03 过滤+去重&quot;, dd[dd.kept]),
+    &quot;edu3&quot;: (&quot;02+03+04 edu≥3&quot;, sc[sc.kept &amp; (sc.edu_int &gt;= 3)]),
+}
+for name in args.recipes.split(&quot;,&quot;):  # &quot;raw,dedup&quot; → [&quot;raw&quot;, &quot;dedup&quot;]
+    d = os.path.join(E.STEP[&quot;05_mix&quot;], name)
+    os.makedirs(d, exist_ok=True)
+    if name == &quot;mix_edu&quot;:  # 分档配比：每档按比例分配 token，最后拼在一起
+        base = sc[sc.kept]
+        buckets = ((&quot;edu&gt;=3&quot;, base.edu_int &gt;= 3, 0.6), (&quot;edu=2&quot;, base.edu_int == 2, 0.3), (&quot;edu&lt;=1&quot;, base.edu_int &lt;= 1, 0.1))  # 每档：(名字, 筛选条件, 占比)
+        got = {tag: len(take(base[cond], int(args.tokens * share), args.seed, tag)[0]) for tag, cond, share in buckets}  # 第一遍：每档按目标量取，看各档实际够不够
+        scale = min(1.0, *(got[tag] / (args.tokens * share) for tag, _, share in buckets))  # 最紧缺那一档能满足的比例；* 把生成器展开成 min 的多个参数
+        if scale &lt; 1:
+            print(f&quot;  ⚠ mix_edu：最紧缺的档只够目标的 {scale:.1%}，整体按比例缩到 {int(args.tokens * scale):,} token，保持 60/30/10 不变&quot;)
+        parts, ids, actual, target = [], [], {}, {}
+        for tag, cond, share in buckets:  # 第二遍：按缩放后的总量取（同一个种子，取到的是第一遍的前缀）
+            x, i = take(base[cond], int(args.tokens * scale * share), args.seed, tag)
+            parts.append(x)
+            ids += i  # 列表 += 列表 等于 extend，把这一档的文档 ID 追加进去
+            actual[tag] = len(x)
+            target[tag] = share  # 记下目标比例，写进数据卡片供 dbt 核对偏差
+        arr = np.concatenate(parts)
+        desc = &quot;分档配比 60/30/10&quot;
+        mix = {k: round(v / len(arr), 3) for k, v in actual.items()}  # 实际配比 = 各档 token 数 / 总 token 数
+    else:
+        desc, pool = pools[name]
+        arr, ids = take(pool, args.tokens, args.seed, name)
+        mix, target = None, None
+    arr.tofile(os.path.join(d, &quot;train.bin&quot;))  # tofile 把数组的原始字节直接写进文件，第 7 步用 np.memmap 读回
+    card = {&quot;recipe&quot;: name, &quot;description&quot;: desc, &quot;tokens&quot;: int(len(arr)), &quot;docs&quot;: len(ids), &quot;seed&quot;: args.seed,
+            &quot;tokenizer&quot;: &quot;gpt2&quot;, &quot;mix_actual&quot;: mix, &quot;mix_target&quot;: target, &quot;doc_ids_sha1&quot;: hashlib.sha1(&quot;,&quot;.join(sorted(ids)).encode()).hexdigest()[:16]}  # 文档 ID 排序后拼接再哈希，作为这份训练集的指纹
+    json.dump(card, open(os.path.join(d, &quot;card.json&quot;), &quot;w&quot;), ensure_ascii=False, indent=2)  # ensure_ascii=False 让中文原样保存；indent=2 缩进便于阅读
+    pd.Series(ids, name=&quot;doc_id&quot;).to_frame().to_parquet(os.path.join(d, &quot;doc_ids.parquet&quot;), index=False)  # 保存用到的文档 ID，第 6 步去污染要用
+    print(f&quot;{name:10s} {desc:18s} 文档 {len(ids):6d} · token {len(arr):,} · 指纹 {card[&#x27;doc_ids_sha1&#x27;]}&quot;)
+
+cards = [json.load(open(os.path.join(E.STEP[&quot;05_mix&quot;], n, &quot;card.json&quot;))) for n in args.recipes.split(&quot;,&quot;)]
+low = min(c[&quot;tokens&quot;] for c in cards)
+if low &lt; args.tokens:  # 有方案没取够：第 7 步要求 token 数相同，给出能让所有方案都满足的预算
+    print(f&quot;\n⚠ 有方案的 token 不足 {args.tokens:,}，不满足第 7 步的公平对比条件（dbt 的 assert_mix_equal_tokens 会失败）。&quot;)
+    print(f&quot;  所有方案都能满足的最大预算约为 {low:,}：python labs/pretrain/p5_mix.py --tokens {low // 1_000_000 * 1_000_000}&quot;)  # // 向下取整到百万
+val = pd.read_parquet(os.path.join(E.STEP[&quot;01_raw&quot;], &quot;heldout_val.parquet&quot;))  # 固定验证集也提前分词，第 7 步统一使用
+v = np.concatenate([enc.encode_ordinary(t) + [EOT] for t in val.text]).astype(np.uint16)
+v.tofile(os.path.join(E.STEP[&quot;05_mix&quot;], &quot;val.bin&quot;))
+print(f&quot;固定验证集：{len(val)} 篇 · {len(v):,} token&quot;)
+</code></pre></details>
+</section>
+
+<section id="s6">
+<h2><span class="tag">第 6 步 · 约 10 分钟</span>去污染：按覆盖率判断训练数据里有没有评测题和验证集</h2>
+<div class="goal"><b>目标：</b>检查各方案的训练文档和公开评测集、固定验证集之间的重叠，判出真正重复的文档，交给第 5 步剔除，再复查到 0。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>为什么用 13-gram</b>：连续 13 个词完全相同，几乎不可能是巧合。GPT-3 和多篇 Llama 系列技术报告都用过类似口径。</li>
+  <li><b>两种污染</b>：训练集包含公开评测题，会让评测分数虚高；训练集和固定验证集重叠，会让第 7 步的验证 loss 偏低。</li>
+  <li><b>为什么不看命中个数</b>：一段 100 词的页脚就能切出约 88 个 13-gram。同一个网站的两篇文章只要共用页脚、免责声明、隐私政策，命中数就很高，但内容不同。第一版按命中个数判断时，抽检的前 20 篇几乎全是这种情况。</li>
+  <li><b>覆盖率口径</b>：对每一对"训练文档 d、目标样本 v"（v 是评测题或验证集文档），算两个比例：
+    <ul>
+      <li><code>cov_target</code> = 共享 13-gram 数 ÷ v 的 13-gram 数：v 有多大比例出现在 d 里（题目被"抄"了多少）</li>
+      <li><code>cov_train</code> = 共享 13-gram 数 ÷ d 的 13-gram 数：d 有多大比例来自 v（d 是不是 v 的转载）</li>
+    </ul>
+    取两者较大的作为覆盖率，默认 ≥ 0.5 才判为污染。页脚只占页面一小部分，两个比例都低；同一篇文章的转载、改版会覆盖大半。</li>
+  <li><b>和第 5 步的分工</b>：第 5 步按正文指纹剔除"完全相同"的文档；第 6 步找"大部分相同"的转载和改版。</li>
+</ul>
+<h3>运行：先检查，再剔除，再复查</h3>
+<p>第一次换成覆盖率口径时加 <code>--fresh-exclude</code>，清掉旧口径累积的剔除名单（旧名单里大多是误判的页脚文档）：</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p6_decontam.py --fresh-exclude
+open labs/pretrain/out/06_decontam/review.md</code></pre>
+<p class="expect">预期：先列出每个评测集的条数和索引规模；再打印"判为污染 N 篇 · 低覆盖的共享（不剔除）M 篇"——M 就是只共用页脚这类片段的文档，通常远多于 N；然后每个方案一行；最后写出剔除名单和抽检文件。</p>
+<h3>怎么看 review.md</h3>
+<p>每节是一对"训练文档、目标样本"，按覆盖率从高到低排列，标题里有覆盖率和两个比例，下面并排放着两段正文的开头：</p>
+<ul>
+  <li><b>两段讲的是同一件事</b>（同一篇新闻、同一篇文章的不同版本）→ 真重复，应该剔除。</li>
+  <li><b>两段讲的是不同的事</b>，只是来自同一网站 → 阈值太松，调高 <code>--threshold</code>。</li>
+  <li>看 <code>cov_target</code> 和 <code>cov_train</code> 哪个高：<code>cov_target</code> 高说明训练文档包含了目标样本的大部分内容（比如完整转载了某道题）；<code>cov_train</code> 高说明训练文档本身很短，大半内容来自目标样本。</li>
+</ul>
+<p>确认后剔除并复查：</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p5_mix.py --tokens 5000000
+python labs/pretrain/p6_decontam.py</code></pre>
+<p class="expect">预期：第 5 步开头打印"剔除第 6 步判为污染的文档 N 篇"，各方案的指纹会变；第二次跑第 6 步（这次不加 <code>--fresh-exclude</code>），所有方案的污染数应为 0。还有的话，是剔除后补进来的新文档也撞上了，再重复一轮即可。</p>
+<h3>调阈值</h3>
+<div class="tbl"><table>
+<thead><tr><th>参数</th><th>默认</th><th>调大</th><th>调小</th></tr></thead>
+<tbody>
+<tr><td><code>--threshold</code></td><td class="num">0.5</td><td>只剔除大部分重复的，误删少</td><td>更严格，部分重复也剔除</td></tr>
+<tr><td><code>--min-grams</code></td><td class="num">5</td><td>短样本不参与"被覆盖"判断，避免一句话的短题被偶然撞上</td><td>短样本也参与</td></tr>
+</tbody></table></div>
+<h3>练习：两种口径的对比</h3>
+<p>第一版按命中个数判出 62 篇污染。改成覆盖率口径后，把新数字记下来，就是一条可以写进数据策略报告的发现："按命中个数判断，会把同站点共用的页脚、免责声明误判成泄漏；改用覆盖率口径后，误判从 62 篇降到 N 篇，抽检确认剩下的都是真正的转载。"</p>
+<pre class="sh"><code>-- DBeaver：看判为污染的文档覆盖率分布，以及来自哪些网站
+SELECT d.eval_name, round(d.coverage, 1) AS cov_bucket, count(*) AS docs
+FROM iceberg.pretrain.decontam_docs d
+GROUP BY 1, 2 ORDER BY 1, 2;
+
+SELECT d.recipe, d.eval_name, r.domain, r.url, d.coverage, d.cov_target, d.cov_train
+FROM iceberg.pretrain.decontam_docs d
+JOIN iceberg.pretrain.docs_raw r ON r.doc_id = d.doc_id
+ORDER BY d.coverage DESC LIMIT 50;</code></pre>
+<h3>关于 PIQA</h3>
+<p>新版 <code>datasets</code> 库不再执行数据集自带的加载脚本，PIQA 用的正是这种方式，所以直接加载会失败。脚本会自动改读 Hugging Face 为它转换好的 parquet 版本；这条路也失败时会打印警告并跳过 PIQA，其它照常检查。</p>
+<h3>dbt 断言：第 6 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>decontam_report</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_no_heldout_contamination</code></td><td>13-gram 检测下，训练文档与固定验证集重叠为 0</td><td>第 1、5 步只防了"完全相同"，这里防"部分重复"</td></tr><tr><td><code>assert_benchmark_contamination_rate</code></td><td>每个公开评测集的污染文档占比 ≤ 0.1%</td><td>超过就要先剔除这些文档，否则评测分数会虚高</td></tr><tr><td><code>assert_decontam_docs_in_recipe</code></td><td>污染明细里的文档都属于被检查的方案</td><td>血缘核对</td></tr><tr><td><code>assert_decontam_coverage_criterion</code></td><td>报告的判定口径是覆盖率，且每篇污染文档的覆盖率都达到阈值</td><td>防止旧口径的结果混进来，口径和结果对不上</td></tr><tr><td><code>assert_decontam_coverage_valid</code></td><td>覆盖率在 [0, 1] 内，且等于两个比例中较大的那个</td><td>核对计算逻辑</td></tr></tbody></table></div>
+<p class="note">剔除并复查到 0 之后再同步和跑断言；第 5 步重跑过，所以 5、6 两步一起同步。</p><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 5,6
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s6&quot; &quot;source:pretrain.decontam_report&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s6/assert_decontam_coverage_criterion.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 6 步：判定口径必须是覆盖率，且明细里每篇污染文档的覆盖率都达到报告写明的阈值（口径和结果一致）
+select r.recipe, r.criterion, r.threshold, d.doc_id, d.coverage
+from {{ source(&#x27;pretrain&#x27;, &#x27;decontam_report&#x27;) }} r
+left join {{ source(&#x27;pretrain&#x27;, &#x27;decontam_docs&#x27;) }} d on d.recipe = r.recipe and d.coverage &lt; r.threshold
+where r.criterion &lt;&gt; &#x27;coverage&#x27; or d.doc_id is not null
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s6/assert_decontam_coverage_valid.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 6 步：覆盖率是两个比例中较大的那个，必须在 [0, 1] 内，且等于 max(cov_target, cov_train)
+select recipe, doc_id, cov_target, cov_train, coverage
+from {{ source(&#x27;pretrain&#x27;, &#x27;decontam_docs&#x27;) }}
+where coverage &lt; 0 or coverage &gt; 1
+   or abs(coverage - greatest(cov_target, cov_train)) &gt; 0.001
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s6/assert_benchmark_contamination_rate.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 6 步：每个公开评测集的污染文档占比不能超过 0.1%；超过就要先剔除这些文档再训练
+select recipe, eval_name, contaminated_docs, docs, 1.0 * contaminated_docs / docs as rate
+from {{ source(&#x27;pretrain&#x27;, &#x27;decontam_report&#x27;) }}
+where eval_name &lt;&gt; &#x27;heldout_val&#x27; and 1.0 * contaminated_docs / nullif(docs, 0) &gt; 0.001
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s6/assert_decontam_docs_in_recipe.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 6 步：污染明细里的每篇文档，都必须属于被检查的那个方案（血缘核对）
+select c.recipe, c.doc_id
+from {{ source(&#x27;pretrain&#x27;, &#x27;decontam_docs&#x27;) }} c
+left join {{ source(&#x27;pretrain&#x27;, &#x27;mix_docs&#x27;) }} m on m.recipe = c.recipe and m.doc_id = c.doc_id
+where m.doc_id is null
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s6/assert_no_heldout_contamination.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 6 步：13-gram 检测下，训练文档与固定验证集的重叠必须为 0（否则第 7 步验证 loss 会偏低）
+select recipe, contaminated_docs
+from {{ source(&#x27;pretrain&#x27;, &#x27;decontam_report&#x27;) }}
+where eval_name = &#x27;heldout_val&#x27; and contaminated_docs &gt; 0
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p6_decontam.py</code> · 完整代码（131 行）</summary><pre><code>&quot;&quot;&quot;第 6 步：评测集去污染——按&quot;覆盖率&quot;判断训练文档是否和评测集 / 固定验证集重复。
+
+为什么不用&quot;命中 13-gram 的个数&quot;：一段 100 词的页脚就能切出约 88 个 13-gram，同站点的两篇文章只要共用页脚、免责声明、
+隐私政策，命中数就很高，但内容并不重复（第一版抽检里前 20 篇几乎都是这种情况）。
+覆盖率口径：对每一对 (训练文档 d, 目标样本 v)，v 可以是评测题或验证集文档：
+  cov_target = |13gram(d) ∩ 13gram(v)| / |13gram(v)|   目标样本有多大比例出现在训练文档里（题目被&quot;抄&quot;了多少）
+  cov_train  = |13gram(d) ∩ 13gram(v)| / |13gram(d)|   训练文档有多大比例来自目标样本（训练文档是不是转载）
+  coverage   = max(cov_target, cov_train)，≥ --threshold（默认 0.5）才判为污染
+页脚只占页面一小部分，两个比例都低，自然被排除；同一篇文章的转载、改版会覆盖大半，能被抓住。
+样本太短（13-gram 少于 --min-grams 个）的不参与 cov_target，避免一句话的短题目被偶然撞上就判污染。
+
+运行：python labs/pretrain/p6_decontam.py --fresh-exclude        （第一次用覆盖率口径：清掉旧口径的剔除名单）
+      python labs/pretrain/p6_decontam.py                        （检查第 5 步全部方案）
+      python labs/pretrain/p6_decontam.py --threshold 0.3        （更严格）
+剔除流程：p6 判出污染 → 重跑 p5（自动剔除名单里的文档）→ 再跑 p6 确认为 0
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+import re
+from collections import Counter, defaultdict  # Counter 计数；defaultdict 访问不存在的键时自动给默认值
+
+import pandas as pd
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--recipe&quot;, default=&quot;all&quot;, help=&quot;检查第 5 步哪些方案，逗号分隔；all=全部&quot;)
+ap.add_argument(&quot;--ngram&quot;, type=int, default=13)
+ap.add_argument(&quot;--max-eval&quot;, type=int, default=3000, help=&quot;HellaSwag 最多取多少条&quot;)
+ap.add_argument(&quot;--threshold&quot;, type=float, default=0.5, help=&quot;覆盖率 ≥ 该值判为污染&quot;)
+ap.add_argument(&quot;--min-grams&quot;, type=int, default=5, help=&quot;目标样本至少有这么多个 13-gram，cov_target 才有效&quot;)
+ap.add_argument(&quot;--fresh-exclude&quot;, action=&quot;store_true&quot;, help=&quot;清空之前累积的剔除名单（换判定口径后用）&quot;)
+ap.add_argument(&quot;--review&quot;, type=int, default=20, help=&quot;review.md 里展示多少篇&quot;)
+args = ap.parse_args()
+norm = lambda t: re.sub(r&quot;[^\w\s]&quot;, &quot; &quot;, t.lower()).split()  # 转小写、标点换成空格，再切成词列表
+
+
+def grams(words, n):
+    return {&quot; &quot;.join(words[i:i + n]) for i in range(len(words) - n + 1)}  # 所有连续 n 个词组成的片段（集合）
+
+
+from datasets import load_dataset
+
+
+def load_eval(name):
+    &quot;&quot;&quot;下载一个公开评测集，返回样本文本列表（题干和选项拼成一段）。&quot;&quot;&quot;
+    if name == &quot;hellaswag&quot;:
+        return [r[&quot;ctx&quot;] + &quot; &quot; + &quot; &quot;.join(r[&quot;endings&quot;]) for r in load_dataset(&quot;Rowan/hellaswag&quot;, split=&quot;validation&quot;).select(range(args.max_eval))]  # select 只取前 max_eval 条
+    if name == &quot;arc_easy&quot;:
+        return [r[&quot;question&quot;] + &quot; &quot; + &quot; &quot;.join(r[&quot;choices&quot;][&quot;text&quot;]) for r in load_dataset(&quot;allenai/ai2_arc&quot;, &quot;ARC-Easy&quot;, split=&quot;test&quot;)]
+    try:
+        ds = load_dataset(&quot;ybisk/piqa&quot;, split=&quot;validation&quot;)  # 新版 datasets 不再执行数据集自带的 piqa.py 脚本，这里通常会失败
+    except Exception:  # noqa: BLE001
+        ds = load_dataset(&quot;parquet&quot;, data_files={&quot;validation&quot;: &quot;hf://datasets/ybisk/piqa@refs/convert/parquet/plain_text/validation/*.parquet&quot;}, split=&quot;validation&quot;)  # 改读 Hugging Face 自动转换的 parquet 分支
+    return [r[&quot;goal&quot;] + &quot; &quot; + r[&quot;sol1&quot;] + &quot; &quot; + r[&quot;sol2&quot;] for r in ds]
+
+
+targets = []  # 目标样本：(评测集名, 样本编号, 13-gram 数, 文本前 300 字)
+index = defaultdict(list)  # 倒排索引：13-gram → 包含它的目标样本序号列表
+for name in (&quot;hellaswag&quot;, &quot;arc_easy&quot;, &quot;piqa&quot;, &quot;heldout_val&quot;):
+    try:
+        texts = list(pd.read_parquet(os.path.join(E.STEP[&quot;01_raw&quot;], &quot;heldout_val.parquet&quot;)).text) if name == &quot;heldout_val&quot; else load_eval(name)  # 固定验证集读本地，其它从 Hugging Face 下载
+    except Exception as e:  # noqa: BLE001 —— 某个评测集下载失败就跳过，不影响其它
+        print(f&quot;⚠ {name} 下载失败，本次跳过：{str(e)[:160]}&quot;)
+        continue
+    for k, s in enumerate(texts):
+        g = grams(norm(s), args.ngram)
+        tid = len(targets)  # 目标样本的全局序号
+        targets.append((name, k, len(g), s[:300]))
+        for x in g:
+            index[x].append(tid)
+    print(f&quot;  {name}: {len(texts)} 条&quot;)
+print(f&quot;评测 13-gram 索引：{len(index):,} 个片段 · {len(targets):,} 个目标样本&quot;)
+
+mix = E.STEP[&quot;05_mix&quot;]
+recipes = sorted(d for d in os.listdir(mix) if os.path.isfile(os.path.join(mix, d, &quot;doc_ids.parquet&quot;))) if args.recipe == &quot;all&quot; else args.recipe.split(&quot;,&quot;)  # all：取第 5 步所有方案目录
+ids_by = {r: set(pd.read_parquet(os.path.join(mix, r, &quot;doc_ids.parquet&quot;)).doc_id) for r in recipes}  # 方案 → 用到的文档 ID
+union = set().union(*ids_by.values())  # 所有方案用到的文档合在一起，每篇只检查一次；* 把字典的值展开成多个参数
+docs = E.read_docs(&quot;01_raw&quot;, [&quot;doc_id&quot;, &quot;text&quot;])
+docs = docs[docs.doc_id.isin(union)]
+text_of = dict(zip(docs.doc_id, docs.text))  # doc_id → 正文
+
+flag, weak = {}, 0  # flag：判为污染的文档 → 最严重的那一对信息
+for doc_id, t in text_of.items():
+    g = grams(norm(t), args.ngram)
+    if not g:
+        continue  # 不足 13 个词的文档没有 13-gram，跳过
+    shared = Counter(tid for x in g if x in index for tid in index[x])  # 训练文档和每个目标样本共享多少个 13-gram；两层 for 的生成器展开
+    best = None
+    for tid, c in shared.items():
+        name, k, n_t, _ = targets[tid]
+        cov_t = c / n_t if n_t &gt;= args.min_grams else 0.0  # 目标样本被覆盖的比例（太短的样本不算）
+        cov_d = c / len(g)  # 训练文档被覆盖的比例
+        cov = max(cov_t, cov_d)
+        if best is None or cov &gt; best[&quot;coverage&quot;]:
+            best = {&quot;eval_name&quot;: name, &quot;target_idx&quot;: k, &quot;shared&quot;: c, &quot;cov_target&quot;: round(cov_t, 3), &quot;cov_train&quot;: round(cov_d, 3), &quot;coverage&quot;: round(cov, 3), &quot;tid&quot;: tid}
+    if best and best[&quot;coverage&quot;] &gt;= args.threshold:
+        flag[doc_id] = best
+    elif best:
+        weak += 1  # 有共享片段但覆盖率不够，多半是页脚、免责声明
+print(f&quot;检查 {len(text_of):,} 篇（{len(recipes)} 个方案合计）· 覆盖率 ≥ {args.threshold} 判为污染 {len(flag)} 篇 · 低覆盖的共享（不剔除）{weak} 篇\n&quot;)
+
+out, exclude = E.STEP[&quot;06_decontam&quot;], set()
+names = list(dict.fromkeys(t[0] for t in targets))  # 去重且保持顺序的评测集名列表
+for r in recipes:
+    rows = [{&quot;doc_id&quot;: d, **{k: v for k, v in flag[d].items() if k != &quot;tid&quot;}, &quot;sample&quot;: text_of[d][:200]} for d in sorted(ids_by[r]) if d in flag]  # **{...} 把字典展开进行字典；去掉内部用的 tid
+    h = pd.DataFrame(rows, columns=[&quot;doc_id&quot;, &quot;eval_name&quot;, &quot;target_idx&quot;, &quot;shared&quot;, &quot;cov_target&quot;, &quot;cov_train&quot;, &quot;coverage&quot;, &quot;sample&quot;])  # 固定列顺序
+    rep = {&quot;recipe&quot;: r, &quot;ngram&quot;: args.ngram, &quot;criterion&quot;: &quot;coverage&quot;, &quot;threshold&quot;: args.threshold, &quot;min_grams&quot;: args.min_grams,
+           &quot;docs&quot;: len(ids_by[r]), &quot;contaminated_docs&quot;: len(h), &quot;by_eval&quot;: {k: int((h.eval_name == k).sum()) for k in names}}
+    h.to_csv(os.path.join(out, f&quot;{r}_contaminated.csv&quot;), index=False)
+    json.dump(rep, open(os.path.join(out, f&quot;{r}_report.json&quot;), &quot;w&quot;), ensure_ascii=False, indent=2)
+    exclude |= set(h.doc_id)  # |= 集合并集
+    print(f&quot;{r:10s} 文档 {rep[&#x27;docs&#x27;]:6d} · 污染 {rep[&#x27;contaminated_docs&#x27;]:4d} · &quot; + &quot; &quot;.join(f&quot;{k}={v}&quot; for k, v in rep[&quot;by_eval&quot;].items()))
+
+review = [f&quot;# 去污染人工抽检（覆盖率口径，阈值 {args.threshold}）\n\n每节是一对 (训练文档, 目标样本)。cov_target = 目标样本被训练文档覆盖的比例；cov_train = 训练文档被目标样本覆盖的比例。\n两段正文讲的是同一件事 → 真重复，应剔除；只是页面边角相同 → 阈值太松，调高 --threshold。\n&quot;]
+for d in sorted(flag, key=lambda x: -flag[x][&quot;coverage&quot;])[: args.review]:  # 按覆盖率从高到低；-x 实现倒序
+    f = flag[d]
+    review.append(f&quot;\n## {d} · {f[&#x27;eval_name&#x27;]}[{f[&#x27;target_idx&#x27;]}] · 覆盖率 {f[&#x27;coverage&#x27;]}（cov_target {f[&#x27;cov_target&#x27;]} · cov_train {f[&#x27;cov_train&#x27;]} · 共享 {f[&#x27;shared&#x27;]} 个 13-gram）\n\n&quot;
+                  f&quot;训练文档前 300 字：\n\n```\n{text_of[d][:300]}\n```\n\n目标样本前 300 字：\n\n```\n{targets[f[&#x27;tid&#x27;]][3]}\n```\n&quot;)
+if not flag:
+    review.append(&quot;\n没有覆盖率超过阈值的文档。\n&quot;)
+open(os.path.join(out, &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(review))
+
+exc_path = os.path.join(out, &quot;exclude_doc_ids.parquet&quot;)
+old = set() if args.fresh_exclude or not os.path.isfile(exc_path) else set(pd.read_parquet(exc_path).doc_id)  # --fresh-exclude：丢掉旧名单重新开始
+allx = old | exclude  # 累积：上一轮剔除的不会因为这轮没选中而被放回去
+pd.DataFrame({&quot;doc_id&quot;: sorted(allx)}).to_parquet(exc_path, index=False)
+print(f&quot;\n剔除名单 {exc_path}：本轮新增 {len(exclude - old)} 篇，累计 {len(allx)} 篇{&#x27;（已清空旧名单）&#x27; if args.fresh_exclude else &#x27;&#x27;} · 人工抽检：{out}/review.md&quot;)
+if exclude:
+    print(&quot;下一步：重跑第 5 步（自动剔除名单里的文档），再跑一次本脚本，确认所有方案的污染数为 0。&quot;)
+</code></pre></details>
+</section>
+
+<section id="s7">
+<h2><span class="tag">第 7 步 · 每个方案 30–60 分钟</span>数据消融：哪种数据让模型学得更好</h2>
+<div class="goal"><b>目标：</b>用同一个约 2000 万参数的小 GPT，在 5 份训练集上分别训练同样的步数，在固定验证集上比较 loss，用配对 bootstrap 给出置信区间。</div>
+<h3>必学</h3>
+<ul>
+  <li><b>只改一个变量</b>：模型结构、超参、步数、随机种子、验证批次全部相同，唯一的差别是训练数据。</li>
+  <li><b>为什么看验证 loss</b>：小模型在下游评测（比如 ARC、HellaSwag）上接近随机水平，看不出差异；验证 loss 对数据质量更敏感。代价是：验证集本身的分布会影响结论，所以要讲清楚验证集是什么（这里是 FineWeb 原始分布的 2000 篇）。</li>
+  <li><b>配对比较</b>：所有方案在完全相同的验证批次上评估，逐批相减再重抽样，比两组独立比较更灵敏。</li>
+  <li><b>多种子</b>：单次训练有随机性。差异小的时候，要换 2–3 个种子确认结论稳定。</li>
+</ul>
+<h3>训练（每条命令单独跑，可以分几天完成）</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p7_train.py --recipe raw
+python labs/pretrain/p7_train.py --recipe heuristic
+python labs/pretrain/p7_train.py --recipe dedup
+python labs/pretrain/p7_train.py --recipe edu3
+python labs/pretrain/p7_train.py --recipe mix_edu</code></pre>
+<p class="expect">预期：开头打印参数量（约 2000 万，不含位置向量）、本次训练的 token 数（3000 步 × 32 × 256 ≈ 2460 万，约 1.2 个 epoch）和设备；每 250 步打印一次验证 loss，从 10 左右一路下降到 5 上下。</p>
+<p class="note">时间不够时可以把 <code>--steps</code> 降到 1500 先跑一遍看趋势，但所有方案必须用同一个步数。</p>
+<h3>对比</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p7_compare.py --baseline raw
+open labs/pretrain/out/07_ablation/curves.png</code></pre>
+<p class="expect">预期：一张对比表，按验证 loss 从低到高排序，每行有 Δ（相对 raw）、95% 置信区间和结论（显著更好 / 无显著差异 / 显著更差），外加学习曲线图。按公开报告的经验，<code>edu3</code> 通常最好，但验证集来自原始分布，结论不一定和下游评测一致——这一点本身就是值得写进报告的发现。</p>
+<h3>复现稳定性</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p7_train.py --recipe raw --seed 1
+python labs/pretrain/p7_train.py --recipe edu3 --seed 1
+python labs/pretrain/p7_compare.py --baseline raw</code></pre>
+<p>对比表里"种子"列变成 2 以后，再看结论有没有变化。</p>
+<h3>dbt 断言：第 7 步的数据合格吗</h3>
+<p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>ablation_runs</code>、<code>ablation_compare</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
+<div class="tbl"><table>
+<thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
+<tbody><tr><td><code>assert_ablation_same_config</code></td><td>所有训练的结构、步数、批大小、学习率完全相同</td><td>配置不同，差异就不能归因于数据</td></tr><tr><td><code>assert_ablation_fingerprint_matches</code></td><td>训练记录的数据指纹等于该方案数据卡片的指纹</td><td>证明训练用的就是卡片描述的那份数据</td></tr><tr><td><code>assert_ablation_ci_consistent</code></td><td>置信区间包含点估计，且结论和区间一致</td><td>防止报告里写"显著更好"而区间其实跨了 0</td></tr><tr><td><code>assert_ablation_has_baseline</code></td><td>对比结果里恰好有一个基线</td><td>结论都是相对基线说的</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>final_val_loss</code> 在 0–20 之间、<code>verdict</code> 只能是四种结论之一</td><td>训练发散（loss 变成 NaN 或巨大）时第一时间发现</td></tr></tbody></table></div>
+<p class="note"><code>p7_compare.py</code> 这次新增了 <code>compare.json</code> 输出，入湖后供断言使用；先运行一次 <code>p7_compare.py</code> 再同步。</p><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py --steps 5,7
+cd labs/pretrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s7&quot; &quot;source:pretrain.ablation_runs&quot; &quot;source:pretrain.ablation_compare&quot;</code></pre>
+<details class="src"><summary><code>labs/pretrain/dbt/tests/s7/assert_ablation_ci_consistent.sql</code> · 完整代码（7 行）</summary><pre><code>-- 第 7 步：置信区间必须包含点估计，且结论和区间一致（上界 &lt; 0 才能说&quot;显著更好&quot;，下界 &gt; 0 才能说&quot;显著更差&quot;）
+select recipe, delta, ci_lo, ci_hi, verdict
+from {{ source(&#x27;pretrain&#x27;, &#x27;ablation_compare&#x27;) }}
+where ci_lo &gt; delta + 1e-9 or ci_hi &lt; delta - 1e-9
+   or (verdict = &#x27;显著更好&#x27;   and not ci_hi &lt; 0)
+   or (verdict = &#x27;显著更差&#x27;   and not ci_lo &gt; 0)
+   or (verdict = &#x27;无显著差异&#x27; and (ci_hi &lt; 0 or ci_lo &gt; 0))
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s7/assert_ablation_fingerprint_matches.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 7 步：每次训练记录的数据指纹，必须等于第 5 步该方案数据卡片的指纹（训练用的就是卡片描述的那份数据）
+select a.recipe, a.seed, a.data_fingerprint, c.doc_ids_sha1
+from {{ source(&#x27;pretrain&#x27;, &#x27;ablation_runs&#x27;) }} a
+left join {{ source(&#x27;pretrain&#x27;, &#x27;mix_cards&#x27;) }} c on c.recipe = a.recipe
+where c.recipe is null or a.data_fingerprint &lt;&gt; c.doc_ids_sha1
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s7/assert_ablation_has_baseline.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 7 步：对比结果里必须恰好有一个基线方案，且基线也在训练记录里
+select count(*) filter (where verdict = &#x27;基线&#x27;) as n_baseline
+from {{ source(&#x27;pretrain&#x27;, &#x27;ablation_compare&#x27;) }}
+having count(*) filter (where verdict = &#x27;基线&#x27;) &lt;&gt; 1
+</code></pre></details><details class="src"><summary><code>labs/pretrain/dbt/tests/s7/assert_ablation_same_config.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 7 步：所有消融训练的模型结构、步数、批大小、学习率必须完全相同，否则差异不能归因于数据
+select count(distinct config_key) as configs, array_agg(distinct config_key) as config_keys
+from {{ source(&#x27;pretrain&#x27;, &#x27;ablation_runs&#x27;) }}
+having count(distinct config_key) &gt; 1
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p7_train.py</code> · 完整代码（128 行）</summary><pre><code>&quot;&quot;&quot;第 7 步：数据消融——同一个小 GPT、同样的 token 预算，只换训练数据，在固定验证集上比 loss。
+
+模型：约 2000 万参数的 GPT（6 层、384 维、6 头、上下文 256，参考 nanoGPT 的写法），Mac MPS 上每个方案约 30–60 分钟。
+公平性：模型结构、超参、步数、随机种子都相同；验证集是第 1 步留出的固定 2000 篇，所有方案都在它上面评估。
+评估：每隔 --eval-every 步在验证集固定的 --eval-batches 个批次上算平均 loss；最终把逐批 loss 存下来，
+     第 7 步对比脚本用它做配对 bootstrap 置信区间。
+
+运行：python labs/pretrain/p7_train.py --recipe raw
+      python labs/pretrain/p7_train.py --recipe edu3
+      python labs/pretrain/p7_train.py --recipe edu3 --seed 1        （换种子复现，看差异是否稳定）
+&quot;&quot;&quot;
+import argparse
+import json
+import math
+import os
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn  # 神经网络的各种层
+import torch.nn.functional as F  # 损失函数、注意力等函数式接口
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--recipe&quot;, required=True)  # required=True：必须提供，否则报错
+ap.add_argument(&quot;--steps&quot;, type=int, default=3000)  # 训练步数
+ap.add_argument(&quot;--batch&quot;, type=int, default=32)  # 每步多少个样本
+ap.add_argument(&quot;--ctx&quot;, type=int, default=256)  # 上下文长度：每个样本多少个 token
+ap.add_argument(&quot;--layers&quot;, type=int, default=6)  # Transformer 层数
+ap.add_argument(&quot;--dim&quot;, type=int, default=384)  # 隐藏维度
+ap.add_argument(&quot;--heads&quot;, type=int, default=6)  # 注意力头数，dim 必须能被它整除
+ap.add_argument(&quot;--lr&quot;, type=float, default=6e-4)  # 最大学习率；6e-4 即 0.0006
+ap.add_argument(&quot;--eval-every&quot;, type=int, default=250)
+ap.add_argument(&quot;--eval-batches&quot;, type=int, default=100)
+ap.add_argument(&quot;--seed&quot;, type=int, default=0)
+args = ap.parse_args()
+torch.manual_seed(args.seed)  # 固定 PyTorch 随机种子：模型初始化可复现
+np.random.seed(args.seed)
+dev = &quot;mps&quot; if torch.backends.mps.is_available() else &quot;cpu&quot;
+
+train = np.memmap(os.path.join(E.STEP[&quot;05_mix&quot;], args.recipe, &quot;train.bin&quot;), dtype=np.uint16, mode=&quot;r&quot;)  # memmap：把文件映射成数组，用到哪段才从磁盘读哪段，不一次性载入内存
+val = np.memmap(os.path.join(E.STEP[&quot;05_mix&quot;], &quot;val.bin&quot;), dtype=np.uint16, mode=&quot;r&quot;)
+VOCAB = 50304  # 词表大小：GPT-2 的 50257 补齐到 64 的倍数，GPU 上算得更快
+
+
+def batch(data, rng):
+    &quot;&quot;&quot;随机取 batch 个长度 ctx 的片段；y 是 x 右移一位（预测下一个 token）。&quot;&quot;&quot;
+    ix = rng.integers(0, len(data) - args.ctx - 1, args.batch)  # 随机取 batch 个起点
+    x = torch.stack([torch.from_numpy(data[i:i + args.ctx].astype(np.int64)) for i in ix])  # 每个起点取 ctx 个 token；stack 叠成 (batch, ctx) 的张量；int64 是 PyTorch 做索引要求的类型
+    y = torch.stack([torch.from_numpy(data[i + 1:i + 1 + args.ctx].astype(np.int64)) for i in ix])  # 目标：同一段往后错一位，即每个位置的&quot;下一个 token&quot;
+    return x.to(dev), y.to(dev)  # 搬到 GPU 上
+
+
+class Block(nn.Module):  # 继承 nn.Module，PyTorch 会自动管理里面的参数
+    &quot;&quot;&quot;一个 Transformer 层：因果自注意力 + MLP，前置 LayerNorm。&quot;&quot;&quot;
+
+    def __init__(self, d, h):
+        super().__init__()  # 调用父类的初始化，必须写
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)  # 两个层归一化
+        self.qkv, self.proj, self.h = nn.Linear(d, 3 * d), nn.Linear(d, d), h  # qkv 一次算出 Q、K、V 三份；proj 把注意力结果投影回原维度
+        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))  # Sequential 按顺序串起几层：升维 4 倍 → 激活 → 降回原维度
+
+    def forward(self, x):  # 前向计算：写 block(x) 时自动调用
+        B, T, C = x.shape  # 批大小、序列长度、维度
+        q, k, v = self.qkv(self.ln1(x)).split(C, dim=2)  # 沿最后一维切成三等份
+        q, k, v = (t.view(B, T, self.h, C // self.h).transpose(1, 2) for t in (q, k, v))  # 拆成多个头：view 改形状为 (B,T,头数,每头维度)，transpose 交换成 (B,头数,T,每头维度)
+        a = F.scaled_dot_product_attention(q, k, v, is_causal=True).transpose(1, 2).reshape(B, T, C)  # PyTorch 内置注意力；is_causal=True 让每个位置只能看前面的 token；再把多个头合并回 (B,T,C)
+        x = x + self.proj(a)  # 残差连接：输出 = 输入 + 变换结果
+        return x + self.mlp(self.ln2(x))
+
+
+class GPT(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.tok, self.pos = nn.Embedding(VOCAB, args.dim), nn.Embedding(args.ctx, args.dim)  # 词向量表、位置向量表
+        self.blocks = nn.ModuleList([Block(args.dim, args.heads) for _ in range(args.layers)])  # ModuleList：让 PyTorch 识别列表里的层并管理其参数
+        self.ln, self.head = nn.LayerNorm(args.dim), nn.Linear(args.dim, VOCAB, bias=False)  # 输出层：隐藏向量 → 每个词的分数
+        self.head.weight = self.tok.weight  # 输入、输出共用一套词向量，减少参数
+
+    def forward(self, x, y=None):
+        h = self.tok(x) + self.pos(torch.arange(x.shape[1], device=x.device))  # 词向量 + 位置向量；arange 生成 0..T-1 的位置编号
+        for b in self.blocks:
+            h = b(h)
+        logits = self.head(self.ln(h))  # 每个位置对整个词表的打分
+        return logits, (F.cross_entropy(logits.view(-1, VOCAB), y.view(-1)) if y is not None else None)  # 交叉熵 = 预测下一个 token 的平均负对数概率；view(-1, ...) 展平前两维，-1 表示自动推算
+
+
+@torch.no_grad()  # 装饰器：整个函数里都不计算梯度
+def evaluate(model):
+    &quot;&quot;&quot;在固定的验证批次上评估（种子固定，所有方案取到完全相同的批次），返回逐批 loss。&quot;&quot;&quot;
+    model.eval()  # 推理模式
+    rng = np.random.default_rng(12345)  # 固定种子 → 每次评估、每个方案取到完全相同的验证批次
+    losses = [model(*batch(val, rng))[1].item() for _ in range(args.eval_batches)]  # *batch(...) 把 (x, y) 展开成两个参数；[1] 取 loss；item() 把张量转成 Python 数字
+    model.train()  # 切回训练模式
+    return losses
+
+
+model = GPT().to(dev)
+n_params = sum(p.numel() for p in model.parameters()) - model.pos.weight.numel()  # numel 是元素个数；按惯例参数量不计位置向量
+opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1)  # AdamW 优化器，训练语言模型的常用选择
+lr_at = lambda s: args.lr * min(1, (s + 1) / 200) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1, s / args.steps))))  # 学习率计划：前 200 步线性预热，之后按余弦曲线从最大值降到 10%
+rng = np.random.default_rng(args.seed)  # 训练取样用的随机数生成器
+tokens_seen = args.steps * args.batch * args.ctx  # 本次训练一共看到的 token 数
+print(f&quot;方案 {args.recipe} · 参数 {n_params / 1e6:.1f}M · 训练集 {len(train):,} token · 本次训练 {tokens_seen:,} token（{tokens_seen / len(train):.2f} 个 epoch）· {dev}&quot;)
+curve, t0 = [], time.time()
+for step in range(args.steps + 1):
+    if step % args.eval_every == 0 or step == args.steps:
+        vl = evaluate(model)
+        curve.append({&quot;step&quot;: step, &quot;val_loss&quot;: float(np.mean(vl))})
+        print(f&quot;  step {step:5d}  val_loss {curve[-1][&#x27;val_loss&#x27;]:.4f}  {time.time() - t0:.0f}s&quot;)  # curve[-1] 取列表最后一个元素
+    if step == args.steps:
+        break  # 最后一次只评估、不再训练
+    for g in opt.param_groups:
+        g[&quot;lr&quot;] = lr_at(step)  # 每一步手动设置学习率
+    _, loss = model(*batch(train, rng))  # 前向：算出 loss
+    opt.zero_grad(set_to_none=True)  # 清空上一步的梯度
+    loss.backward()  # 反向传播，计算梯度
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # 梯度裁剪：总范数超过 1 就按比例缩小，防止训练不稳定；函数名结尾的 _ 表示原地修改
+    opt.step()  # 按梯度更新参数
+
+d = os.path.join(E.STEP[&quot;07_ablation&quot;], f&quot;{args.recipe}_seed{args.seed}&quot;)
+os.makedirs(d, exist_ok=True)
+card = json.load(open(os.path.join(E.STEP[&quot;05_mix&quot;], args.recipe, &quot;card.json&quot;)))  # 把数据卡片一起存进结果，方便追溯用了哪份数据
+json.dump({&quot;recipe&quot;: args.recipe, &quot;seed&quot;: args.seed, &quot;params_M&quot;: round(n_params / 1e6, 1), &quot;args&quot;: vars(args),
+           &quot;tokens_seen&quot;: tokens_seen, &quot;curve&quot;: curve, &quot;final_val_losses&quot;: vl, &quot;data_card&quot;: card,
+           &quot;elapsed_s&quot;: int(time.time() - t0)}, open(os.path.join(d, &quot;result.json&quot;), &quot;w&quot;), indent=2)  # vars(args) 把参数对象转成字典；final_val_losses 是最后一次的逐批 loss，对比时做配对 bootstrap
+print(f&quot;结果：{d}/result.json · 最终验证 loss {np.mean(vl):.4f}&quot;)
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/p7_compare.py</code> · 完整代码（62 行）</summary><pre><code>&quot;&quot;&quot;第 7 步（对比）：汇总各方案的验证 loss，相对基线做配对 bootstrap 置信区间，画学习曲线。
+
+配对的意思：所有方案在完全相同的验证批次上评估，所以可以逐批相减再重抽样，比两组独立比较更灵敏。
+差值 = 方案 loss − 基线 loss，&lt; 0 表示更好；95% CI 上界 &lt; 0 才算&quot;显著更好&quot;。
+多个种子时，先把同方案各种子的逐批 loss 取平均。
+
+运行：python labs/pretrain/p7_compare.py --baseline raw
+&quot;&quot;&quot;
+import argparse
+import glob
+import json
+import os
+from collections import defaultdict  # 带默认值的字典：访问不存在的键时自动创建一个空列表
+
+import matplotlib
+matplotlib.use(&quot;Agg&quot;)  # 不弹出窗口，直接把图画到文件
+import matplotlib.pyplot as plt
+plt.rcParams[&quot;font.sans-serif&quot;] = [&quot;PingFang SC&quot;, &quot;Arial Unicode MS&quot;, &quot;Heiti SC&quot;, &quot;DejaVu Sans&quot;]  # 中文标题不显示成方框
+plt.rcParams[&quot;axes.unicode_minus&quot;] = False  # 坐标轴负号正常显示
+import numpy as np
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--baseline&quot;, default=&quot;raw&quot;)  # 作为对照的方案
+ap.add_argument(&quot;--boot&quot;, type=int, default=5000)  # bootstrap 重抽样次数
+args = ap.parse_args()
+
+res = defaultdict(list)  # 方案名 → 各个种子的结果列表
+for f in glob.glob(os.path.join(E.STEP[&quot;07_ablation&quot;], &quot;*&quot;, &quot;result.json&quot;)):  # * 匹配每个&quot;方案_种子&quot;子目录
+    r = json.load(open(f))
+    res[r[&quot;recipe&quot;]].append(r)
+if args.baseline not in res:
+    raise SystemExit(f&quot;还没有基线 {args.baseline} 的结果，先运行 p7_train.py --recipe {args.baseline}&quot;)
+per = {k: np.mean([r[&quot;final_val_losses&quot;] for r in v], axis=0) for k, v in res.items()}  # 同方案多个种子按批次位置取平均（axis=0 沿种子方向求均值）
+base = per[args.baseline]
+rng = np.random.default_rng(0)
+rows = []
+for k, v in sorted(per.items(), key=lambda x: x[1].mean()):  # 按平均 loss 从低到高排序；x 是 (方案名, 数组) 元组
+    d = v - base  # 配对差值：同一批验证数据上，方案 loss − 基线 loss
+    boots = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(args.boot)]  # bootstrap：有放回地重抽批次再求均值，重复 boot 次
+    lo, hi = np.percentile(boots, [2.5, 97.5])  # 取 2.5% 和 97.5% 分位数，得到 95% 置信区间
+    verdict = &quot;基线&quot; if k == args.baseline else &quot;显著更好&quot; if hi &lt; 0 else &quot;显著更差&quot; if lo &gt; 0 else &quot;无显著差异&quot;  # 连续的条件表达式，从左往右依次判断
+    card = res[k][0][&quot;data_card&quot;]
+    rows.append((k, len(res[k]), v.mean(), d.mean(), lo, hi, verdict, card[&quot;docs&quot;], card[&quot;tokens&quot;]))
+json.dump([{&quot;recipe&quot;: k, &quot;seeds&quot;: n, &quot;val_loss&quot;: float(m), &quot;delta&quot;: float(dm), &quot;ci_lo&quot;: float(lo), &quot;ci_hi&quot;: float(hi), &quot;verdict&quot;: v, &quot;baseline&quot;: args.baseline} for k, n, m, dm, lo, hi, v, _, _ in rows], open(os.path.join(E.STEP[&quot;07_ablation&quot;], &quot;compare.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)  # 对比结果存盘：入湖后 dbt 检查置信区间和结论是否自洽
+print(f&quot;{&#x27;方案&#x27;:10s}{&#x27;种子&#x27;:&gt;4s}{&#x27;val_loss&#x27;:&gt;10s}{&#x27;Δ&#x27;:&gt;9s}{&#x27;95% CI&#x27;:&gt;22s}  结论      文档数   token&quot;)  # :&gt;4s 右对齐占 4 格
+for k, n, m, dm, lo, hi, v, docs, tok in rows:  # 元组解包：一次取出 9 个值
+    print(f&quot;{k:10s}{n:&gt;4d}{m:&gt;10.4f}{dm:&gt;+9.4f}   [{lo:+.4f}, {hi:+.4f}]  {v:8s}{docs:&gt;8d}{tok:&gt;12,}&quot;)  # :&gt;+9.4f 右对齐占 9 格、总带正负号、4 位小数
+
+plt.figure(figsize=(8, 5))  # 画布大小，单位英寸
+for k, v in res.items():
+    c = v[0][&quot;curve&quot;]  # 每个方案取第一个种子的学习曲线
+    plt.plot([p[&quot;step&quot;] for p in c], [p[&quot;val_loss&quot;] for p in c], label=k, lw=2 if k != args.baseline else 1.2)  # lw 是线宽，基线画细一点
+plt.xlabel(&quot;训练步数&quot;)
+plt.ylabel(&quot;固定验证集 loss&quot;)
+plt.title(&quot;同模型、同 token 预算，只换数据&quot;)
+plt.legend(frameon=False)  # 图例不加边框
+plt.grid(alpha=.2)  # 浅色网格线
+out = os.path.join(E.STEP[&quot;07_ablation&quot;], &quot;curves.png&quot;)
+plt.savefig(out, dpi=110, bbox_inches=&quot;tight&quot;)  # bbox_inches=&quot;tight&quot; 裁掉多余白边
+print(f&quot;学习曲线：{out}&quot;)
+</code></pre></details>
+<h3>交付物：一份数据策略报告</h3>
+<ul class="check">
+  <li>过滤漏斗表，以及你调整过的规则和理由</li>
+  <li>三组 MinHash 参数的去重率和误判率对比</li>
+  <li>质量分分布，以及高分域名的例子</li>
+  <li>5 个方案的数据卡片</li>
+  <li>污染报告</li>
+  <li>消融对比表和学习曲线，加上一段结论：推荐哪种数据策略、证据是什么、有哪些局限</li>
+</ul>
+</section>
+
+<section id="scale">
+<h2><span class="tag">之后 A</span>放大：用 datatrove 和 PySpark 处理更大的数据</h2>
+<p>上面的脚本是单机 pandas 版本，适合理解每一步的原理。JD 要求"Python 及常用数据处理框架"，建议再做两件事：</p>
+<ol class="steps">
+  <li><b>用 datatrove 复现第 2、3 步</b>：datatrove 是 Hugging Face 处理 FineWeb 时用的开源库，内置了 Gopher、C4、FineWeb 的过滤器和 MinHash 去重流水线。用它重跑同样的 10 万篇，对比你自己实现的结果和它的结果差在哪里，以及为什么。</li>
+  <li><b>用 PySpark 改写第 2、3 步</b>：启发式特征用 pandas UDF 批量计算；精确去重和 URL 去重直接用 DataFrame 的 <code>dropDuplicates</code>；MinHash 可以用 Spark MLlib 的 <code>MinHashLSH</code>，或者自己按 band 生成 key 后 <code>groupBy</code>。在 100 万篇上对比单机和 Spark 的耗时。</li>
+</ol>
+<p class="note">做到 100 万篇时，第 1 步改用 <code>huggingface-cli download</code> 直接下载 parquet 分片，比流式读取快得多。</p>
+</section>
+
+<section id="platform">
+<h2><span class="tag">之后 B</span>把成熟的步骤升级成平台作业</h2>
+<p>练习跑通以后，可以把第 2–5 步注册成平台的作业卡片，再用 DolphinScheduler 编排成一条"预训练数据主线"：入库 → 过滤 → 去重 → 打分 → 配比 → 去污染 → 数据卡片入湖 → dbt 断言。可以加的 dbt 断言，比如：</p>
+<ul>
+  <li>过滤保留率在合理区间（比如 50%–95%），超出说明规则或数据源出了问题</li>
+  <li>配比的实际比例和目标比例偏差小于 2 个百分点</li>
+  <li>训练集和固定验证集的 13-gram 重叠为 0</li>
+</ul>
+<p>第 7 步的消融训练属于算法侧，可以保留为单独的实验，不放进生产主线。</p>
+</section>
+
+<section id="dbt">
+<h2><span class="tag">总结</span>dbt 在项目 A 里的角色：每一步的产出都要"证明自己合格"才能被下一步使用</h2>
+<p>脚本负责"做"，dbt 负责"验"。脚本可能因为参数写错、数据源变化、代码改动而悄悄产出错误结果，dbt 断言把这些情况变成会失败的检查。这和数仓里给每张表加数据质量规则是一回事，只是检查对象从业务指标换成了训练数据。</p>
+
+<h3>结构</h3>
+<div class="files">labs/pretrain/
+├── p_lake_sync.py           把各步骤产物写入 iceberg.pretrain（dbt 只读湖仓表，不读本地文件）
+└── dbt/
+    ├── dbt_project.yml      独立项目，不影响平台主 dbt 和质量门禁
+    ├── profiles.yml         连 Trino 127.0.0.1:8090，目录 iceberg，schema pretrain
+    ├── macros/test_value_between.sql   自定义通用断言：列值在区间内
+    ├── models/sources.yml   12 张表的说明 + 列级断言（非空、唯一、区间、枚举值）
+    └── tests/s1 … s7        跨表 / 业务口径断言，一步一个目录，共 30 条</div>
+<details class="src"><summary><code>labs/pretrain/p_lake_sync.py</code> · 完整代码（88 行）</summary><pre><code>&quot;&quot;&quot;把各步骤的本地产物写入 Iceberg，供 DBeaver 分析和 dbt 断言使用（不重新计算，只搬运结果）。
+
+每一步对应的表（都在 iceberg.pretrain 下）：
+  1  docs_raw、heldout_val             2  docs_filtered        3  docs_dedup        4  docs_scored
+  5  mix_cards、mix_shares、mix_docs    6  decontam_report、decontam_docs        7  ablation_runs、ablation_compare
+只写本地已经有产物的步骤；所有表合成一次 spark-sql 写完（JVM 只启动一次）。正文 text 不进表。
+
+运行：python labs/pretrain/p_lake_sync.py              （所有已完成的步骤）
+      python labs/pretrain/p_lake_sync.py --steps 5,6   （只同步指定步骤）
+&quot;&quot;&quot;
+import argparse
+import glob
+import json
+import os
+
+import pandas as pd
+
+import p_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--steps&quot;, default=&quot;1,2,3,4,5,6,7&quot;)
+args = ap.parse_args()
+want = {int(s) for s in args.steps.split(&quot;,&quot;)}  # 集合推导式：&quot;1,5&quot; → {1, 5}
+items = []  # 待写入的 (DataFrame, 表名, 分区列)
+has = lambda step: bool(glob.glob(os.path.join(E.STEP[step], &quot;docs-*.parquet&quot;)))  # 这一步有没有本地产物
+meta = lambda step: E.read_docs(step).drop(columns=&quot;text&quot;)  # 读这一步的全部分片，去掉正文
+empty = lambda **cols: pd.DataFrame({k: pd.Series(dtype=v) for k, v in cols.items()})  # 带类型的空表：没有数据时也能建出列类型正确的 Iceberg 表
+
+if 1 in want and has(&quot;01_raw&quot;):
+    items.append((meta(&quot;01_raw&quot;), &quot;pretrain.docs_raw&quot;, None))
+    items.append((pd.read_parquet(os.path.join(E.STEP[&quot;01_raw&quot;], &quot;heldout_val.parquet&quot;)).drop(columns=&quot;text&quot;), &quot;pretrain.heldout_val&quot;, None))
+for n, step, table in ((2, &quot;02_filtered&quot;, &quot;docs_filtered&quot;), (3, &quot;03_dedup&quot;, &quot;docs_dedup&quot;), (4, &quot;04_scored&quot;, &quot;docs_scored&quot;)):  # 第 2–4 步结构相同，循环处理
+    if n in want and has(step):
+        items.append((meta(step), f&quot;pretrain.{table}&quot;, None))
+
+if 5 in want:
+    cards, shares, docs = [], [], []
+    for p in sorted(glob.glob(os.path.join(E.STEP[&quot;05_mix&quot;], &quot;*&quot;, &quot;card.json&quot;))):  # 每个方案目录下一张数据卡片
+        c = json.load(open(p, encoding=&quot;utf-8&quot;))
+        cards.append({k: c.get(k) for k in (&quot;recipe&quot;, &quot;description&quot;, &quot;tokens&quot;, &quot;docs&quot;, &quot;seed&quot;, &quot;tokenizer&quot;, &quot;doc_ids_sha1&quot;)})
+        tgt = c.get(&quot;mix_target&quot;) or {}  # 旧版卡片没有目标比例时为空，dbt 会把它报成违规
+        for b, actual in (c.get(&quot;mix_actual&quot;) or {}).items():  # 只有分档配比方案才有实际配比
+            shares.append({&quot;recipe&quot;: c[&quot;recipe&quot;], &quot;bucket&quot;: b, &quot;target&quot;: tgt.get(b), &quot;actual&quot;: float(actual)})
+        docs.append(pd.read_parquet(os.path.join(os.path.dirname(p), &quot;doc_ids.parquet&quot;)).assign(recipe=c[&quot;recipe&quot;]))  # assign 新增一列方案名
+    if cards:
+        items.append((pd.DataFrame(cards), &quot;pretrain.mix_cards&quot;, None))
+        items.append((pd.DataFrame(shares).astype({&quot;target&quot;: &quot;float64&quot;}) if shares else empty(recipe=&quot;string&quot;, bucket=&quot;string&quot;, target=&quot;float64&quot;, actual=&quot;float64&quot;), &quot;pretrain.mix_shares&quot;, None))
+        items.append((pd.concat(docs, ignore_index=True)[[&quot;recipe&quot;, &quot;doc_id&quot;]], &quot;pretrain.mix_docs&quot;, [&quot;recipe&quot;]))
+
+if 6 in want:
+    reps, hits = [], []
+    for p in sorted(glob.glob(os.path.join(E.STEP[&quot;06_decontam&quot;], &quot;*_report.json&quot;))):
+        r = json.load(open(p, encoding=&quot;utf-8&quot;))
+        for ev, cnt in r[&quot;by_eval&quot;].items():  # 每个评测集一行
+            reps.append({&quot;recipe&quot;: r[&quot;recipe&quot;], &quot;ngram&quot;: r[&quot;ngram&quot;], &quot;criterion&quot;: r.get(&quot;criterion&quot;, &quot;hits&quot;), &quot;threshold&quot;: float(r.get(&quot;threshold&quot;, 0)),
+                         &quot;docs&quot;: r[&quot;docs&quot;], &quot;eval_name&quot;: ev, &quot;contaminated_docs&quot;: int(cnt)})  # get 给旧版报告默认值
+        try:
+            h = pd.read_csv(p.replace(&quot;_report.json&quot;, &quot;_contaminated.csv&quot;))
+        except (FileNotFoundError, pd.errors.EmptyDataError):  # 没有污染文档时 csv 可能是空文件
+            h = pd.DataFrame()
+        if &quot;coverage&quot; in h:  # 覆盖率口径：每篇污染文档一行，记录撞上了哪个评测集和覆盖率
+            hits.append(h[[&quot;doc_id&quot;, &quot;eval_name&quot;, &quot;shared&quot;, &quot;cov_target&quot;, &quot;cov_train&quot;, &quot;coverage&quot;]].assign(recipe=r[&quot;recipe&quot;]))
+    if reps:
+        items.append((pd.DataFrame(reps), &quot;pretrain.decontam_report&quot;, None))
+        items.append((pd.concat(hits, ignore_index=True)[[&quot;recipe&quot;, &quot;doc_id&quot;, &quot;eval_name&quot;, &quot;shared&quot;, &quot;cov_target&quot;, &quot;cov_train&quot;, &quot;coverage&quot;]] if hits
+                      else empty(recipe=&quot;string&quot;, doc_id=&quot;string&quot;, eval_name=&quot;string&quot;, shared=&quot;int64&quot;, cov_target=&quot;float64&quot;, cov_train=&quot;float64&quot;, coverage=&quot;float64&quot;),
+                      &quot;pretrain.decontam_docs&quot;, None))
+
+if 7 in want:
+    runs = []
+    for p in sorted(glob.glob(os.path.join(E.STEP[&quot;07_ablation&quot;], &quot;*&quot;, &quot;result.json&quot;))):
+        r = json.load(open(p))
+        a = r[&quot;args&quot;]  # 训练时的命令行参数
+        runs.append({&quot;recipe&quot;: r[&quot;recipe&quot;], &quot;seed&quot;: r[&quot;seed&quot;], &quot;params_m&quot;: r[&quot;params_M&quot;], &quot;steps&quot;: a[&quot;steps&quot;], &quot;batch&quot;: a[&quot;batch&quot;], &quot;ctx&quot;: a[&quot;ctx&quot;],
+                     &quot;layers&quot;: a[&quot;layers&quot;], &quot;dim&quot;: a[&quot;dim&quot;], &quot;heads&quot;: a[&quot;heads&quot;], &quot;lr&quot;: a[&quot;lr&quot;], &quot;tokens_seen&quot;: r[&quot;tokens_seen&quot;],
+                     &quot;final_val_loss&quot;: float(sum(r[&quot;final_val_losses&quot;]) / len(r[&quot;final_val_losses&quot;])),
+                     &quot;data_fingerprint&quot;: r[&quot;data_card&quot;][&quot;doc_ids_sha1&quot;], &quot;elapsed_s&quot;: r[&quot;elapsed_s&quot;],
+                     &quot;config_key&quot;: f&#x27;{a[&quot;steps&quot;]}-{a[&quot;batch&quot;]}-{a[&quot;ctx&quot;]}-{a[&quot;layers&quot;]}-{a[&quot;dim&quot;]}-{a[&quot;heads&quot;]}-{a[&quot;lr&quot;]}&#x27;})  # 训练配置指纹：所有方案必须相同，对比才公平
+    if runs:
+        items.append((pd.DataFrame(runs), &quot;pretrain.ablation_runs&quot;, None))
+    cmp = os.path.join(E.STEP[&quot;07_ablation&quot;], &quot;compare.json&quot;)
+    if os.path.isfile(cmp):
+        items.append((pd.DataFrame(json.load(open(cmp, encoding=&quot;utf-8&quot;))), &quot;pretrain.ablation_compare&quot;, None))
+
+if not items:
+    raise SystemExit(&quot;没有可同步的产物：先运行对应步骤&quot;)
+print(&quot;将写入：&quot; + &quot;、&quot;.join(t for _, t, _ in items), flush=True)
+E.to_iceberg_many(items)
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/dbt/models/sources.yml</code> · 完整代码（81 行）</summary><pre><code>version: 2
+
+# 项目 A 的 Iceberg 表（labs/pretrain/p_lake_sync.py 写入）。这里放&quot;列级&quot;断言：非空、唯一、取值范围、枚举值。
+# 跨表、跨行、带业务口径的断言放在 tests/s1 … tests/s7 下，一步一个目录。
+sources:
+  - name: pretrain
+    database: iceberg
+    schema: pretrain
+    tables:
+      - name: docs_raw
+        description: &quot;第 1 步：训练候选池，一篇一行（不含正文）&quot;
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: sha1
+            tests: [not_null]
+          - name: n_chars
+            tests: [{value_between: {min_value: 1}}]
+      - name: heldout_val
+        description: &quot;第 1 步：固定验证集，第 7 步所有方案都在它上面比较&quot;
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+      - name: docs_filtered
+        description: &quot;第 2 步：启发式过滤，一篇一行，带 13 条规则的命中标记与特征&quot;
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: kept
+            tests: [not_null]
+          - name: f_alpha_ratio
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: f_dup_line_ratio
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: f_short_line_ratio
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+      - name: docs_dedup
+        description: &quot;第 3 步：三级去重，只含第 2 步保留的文档&quot;
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: kept
+            tests: [not_null]
+      - name: docs_scored
+        description: &quot;第 4 步：语言识别 + 教育价值分&quot;
+        columns:
+          - name: doc_id
+            tests: [not_null, unique]
+          - name: lang
+            tests: [not_null]
+          - name: lang_score
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: edu_int
+            tests:
+              - accepted_values: {values: [0, 1, 2, 3, 4, 5], quote: false}
+      - name: mix_cards
+        description: &quot;第 5 步：每个配比方案一张数据卡片&quot;
+        columns:
+          - name: recipe
+            tests: [not_null, unique]
+          - name: doc_ids_sha1
+            tests: [not_null]
+      - name: mix_shares
+        description: &quot;第 5 步：分档配比方案的目标比例与实际比例&quot;
+      - name: mix_docs
+        description: &quot;第 5 步：每个方案用到的文档&quot;
+      - name: decontam_report
+        description: &quot;第 6 步：每个方案 × 每个评测集的污染文档数&quot;
+      - name: decontam_docs
+        description: &quot;第 6 步：污染文档明细&quot;
+      - name: ablation_runs
+        description: &quot;第 7 步：每次训练一行&quot;
+        columns:
+          - name: final_val_loss
+            tests: [not_null, {value_between: {min_value: 0, max_value: 20}}]
+      - name: ablation_compare
+        description: &quot;第 7 步：各方案相对基线的配对 bootstrap 结果&quot;
+        columns:
+          - name: verdict
+            tests:
+              - accepted_values: {values: [&#x27;基线&#x27;, &#x27;显著更好&#x27;, &#x27;显著更差&#x27;, &#x27;无显著差异&#x27;]}
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/dbt/macros/test_value_between.sql</code> · 完整代码（10 行）</summary><pre><code>{# 通用断言：列值必须在 [min_value, max_value] 内（空值不算违规）。在 sources.yml 里这样用：
+   - value_between: {min_value: 0, max_value: 1}
+   dbt 约定：断言 SQL 返回的每一行都是一条违规，0 行才算通过。 #}
+{% test value_between(model, column_name, min_value=None, max_value=None) %}
+select {{ column_name }} as bad_value
+from {{ model }}
+where {{ column_name }} is not null
+  and ({% if min_value is not none %}{{ column_name }} &lt; {{ min_value }}{% else %}false{% endif %}
+    or {% if max_value is not none %}{{ column_name }} &gt; {{ max_value }}{% else %}false{% endif %})
+{% endtest %}
+</code></pre></details>
+<details class="src"><summary><code>labs/pretrain/dbt/dbt_project.yml</code> · 完整代码（13 行）</summary><pre><code># 项目 A（预训练数据）练习用的独立 dbt 项目：和平台主 dbt（dbt/）分开，练习表还没生成时不影响平台质量门禁
+# 用法：cd labs/pretrain/dbt &amp;&amp; dbt test --profiles-dir .                     全部断言
+#       dbt test --profiles-dir . --select &quot;path:tests/s3&quot;                     只跑第 3 步
+#       dbt test --profiles-dir . --select &quot;source:pretrain.docs_dedup&quot;         只跑某张表的列级断言
+name: pretrain_lab
+version: &quot;1.0&quot;
+config-version: 2
+profile: pretrain_lab
+model-paths: [&quot;models&quot;]
+test-paths: [&quot;tests&quot;]
+macro-paths: [&quot;macros&quot;]
+target-path: &quot;target&quot;
+log-path: &quot;logs&quot;
+</code></pre></details>
+
+<h3>四类断言</h3>
+<div class="tbl"><table>
+<thead><tr><th>类型</th><th>作用</th><th>项目 A 里的例子</th></tr></thead>
+<tbody>
+<tr><td>结构完整</td><td>主键非空唯一、列值在合法范围</td><td>各表 <code>doc_id</code> 唯一；比例特征在 [0, 1]；<code>edu_int</code> 只能是 0–5</td></tr>
+<tr><td>血缘一致</td><td>下游的输入正好是上游的输出</td><td>去重输入 = 过滤保留；打分输入 ⊆ 去重保留；训练指纹 = 卡片指纹</td></tr>
+<tr><td>业务口径</td><td>统计量落在合理区间</td><td>过滤保留率 50%–98%；单条规则占比 ≤ 30%；英文占比 ≥ 90%；配比偏差 ≤ 2pp；评测污染率 ≤ 0.1%</td></tr>
+<tr><td>方法学</td><td>实验设计和统计结论成立</td><td>验证集零泄漏；各方案 token 相同、训练配置相同；置信区间包含点估计、结论和区间一致</td></tr>
+</tbody></table></div>
+
+<h3>每一步的断言一览</h3>
+<div class="tbl"><table>
+<thead><tr><th>步</th><th>表</th><th>断言数（自定义 + 列级）</th><th>最关键的一条</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td><code>docs_raw</code>、<code>heldout_val</code></td><td class="num">2 + 6</td><td>验证集与训练池零重叠</td></tr>
+<tr><td class="num">2</td><td><code>docs_filtered</code></td><td class="num">3 + 6</td><td>保留率在合理区间</td></tr>
+<tr><td class="num">3</td><td><code>docs_dedup</code></td><td class="num">4 + 3</td><td>去重输入 = 过滤保留</td></tr>
+<tr><td class="num">4</td><td><code>docs_scored</code></td><td class="num">5 + 5</td><td>edu_int 与 edu_score 一致</td></tr>
+<tr><td class="num">5</td><td><code>mix_cards</code>、<code>mix_shares</code>、<code>mix_docs</code></td><td class="num">6 + 3</td><td>各方案 token 数相同</td></tr>
+<tr><td class="num">6</td><td><code>decontam_report</code>、<code>decontam_docs</code></td><td class="num">5 + 0</td><td>与验证集零重叠（覆盖率口径）</td></tr>
+<tr><td class="num">7</td><td><code>ablation_runs</code>、<code>ablation_compare</code></td><td class="num">4 + 3</td><td>结论和置信区间一致</td></tr>
+</tbody></table></div>
+
+<h3>一次跑完全部</h3>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/pretrain/p_lake_sync.py
+cd labs/pretrain/dbt
+dbt test --profiles-dir .</code></pre>
+<p class="expect">只同步已经完成的步骤；还没做的步骤对应的表不存在，相关断言会报 <code>Table not found</code>，这属于正常现象。全部 7 步都完成后再跑，应该全部 PASS。</p>
+<h3>常用 dbt 命令</h3>
+<div class="tbl"><table>
+<thead><tr><th>命令</th><th>作用</th></tr></thead>
+<tbody>
+<tr><td><code>dbt debug --profiles-dir .</code></td><td>检查能否连上 Trino</td></tr>
+<tr><td><code>dbt test --profiles-dir . --select "path:tests/s3"</code></td><td>只跑某一步的自定义断言</td></tr>
+<tr><td><code>dbt test --profiles-dir . --select "source:pretrain.docs_dedup"</code></td><td>只跑某张表的列级断言</td></tr>
+<tr><td><code>dbt test --profiles-dir . --select assert_mix_equal_tokens</code></td><td>只跑一条断言</td></tr>
+<tr><td><code>dbt test --profiles-dir . --store-failures</code></td><td>把违规行写成一张表（在 <code>iceberg.pretrain_dbt_test__audit</code> 下），方便在 DBeaver 里排查</td></tr>
+<tr><td><code>dbt compile --profiles-dir .</code></td><td>只编译不执行，编译后的 SQL 在 <code>target/compiled/</code> 下，可以粘进 DBeaver 手动跑</td></tr>
+<tr><td><code>dbt docs generate --profiles-dir . && dbt docs serve --profiles-dir . --port 8085</code></td><td>生成带表说明和断言列表的文档网站</td></tr>
+</tbody></table></div>
+
+<h3>升级到平台以后</h3>
+<p>把成熟的步骤注册成平台作业后，这些断言可以搬进平台主 dbt，作为"预训练数据主线"每个阶段之后的质量门禁：断言失败，DolphinScheduler 工作流就停在这一步，不让有问题的数据流进下一步。这正是 COCO 主线里"入湖 → dbt → 导出"的做法。</p>
+<h3>面试时怎么讲</h3>
+<p>"我给预训练数据链路的每一步都加了 dbt 断言，共 30 条自定义加 26 条列级，分成结构完整、血缘一致、业务口径、方法学四类。比如去重的输入必须正好是过滤保留的文档、所有配比方案的 token 数必须相同、验证集与训练集 13-gram 重叠必须为 0、报告里的'显著更好'必须和置信区间一致。这样任何一步出错，都会在下一步使用之前被拦下。"</p>
+</section>
+<section id="trouble">
+<h2><span class="tag">附录 A</span>常见报错</h2>
+<div class="tbl"><table>
+<thead><tr><th>报错</th><th>处理</th></tr></thead>
+<tbody>
+<tr><td>流式读取卡住或 <code>ConnectionError</code></td><td><code>export HF_ENDPOINT=https://hf-mirror.com</code>，或确认 <code>.env</code> 里的代理可用</td></tr>
+<tr><td><code>里没有 docs-*.parquet，先运行上一步</code></td><td>按顺序运行，每一步读上一步的输出</td></tr>
+<tr><td>第 4 步 MPS 显存不足</td><td>把 <code>--batch</code> 降到 16 或 8</td></tr>
+<tr><td>多进程版长时间停在"打分：第 1 段开始"</td><td>看有没有"批 1"进度：没有说明在下载模型或初始化 MPS，稍等或设置 <code>HF_ENDPOINT</code>；有进度但很慢就加 <code>--fp16</code> 或降 <code>--batch</code></td></tr>
+<tr><td>多进程版在 Jupyter 里卡住、不打印</td><td>改在终端运行；或者先 Restart Kernel，用 <code>--workers 1</code> 排查</td></tr>
+<tr><td>PySpark 版报 <code>JAVA_HOME is not set</code></td><td>没装 JDK 17 或没设置 <code>JAVA_HOME</code>，见版本 3 的安装命令</td></tr>
+<tr><td>PySpark 版工作进程找不到 torch / fasttext</td><td>确认是在激活 <code>.venv-nu</code> 的终端里运行；脚本会把 <code>PYSPARK_PYTHON</code> 设成当前 Python</td></tr>
+<tr><td>第 5 步提示可用 token 不足</td><td>增大第 1 步的 <code>--n</code>，或者降低 <code>--tokens</code>；所有方案必须用同一个 token 数</td></tr>
+<tr><td>第 6 步某个评测集下载失败</td><td>脚本会跳过它继续执行；数据集名称有变化时，在 Hugging Face 上搜同名数据集替换</td></tr>
+<tr><td>第 7 步每步很慢</td><td>确认打印的设备是 <code>mps</code>；可以把 <code>--batch</code> 降到 16、<code>--steps</code> 同比例增加</td></tr>
+<tr><td>dbt 报 <code>Table not found</code></td><td>对应步骤还没同步进湖：先运行 <code>python labs/pretrain/p_lake_sync.py --steps N</code></td></tr>
+<tr><td>dbt 报 <code>Could not find profile</code></td><td>要在 <code>labs/pretrain/dbt</code> 目录下执行，并带上 <code>--profiles-dir .</code></td></tr>
+<tr><td>图里中文显示成方框</td><td>脚本已设置苹方字体；如果系统没有，安装任意中文字体后重新运行</td></tr>
+</tbody></table></div>
+<p class="note">各个库和模型的接口会更新，报错时以对应项目的官方文档为准。</p>
+</section>
+
+<section id="interview">
+<h2><span class="tag">附录 B</span>面试时这样讲</h2>
+<p>按"删了什么 → 为什么这么删 → 模型变好没有"的顺序讲，每一句都有数字：</p>
+<ul>
+  <li><b>数据规模与切分</b>："我从 FineWeb 取了 10 万篇网页，处理之前先隔离出 2000 篇作为固定验证集，所有对比都在它上面做。"</li>
+  <li><b>过滤</b>："用 13 条 Gopher、C4、FineWeb 的启发式规则做了过滤漏斗，保留 X%；对每条规则抽检被删文档，发现某条规则误删技术文章，放宽后保留率变成 Y%。"</li>
+  <li><b>去重</b>："精确、URL、MinHash 三级去重共去掉 Z%。MinHash 用 5-gram、14×8，拐点约 0.72；抽检候选对，真实 Jaccard 低于 0.5 的占 W%。"</li>
+  <li><b>质量分与配比</b>："用 FineWeb-Edu 分类器打教育价值分，做了硬过滤和 60/30/10 分档配比两种方案，每种都固定 2000 万 token。"</li>
+  <li><b>效果</b>："同一个 2000 万参数的小模型，edu3 方案的验证 loss 比原始数据低 Δ，95% 置信区间是 [a, b]，换种子后结论不变。"</li>
+  <li><b>局限</b>："验证集来自原始分布，对高质量数据可能不完全公平；小模型规模下的结论不一定能直接外推到大模型，这需要更大规模的实验验证。"</li>
+</ul>
+<p class="note">能主动说出局限，往往比只报好结果更有说服力。</p>
+</section>
+
+<section id="reading">
+<h2><span class="tag">附录 C</span>必读资料</h2>
+<div class="tbl"><table>
+<thead><tr><th>资料</th><th>看什么</th></tr></thead>
+<tbody>
+<tr><td>FineWeb 技术报告（Hugging Face 博客与论文）</td><td>过滤规则的来源、MinHash 设置、FineWeb-Edu 分类器的做法和消融结果，和本教程结构最接近</td></tr>
+<tr><td>Gopher 论文附录（MassiveText 质量过滤）</td><td>第 2 步大部分规则的出处</td></tr>
+<tr><td>C4 论文（T5）的数据部分</td><td>行级过滤规则</td></tr>
+<tr><td>Dolma 技术报告</td><td>完整的预训练数据工具链和数据卡片写法</td></tr>
+<tr><td>DCLM 论文</td><td>如何用固定计算预算的小模型实验比较数据策略，对应第 7 步</td></tr>
+<tr><td>datatrove 项目 README 和示例</td><td>工业级实现，对应"之后 A"</td></tr>
+<tr><td>nanoGPT 项目</td><td>第 7 步小模型的参考实现</td></tr>
+</tbody></table></div>
+</section>
+<footer>self-data-close · labs/pretrain · 项目 A 做深 · 2026-11 · FineWeb 使用 ODC-By 1.0 许可，引用时保留来源字段</footer>
+</main>
+</div>
+</body>
+</html>
