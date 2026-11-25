@@ -1,0 +1,18 @@
+# 预训练数据练习：可以直接用环视练习的 .venv-nu，再补装下面这些
+datasets
+huggingface_hub
+datasketch
+xxhash
+transformers
+tiktoken
+fasttext-wheel
+nltk
+datatrove
+torch
+numpy
+pandas
+pyarrow
+matplotlib
+trino
+pyspark==3.5.*
+dbt-trino
