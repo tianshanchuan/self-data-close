@@ -155,6 +155,22 @@ def key_chain(nodes, assets_root):
         k["ext"] = e2
         if e2.get("delta") is not None and k.get("delta") is not None:
             k["base_vs_ext"] = round(e2["delta"] - k["delta"], 4)
+    # 对照组比较
+    ca = by_name.get("compare-arms") or first("eval.arm-compare")
+    if ca:
+        for a in ca.get("assets") or []:
+            j = load(os.path.join(assets_root, a["path"], "compare.json")) if a.get("path") else None
+            if j:
+                k["compare_arms"] = {
+                    "target_slice": j.get("target_slice"),
+                    "verdict_target": j.get("verdict_target"),
+                    "verdict_overall": j.get("verdict_overall"),
+                    "target": j.get("target"),
+                    "overall": j.get("overall"),
+                    "conclusion": j.get("conclusion"),
+                }
+                break
+    
     rl = by_name.get("release")
     if rl:
         k["released"] = bool(rl.get("runId") and rl.get("runStatus") == "success")
@@ -257,6 +273,14 @@ def findings(r):
         out.append(f"轮次：第 {k['round']} 轮，{k.get('round_action') or ''}" + ("——与已有实验结果相同，重复跑同一配方不会改变结论。" if k.get("replica") else "。"))
     if k.get("requirement_headline"):
         out.append(f"下一轮数据需求：{strip(k['requirement_headline'], '数据需求单')}。")
+    # 对照结论
+    if k.get("compare_arms"):
+        ca = k["compare_arms"]
+        if ca.get("conclusion"):
+            out.append(f"对照：{ca['conclusion']}")
+        for lab, x in (("目标切片 " + str(ca.get("target_slice") or "—"), ca.get("target")), ("整体", ca.get("overall"))):
+            if x and x.get("ci"):
+                out.append(f"对照（{lab}）：定向−随机 {x['diff']:+.4f}，95% CI [{x['ci'][0]:+.4f}, {x['ci'][1]:+.4f}]。")
     c = r["counts"]
     out.append(f"可信度：{c['trusted']} 个节点可信、{c['partial']} 个部分可信、{c['untrusted']} 个不可作结论；"
                + ("没有需要处理的可信度问题。" if not r["warnings"] else "问题集中在：" + "、".join(f"{w['label']}（{w['count']} 个节点）" for w in r["warnings"][:3]) + "。"))
@@ -279,10 +303,17 @@ STAGES = [
     ("train", "训练", ["train"]),
     ("eval", "评测", ["eval", "slices", "shift"]),
     ("decide", "决策", ["ledger", "requirement", "gate"]),
-    ("loop", "闭环：补数与重训", ["mine", "extend", "ingest-ext", "dbt-ext", "export-ext", "train-ext"]),
-    ("loop-eval", "闭环：再评测与门禁", ["eval-ext", "slices-ext", "shift-ext", "gate-ext"]),
+    ("loop", "闭环：定向补数与重训", ["mine", "extend", "ingest-ext", "dbt-ext", "export-ext", "train-ext"]),
+    ("loop-eval", "闭环：定向组再评测与门禁", ["eval-ext", "slices-ext", "shift-ext", "gate-ext"]),
+    ("control", "对照组：随机补数与重训", ["extend-rand", "ingest-rand", "dbt-rand", "export-rand", "train-rand", "eval-rand", "slices-rand"]),
+    ("compare", "定向 vs 随机比较", ["compare-arms"]),
     ("release", "轮次与发布", ["rounds", "release"]),
     ("store", "入湖与质量", ["marts", "dbt-marts"]),
+    # 环视闭环（surround）阶段
+    ("surround-base", "多传感器底座", ["sync", "tags"]),
+    ("surround-data", "3D→2D 建集与入湖", ["build", "ingest", "dbt-dataset", "export"]),
+    ("surround-eval", "训练与评测", ["train", "eval", "slices"]),
+    ("surround-plan", "开环规划", ["planning"]),
 ]
 TRUST_COLS = [("pinned", "输入版本绑定"), ("code", "代码可追溯"), ("quality", "数据质量门禁"), ("leakage", "训练/测试泄漏"), ("dsver", "同一数据集版本"),
               ("method", "方法与数据真实性"), ("files", "输入文件仍在"), ("snapshot", "快照可复核"), ("lake", "湖仓实体仍在"), ("rule", "结论规则"), ("recon", "报告与 marts 对账")]
@@ -364,7 +395,7 @@ def stage_summary(sid, mem, k):
     elif sid == "loop-eval":
         e2 = k.get("ext") or {}
         ci = e2.get("ci") or [None, None]
-        txt = f"扩展集重训后整体 Δ={e2.get('delta')}（95% CI [{ci[0]}, {ci[1]}]）"
+        txt = f"扩展集重训后相对第一轮模型整体 Δ={e2.get('delta')}（95% CI [{ci[0]}, {ci[1]}]）"
         if e2.get("target"):
             txt += f"；目标切片 {e2['target'].get('slice')} Δ={e2['target'].get('delta')}"
         if k.get("base_vs_ext") is not None:

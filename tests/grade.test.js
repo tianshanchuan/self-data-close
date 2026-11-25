@@ -107,3 +107,19 @@ test("基线必须来自 release.promote", () => {
   assert.equal(g.level, "exploratory");
   assert.match(g.reasons.join(), /不是发布产出的冠军/);
 });
+
+test("闭环第二轮：同实例第一轮训练权重作为基线（baseline-instance）→ 生产级", () => {
+  const w1 = R("t1", "train.yolo-ft", 11);
+  const w2 = R("t2", "train.yolo-ft", 11);
+  const run = R("r1", "eval.coco-map", 11, [{ key: "weights", runId: "t2", role: "weights" }, { key: "baseweight", runId: "t1", role: "baseline-instance" }]);
+  const g = productionGrade(run, {}, "trusted", world([w1, w2, run], { t1: "production", t2: "production" }));
+  assert.equal(g.level, "production");
+});
+
+test("baseline-instance 来自其它实例 → 探索级", () => {
+  const w1 = R("t1", "train.yolo-ft", 9);
+  const run = R("r1", "eval.coco-map", 11, [{ key: "baseweight", runId: "t1", role: "baseline-instance" }]);
+  const g = productionGrade(run, {}, "trusted", world([w1, run], { t1: "production" }));
+  assert.equal(g.level, "exploratory");
+  assert.match(g.reasons.join(), /不是本实例/);
+});

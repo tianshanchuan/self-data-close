@@ -335,6 +335,17 @@ async function postJSON(url, data) {
   return body;
 }
 
+async function patchJSON(url, data) {
+  const resp = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(data || {}),
+  });
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(body.error || `请求失败 ${resp.status}`);
+  return body;
+}
+
 async function postForm(url, params) {
   const resp = await fetch(url, {
     method: "POST",
@@ -760,6 +771,97 @@ function jumpToJob(id) {
   } else location.hash = h;
 }
 document.addEventListener("click", (e) => {
+  // 项目编辑按钮
+  const editBtn = e.target.closest && e.target.closest("[data-project-edit]");
+  if (editBtn && editBtn.dataset.projectEdit) {
+    e.preventDefault();
+    const projectId = editBtn.dataset.projectEdit;
+    const project = state.projectDetail?.project;
+    if (!project) return;
+    
+    // 创建编辑模态框
+    const modalHTML = `<div class="modal modal-project-edit" role="dialog" aria-labelledby="modal-project-edit-title">
+      <div class="modal-head">
+        <h2 id="modal-project-edit-title">编辑项目说明</h2>
+        <button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button>
+      </div>
+      <form data-project-edit-form="${esc(projectId)}" class="modal-body">
+        <div class="form-group">
+          <label for="project-description">描述（最多 500 字）</label>
+          <textarea id="project-description" name="description" maxlength="500" placeholder="简要描述项目目的">${esc(project.description || "")}</textarea>
+          <div class="help-text">项目的简要说明，会显示在项目标题下方</div>
+        </div>
+        <div class="form-group">
+          <label for="project-background">背景（最多 1000 字）</label>
+          <textarea id="project-background" name="background" maxlength="1000" placeholder="项目背景、数据来源、业务场景等">${esc(project.background || "")}</textarea>
+          <div class="help-text">项目的业务背景和数据来源说明</div>
+        </div>
+        <div class="form-group">
+          <label for="project-goal">目标（最多 1000 字）</label>
+          <textarea id="project-goal" name="goal" maxlength="1000" placeholder="项目要达成的具体目标、关键指标等">${esc(project.goal || "")}</textarea>
+          <div class="help-text">项目的具体业务目标和关键指标</div>
+        </div>
+        <div class="form-group">
+          <label for="project-features">功能作用（最多 1000 字）</label>
+          <textarea id="project-features" name="features" maxlength="1000" placeholder="项目的主要功能、闭环流程等">${esc(project.features || "")}</textarea>
+          <div class="help-text">项目的主要功能模块和闭环流程</div>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-quiet" type="button" data-modal-close>取消</button>
+          <button class="btn btn-primary" type="submit">保存</button>
+        </div>
+      </form>
+    </div>`;
+    
+    openModal(modalHTML);
+    return;
+  }
+  
+  // 项目编辑表单提交
+  const editForm = e.target.closest && e.target.closest("[data-project-edit-form]");
+  if (editForm && e.type === "submit") {
+    e.preventDefault();
+    const projectId = editForm.dataset.projectEditForm;
+    const formData = new FormData(editForm);
+    const update = {
+      description: formData.get("description")?.trim() || "",
+      background: formData.get("background")?.trim() || "",
+      goal: formData.get("goal")?.trim() || "",
+      features: formData.get("features")?.trim() || ""
+    };
+    
+    fetch(`/api/projects/${projectId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(update)
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.ok) {
+          // 更新本地状态
+          if (state.projectDetail?.project?.id === projectId) {
+            Object.assign(state.projectDetail.project, update);
+          }
+          // 更新项目列表
+          const projIndex = state.projects.findIndex(p => p.id === projectId);
+          if (projIndex !== -1) {
+            Object.assign(state.projects[projIndex], update);
+          }
+          
+          closeModal();
+          render();
+          showToast("项目说明已更新", "success");
+        } else {
+          showToast(data.error || "更新失败", "error");
+        }
+      })
+      .catch((err) => {
+        console.error("更新项目失败:", err);
+        showToast("网络错误，请稍后重试", "error");
+      });
+    return;
+  }
+  
   const b = e.target.closest && e.target.closest("[data-jump-job]");
   if (!b || !b.dataset.jumpJob) return;
   e.preventDefault();
@@ -1550,6 +1652,95 @@ async function createProject(name, desc) {
   await loadProjects();
   await loadProjectDetail(r.project.id);
   toast(`项目「${r.project.name}」已创建，之后的作业与数据归属到它`, "ok");
+}
+
+async function editProject(projectId) {
+  const pd = state.projectDetail;
+  if (!pd || !pd.project) return;
+  const p = pd.project;
+  
+  // 创建对话框
+  const dialog = document.createElement("dialog");
+  dialog.className = "modal project-edit-modal";
+  dialog.innerHTML = `
+    <div class="modal-head">
+      <h2 class="modal-title">编辑项目说明</h2>
+      <button class="btn btn-quiet modal-close" type="button" aria-label="关闭">${ICON.close}</button>
+    </div>
+    <form class="modal-body" method="dialog">
+      <div class="form-field">
+        <label for="project-description">描述</label>
+        <textarea id="project-description" name="description" placeholder="一句话说明这个项目要做什么（500 字以内）" maxlength="500">${esc(p.description || "")}</textarea>
+      </div>
+      <div class="form-field">
+        <label for="project-background">背景</label>
+        <textarea id="project-background" name="background" placeholder="项目背景、业务场景、数据来源（1000 字以内）" maxlength="1000">${esc(p.background || "")}</textarea>
+      </div>
+      <div class="form-field">
+        <label for="project-goal">目标</label>
+        <textarea id="project-goal" name="goal" placeholder="要达成的具体目标、量化指标（1000 字以内）" maxlength="1000">${esc(p.goal || "")}</textarea>
+      </div>
+      <div class="form-field">
+        <label for="project-features">功能作用</label>
+        <textarea id="project-features" name="features" placeholder="项目包含的功能模块、在闭环中的位置（1000 字以内）" maxlength="1000">${esc(p.features || "")}</textarea>
+      </div>
+    </form>
+    <div class="modal-foot">
+      <button class="btn btn-secondary" type="button" data-cancel>取消</button>
+      <button class="btn btn-primary" type="button" data-save>保存</button>
+    </div>
+  `;
+  
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  
+  const close = () => {
+    dialog.close();
+    dialog.remove();
+  };
+  
+  dialog.querySelector(".modal-close").addEventListener("click", close);
+  dialog.querySelector("[data-cancel]").addEventListener("click", close);
+  
+  dialog.querySelector("[data-save]").addEventListener("click", async () => {
+    const description = dialog.querySelector("#project-description").value.trim();
+    const background = dialog.querySelector("#project-background").value.trim();
+    const goal = dialog.querySelector("#project-goal").value.trim();
+    const features = dialog.querySelector("#project-features").value.trim();
+    
+    try {
+      const r = await patchJSON(`/api/projects/${encodeURIComponent(projectId)}`, {
+        description,
+        background,
+        goal,
+        features
+      });
+      
+      if (r.ok) {
+        toast("项目说明已更新", "ok");
+        // 更新本地状态
+        if (state.projectDetail && state.projectDetail.project) {
+          state.projectDetail.project.description = description;
+          state.projectDetail.project.background = background;
+          state.projectDetail.project.goal = goal;
+          state.projectDetail.project.features = features;
+        }
+        close();
+        renderView();
+      } else {
+        toast(r.error || "更新失败", "err");
+      }
+    } catch (e) {
+      toast("更新失败: " + e.message, "err");
+    }
+  });
+  
+  // 点击背景关闭
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) {
+      close();
+    }
+  });
 }
 
 function projStatsHTML(p) {
@@ -2496,8 +2687,22 @@ function viewProjectDetail(id) {
     .join("");
   return `<div class="page-head">
     <div class="kicker"><span>台账</span><span class="kicker-sep">/</span><span class="kicker-cn">${esc(p.name)}</span></div>
-    <h1 class="page-title">${esc(p.name)}</h1>
+    <h1 class="page-title">${esc(p.name)} <button class="btn btn-sm btn-secondary" data-project-edit="${esc(p.id)}" style="margin-left:var(--sp-2)">编辑说明</button></h1>
     <p class="page-lead">${esc(p.description || "未填写描述")}</p>
+    <div class="proj-details" style="margin-top:var(--sp-3)">
+      <div class="proj-detail-section">
+        <h3 class="proj-detail-title">背景</h3>
+        <p class="proj-detail-content">${p.background ? esc(p.background) : "<span style='color:var(--muted)'>未填写</span>"}</p>
+      </div>
+      <div class="proj-detail-section">
+        <h3 class="proj-detail-title">目标</h3>
+        <p class="proj-detail-content">${p.goal ? esc(p.goal) : "<span style='color:var(--muted)'>未填写</span>"}</p>
+      </div>
+      <div class="proj-detail-section">
+        <h3 class="proj-detail-title">功能作用</h3>
+        <p class="proj-detail-content">${p.features ? esc(p.features) : "<span style='color:var(--muted)'>未填写</span>"}</p>
+      </div>
+    </div>
     <div class="proj-stats" style="margin-top:var(--sp-3)">
       <span>创建 ${esc((p.createdAt || "").slice(0, 10))}</span><span>资产 <b>${assets.length}</b></span><span>运行 <b>${(pd.runs || []).length}</b></span>
     </div>
@@ -4364,6 +4569,9 @@ function bindViewEvents() {
   );
   main.querySelectorAll("[data-asset]").forEach((b) => b.addEventListener("click", () => openAsset(b.dataset.asset, "preview")));
   main.querySelectorAll("[data-asset-sql]").forEach((b) => b.addEventListener("click", () => openAsset(b.dataset.assetSql, "sql")));
+  main.querySelectorAll("[data-project-edit]").forEach((b) =>
+    b.addEventListener("click", () => editProject(b.dataset.projectEdit))
+  );
   const form = main.querySelector("[data-create-project]");
   if (form) {
     form.addEventListener("submit", (e) => {

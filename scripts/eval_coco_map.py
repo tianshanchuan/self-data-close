@@ -122,6 +122,7 @@ def main():
     ap.add_argument("--dataset", required=True, help="dataset.coco 产物目录（或湖仓导出的同构目录）")
     ap.add_argument("--weights", default="", help="微调权重路径；为空则只评基线")
     ap.add_argument("--baseline", default="", help="基线：空=预训练 yolov8n；champion.json=当前冠军；.pt=指定权重（配对比较）")
+    ap.add_argument("--baseweight", default="", help="基线权重文件路径（优先级高于--baseline；用于闭环第二轮取第一轮权重）")
     ap.add_argument("--out", required=True, help="coco_metrics.json 输出路径")
     ap.add_argument("--conf", type=float, default=0.001)
     ap.add_argument("--iou", type=float, default=0.6)
@@ -155,9 +156,13 @@ def main():
     weights = args.weights or ""
     # 基线槽位（结果里 label 仍为 "pretrained" 以兼容历史读者；真实基线见 report["baseline"]）
     baseline = {"kind": "pretrained", "label": "预训练 yolov8n", "weights": "yolov8n.pt"}
-    if args.baseline and os.path.isdir(args.baseline):
-        args.baseline = os.path.join(args.baseline, "champion.json")  # 输入是发布版本目录
-    if args.baseline:
+    
+    # 优先级：baseweight > baseline > 预训练
+    if args.baseweight and os.path.isfile(args.baseweight):
+        baseline = {"kind": "weights", "label": "指定对照权重", "weights": args.baseweight}
+    elif args.baseline:
+        if os.path.isdir(args.baseline):
+            args.baseline = os.path.join(args.baseline, "champion.json")  # 输入是发布版本目录
         if args.baseline.endswith(".json"):
             ch = json.load(open(args.baseline, encoding="utf-8"))
             # 优先用与 champion.json 同一快照里的 champion.pt（发布资产自带权重，不受后续发布覆盖）

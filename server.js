@@ -3003,6 +3003,32 @@ function resolveRunInputs(job, projectId, reqInputs, artifactsDir, orchInst) {
       if (!d) throw new Error(`输入 ${inp.key}=pinned：实例 #${orchInst} 的入湖节点没有用过 ${inp.node}（先跑入湖节点）`);
       chosen = pickAsset(d.version);
       if (!chosen) throw new Error(`输入 ${inp.key}=pinned：${inp.node} v${d.version} 的资产不存在`);
+    } else if (requested.startsWith("instance:")) {
+      // 编排专用：取「本实例里指定节点名产出」的版本——用于第二轮eval-ext取第一轮train权重
+      if (!orchInst) throw new Error(`输入 ${inp.key}=instance:<节点名> 只能在编排实例里使用`);
+      const targetNode = requested.split(":", 2)[1];
+      if (!targetNode) throw new Error(`输入 ${inp.key}=instance:<节点名> 语法错误，需要指定节点名`);
+      
+      // 查找目标节点的运行
+      const targetRuns = state.runs.filter((r) => 
+        r.orch && String(r.orch.instance) === String(orchInst) && 
+        r.status === "success" && String(r.orch.task) === String(targetNode)
+      );
+      
+      if (targetRuns.length === 0) {
+        throw new Error(`输入 ${inp.key}：实例 #${orchInst} 里还没有节点「${targetNode}」的产出`);
+      }
+      
+      // 取最新的一次运行（按开始时间排序）
+      const targetRun = targetRuns.sort((a, b) => 
+        String(b.startedAt).localeCompare(String(a.startedAt))
+      )[0];
+      
+      const targetAssets = assets.filter((a) => a.runId === targetRun.runId);
+      chosen = targetAssets.length ? pickAsset(targetAssets[0].version || 1) : null;
+      if (!chosen) {
+        throw new Error(`输入 ${inp.key}：节点「${targetNode}」的产出没有对应资产（资产可能被清理）`);
+      }
     } else if (requested === "instance") {
       // 编排专用：取「本实例里上游节点产出」的版本——实例内版本链闭合，不会被期间的手动运行插队
       if (!orchInst) throw new Error(`输入 ${inp.key}=instance 只能在编排实例里使用`);
@@ -4201,6 +4227,44 @@ async function route(req, res) {
     const proj = getProject(projMatch[1]);
     if (!proj) return sendError(res, 404, "项目不存在");
     return sendJson(res, 200, { ok: true, ...projectDetail(proj) });
+  }
+  if (req.method === "PATCH" && projMatch) {
+    // 验证 Content-Type
+    const ct = req.headers["content-type"];
+    if (!ct || !ct.includes("application/json")) {
+      return sendError(res, 415, "只接受 application/json");
+    }
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch (e) {
+      return sendError(res, 400, `JSON 解析失败：${e.message}`);
+    }
+    const proj = getProject(projMatch[1]);
+    if (!proj) return sendError(res, 404, "项目不存在");
+    
+    // 允许更新的字段
+    const allowed = ["description", "background", "goal", "features"];
+    const update = {};
+    for (const key of allowed) {
+      if (key in body) {
+        const val = String(body[key] || "").trim();
+        // 长度限制：描述 500，其他各 1000
+        const max = key === "description" ? 500 : 1000;
+        if (val.length > max) {
+          return sendError(res, 400, `${key} 超过 ${max} 字符限制`);
+        }
+        update[key] = val;
+      }
+    }
+    if (Object.keys(update).length === 0) {
+      return sendError(res, 400, "没有提供可更新的字段（允许：description, background, goal, features）");
+    }
+    
+    // 更新项目
+    Object.assign(proj, update);
+    saveProjects();
+    return sendJson(res, 200, { ok: true, project: proj });
   }
 
   // 数据资产

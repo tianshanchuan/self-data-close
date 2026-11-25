@@ -26,20 +26,44 @@ class Workflows(unittest.TestCase):
             name, job, inputs, ups = node[:4]
             for u in ups:
                 self.assertIn(u, seen, f"{name} 依赖未定义的 {u}")
-            for k in inputs:
+            for k, v in inputs.items():
                 self.assertIn(k, input_keys(job), f"{name}.{k} 不是 {job} 的输入")
+                if isinstance(v, str) and v.startswith("instance:"):
+                    self.assertIn(v.split(":", 1)[1], seen, f"{name}.{k} 引用的节点 {v} 不在它之前")
             seen.add(name)
         return seen
 
     def test_mainline(self):
-        self.assertEqual(len(self.check(ds_sync.PIPELINE)), 25)
+        self.assertEqual(len(self.check(ds_sync.PIPELINE)), 33)
+
+    def test_surround(self):
+        """环视闭环各节点输入 key 合法、上游已定义；nuscenes 取代基础 dataset。"""
+        self.check(ds_sync.SURROUND)
+        nodes = {n[0]: n for n in ds_sync.SURROUND}
+        self.assertEqual(nodes["ingest"][2].get("nuscenes"), "latest")
+        self.assertIn("build", nodes["ingest"][3])
+
+    def test_round2_baseline_is_round1(self):
+        nodes = {n[0]: n for n in ds_sync.PIPELINE}
+        for arm in ("eval-ext", "eval-rand"):
+            self.assertEqual(nodes[arm][2].get("baseweight"), "instance:train", f"{arm} 的基线应为第一轮 train 权重")
+
+    def test_target_slice_fixed(self):
+        nodes = {n[0]: n for n in ds_sync.PIPELINE}
+        for n in ("requirement", "gate", "gate-ext"):
+            self.assertEqual((nodes[n][5] if len(nodes[n]) > 5 else {}).get("targetslice"), "small", f"{n} 目标切片应固定为 small")
+
+    def test_arms_serial(self):
+        """定向组与随机组训练串行（单 MPS）：随机组起点在定向组评测之后"""
+        nodes = {n[0]: n for n in ds_sync.PIPELINE}
+        self.assertTrue({"slices-ext", "shift-ext"} & set(nodes["extend-rand"][3]))
 
     def test_recipe(self):
         self.check(ds_sync.RECIPE)
 
     def test_pinned_requires_ingest(self):
         """review#1：用 pinned 的工作流必须先有入湖节点（smoke 没有，就不能用 pinned）"""
-        for name, nodes in (("mainline", ds_sync.PIPELINE), ("recipe", ds_sync.RECIPE), ("smoke", ds_sync.SMOKE)):
+        for name, nodes in (("mainline", ds_sync.PIPELINE), ("recipe", ds_sync.RECIPE), ("smoke", ds_sync.SMOKE), ("surround", ds_sync.SURROUND)):
             jobs_before = []
             for node in nodes:
                 n, job, inputs = node[:3]

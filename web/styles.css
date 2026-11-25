@@ -2021,3 +2021,73 @@ a.cdot:hover { transform: scale(1.25); }
 .dbtc-bar { position: static; }
 .crow-name code { white-space: pre; }
 .cgroup h3 > span:first-child { font-family: var(--font-sans); font-size: var(--fs-ui); }
+/* 项目详情样式 */
+.proj-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.proj-detail-section {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--sp-3);
+}
+
+.proj-detail-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-top: 0;
+  margin-bottom: var(--sp-2);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.proj-detail-content {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--text-1);
+}
+
+.proj-detail-content p {
+  margin: 0;
+}
+
+/* 编辑说明模态框 */
+.modal-project-edit {
+  max-width: 640px;
+}
+
+.modal-project-edit .form-group {
+  margin-bottom: var(--sp-4);
+}
+
+.modal-project-edit label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: var(--sp-2);
+  color: var(--text-1);
+}
+
+.modal-project-edit textarea {
+  width: 100%;
+  min-height: 80px;
+  font-family: var(--mono-font);
+  font-size: 0.875rem;
+}
+
+.modal-project-edit .help-text {
+  font-size: 0.75rem;
+  color: var(--text-3);
+  margin-top: var(--sp-1);
+}
+
+.modal-project-edit .form-actions {
+  display: flex;
+  gap: var(--sp-2);
+  justify-content: flex-end;
+  margin-top: var(--sp-4);
+}

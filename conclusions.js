@@ -1371,6 +1371,161 @@ BUILDERS["clean.prelabel-qa"] = (art) => {
   };
 };
 
+BUILDERS["eval.arm-compare"] = (art) => {
+  const c = readJson(pick(art, ["eval", "arm_compare", "compare.json"], ["eval", "compare.json"]));
+  if (!c) return null;
+  const o = c.overall || {};
+  const t = c.target || {};
+  const tgt = c.target_slice || "—";
+  const ZH = { better: "定向显著优于随机", worse: "随机显著优于定向", nodiff: "无显著差异", insufficient: "样本不足" };
+  const EN = { better: "targeted significantly better", worse: "random significantly better", nodiff: "no significant difference", insufficient: "insufficient samples" };
+  const vt = c.verdict_target || "insufficient";
+  const verdict = vt === "better" ? "pass" : vt === "insufficient" ? "insufficient" : vt === "worse" ? "fail" : "warn";
+  const ciTxt = (x) => (x && x.ci ? `[${num(x.ci[0], 4)}, ${num(x.ci[1], 4)}]` : "—");
+  const vb = c.vs_baseline || {};
+  return {
+    verdict,
+    headline: L(
+      `定向 vs 随机：目标切片 ${tgt} ${ZH[vt]}（差值 ${num(t.diff, 4)}，CI ${ciTxt(t)}）；整体${ZH[c.verdict_overall] || "—"}（差值 ${num(o.diff, 4)}）`,
+      `Targeted vs random: ${tgt} ${EN[vt]} (diff ${num(t.diff, 4)}, CI ${ciTxt(t)}); overall ${EN[c.verdict_overall] || "—"}`
+    ),
+    metrics: [
+      metric("目标切片差值（定向−随机）", "Target diff", num(t.diff, 4), { good: t.ci && t.ci[0] > 0, bad: t.ci && t.ci[1] < 0 }),
+      metric("目标切片差值 95% CI", "Target diff CI", ciTxt(t), { display: ciTxt(t) }),
+      metric("整体差值（定向−随机）", "Overall diff", num(o.diff, 4), { good: o.ci && o.ci[0] > 0, bad: o.ci && o.ci[1] < 0 }),
+      metric("整体差值 95% CI", "Overall diff CI", ciTxt(o), { display: ciTxt(o) }),
+      metric("定向组 mAP50", "Targeted mAP50", num(o.direct_mAP50, 4)),
+      metric("随机组 mAP50", "Random mAP50", num(o.random_mAP50, 4)),
+    ],
+    interpretation: L(
+      `两组补数张数相同、训练配方相同，在同一测试集上按图像配对 bootstrap（${o.n_boot || "—"} 轮、${o.n_images || "—"} 张图）直接比较两组模型：目标切片 ${tgt} 上定向 − 随机 = ${num(t.diff, 4)}，95% CI ${ciTxt(t)}，${ZH[vt]}。` +
+        `相对第一轮基线，定向组整体 Δ=${num(vb.direct_delta, 4)}、随机组 Δ=${num(vb.random_delta, 4)}；目标切片定向 Δ=${num(vb.direct_target_delta, 4)}、随机 Δ=${num(vb.random_target_delta, 4)}。` +
+        (vt === "better" ? "提升来自「定向挑选」本身，而不只是数据变多。" : "这一轮不能证明定向挑选比随机补数更有效。"),
+      `Same add count and recipe, paired bootstrap on the same test set: targeted − random on ${tgt} = ${num(t.diff, 4)}, CI ${ciTxt(t)} (${EN[vt]}).`
+    ),
+    caveats: [
+      L("只比较一轮、一个种子；结论要稳，需要多轮或多种子复现。", "Single round and seed; replicate for robustness."),
+      L("COCO 候选图自带真值，没有计入标注成本与标注误差。", "COCO candidates ship with ground truth; labeling cost and noise are not modeled."),
+    ],
+    nextActions: vt === "better"
+      ? [{ label: L("发布门禁", "Release gate"), jobId: "eval.regression", reason: L("定向有效，进入发布判定", "Targeted works; proceed to the gate") }]
+      : [{ label: L("调整需求单", "Revise requirement"), jobId: "loop.requirement", reason: L("换挖掘规则或目标切片后再跑一轮", "Change mining rule or target and rerun") }],
+    charts: [
+      chart("arm-ci", {
+        kind: "forest",
+        title: L("定向 − 随机 mAP50 差值（95% CI）", "Targeted − random mAP50 (95% CI)"),
+        rows: [
+          ...(t.ci ? [{ name: L(`目标切片 ${tgt}`, `Target ${tgt}`), v: t.diff, ci: t.ci }] : []),
+          ...(o.ci ? [{ name: L("整体", "Overall"), v: o.diff, ci: o.ci }] : []),
+        ],
+        ref: 0,
+        digits: 4,
+      }),
+    ],
+  };
+};
+
+
+BUILDERS["collect.nuscenes-sync"] = (art) => {
+  const r = readJson(path.join(art, "nuscenes", "sync", "sync_report.json"));
+  if (!r) return null;
+  const q = r.quality || {};
+  const iss = r.issues || {};
+  const full = q.full_camera_rate ?? 0;
+  const sync = q.cam_lidar_sync_rate ?? 0;
+  const verdict = full >= 0.99 && sync >= 0.95 ? "pass" : full >= 0.9 && sync >= 0.8 ? "warn" : "fail";
+  return {
+    verdict,
+    headline: L(
+      `关键帧 ${r.keyframes} · 场景 ${r.scenes}：6 路相机齐全率 ${full}，相机-LIDAR 同步率 ${sync}`,
+      `${r.keyframes} keyframes, ${r.scenes} scenes: full-camera ${full}, cam-LIDAR sync ${sync}`
+    ),
+    metrics: [
+      metric("关键帧", "Keyframes", r.keyframes), metric("场景", "Scenes", r.scenes),
+      metric("6 路相机齐全率", "Full-camera rate", full, { good: full >= 0.99 }),
+      metric("相机-LIDAR 同步率", "Cam-LIDAR sync", sync, { good: sync >= 0.95 }),
+      metric("位姿齐全率", "Ego-pose rate", q.ego_pose_rate ?? 0),
+    ],
+    interpretation: L(
+      `多传感器数据底座：对齐 6 路相机 + LIDAR_TOP + 自车位姿。缺相机 ${iss.missing_camera || 0} 帧、相机-LIDAR 失步 ${iss.cam_lidar_desync || 0} 帧、位姿缺失 ${iss.missing_calib || 0} 帧、位姿跳变 ${iss.ego_jump || 0} 帧。下游场景切片、建集、质量门禁都以它为输入。`,
+      `Multi-sensor base: 6 cameras + LIDAR_TOP + ego pose aligned per keyframe.`
+    ),
+    caveats: [L("nuScenes mini 仅约 400 关键帧、10 场景，统计波动大，结论为流程演示。", "nuScenes mini is tiny; treat as a pipeline demo.")],
+    nextActions: [{ label: L("场景切片与标签", "Scene tags"), jobId: "quality.nuscenes-scene-tags", reason: L("给关键帧打场景/运动标签", "Tag keyframes") }],
+    charts: [],
+  };
+};
+
+BUILDERS["quality.nuscenes-scene-tags"] = (art) => {
+  const r = readJson(path.join(art, "nuscenes", "tags", "tags_report.json"));
+  if (!r) return null;
+  const tc = r.tag_counts || {};
+  return {
+    verdict: "pass",
+    headline: L(`场景标签：${Object.entries(tc).slice(0, 5).map(([k, v]) => `${k}=${v}`).join("，")}`,
+                `Scene tags: ${Object.entries(tc).slice(0, 5).map(([k, v]) => `${k}=${v}`).join(", ")}`),
+    metrics: Object.entries(tc).slice(0, 8).map(([k, v]) => metric(k, k, v)),
+    interpretation: L(
+      `按场景描述（夜间/雨）与自车运动（转弯/停车/直行）、目标密度给 ${r.keyframes} 个关键帧打标签，作为时序/场景粒度难例挖掘的检索依据。`,
+      `Tags per keyframe for scene/motion/density, used as retrieval keys for mining.`
+    ),
+    caveats: [],
+    nextActions: [{ label: L("3D→2D 建集", "Build 2D dataset"), jobId: "dataset.nuscenes-2d", reason: L("投影成 COCO 版式 2D 检测集", "Project to COCO-layout 2D") }],
+    charts: [],
+  };
+};
+
+BUILDERS["dataset.nuscenes-2d"] = (art) => {
+  const r = readJson(path.join(art, "nuscenes_dataset", "build_report.json"));
+  if (!r) return null;
+  const tr = r.train || {}, va = r.val || {}, te = r.test || {};
+  const verdict = te.images && te.images >= 60 ? "pass" : "warn";
+  return {
+    verdict,
+    headline: L(
+      `nuScenes 2D 建集：${r.images} 图 / ${r.boxes} 框，train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}（按场景切分）`,
+      `nuScenes 2D: ${r.images} imgs / ${r.boxes} boxes, train/val/test = ${tr.images || 0}/${va.images || 0}/${te.images || 0}`
+    ),
+    metrics: [
+      metric("图片", "Images", r.images), metric("框", "Boxes", r.boxes),
+      metric("train", "train", tr.images || 0), metric("val", "val", va.images || 0),
+      metric("test", "test", te.images || 0, { good: (te.images || 0) >= 60 }),
+      metric("类别", "Classes", r.classes),
+    ],
+    interpretation: L(
+      `把 3D 框投影到 ${(r.cameras || []).length} 路相机生成 COCO 版式 2D 检测集，类别映射到 COCO 名（沿用预训练检测头）。按场景切 train/val/test，test 固定（test_ids_hash=${r.test_ids_hash || "—"}），同一场景不跨切分以避免相邻帧泄漏。产物与 COCO 建集同构，训练/评测/切片/门禁直接复用。`,
+      `3D boxes projected to ${(r.cameras || []).length} cameras as COCO-layout 2D; scene-disjoint splits; drop-in for the COCO chain.`
+    ),
+    caveats: [
+      ...((te.images || 0) < 60 ? [L(`测试集仅 ${te.images || 0} 张（mini 体量），CI 会很宽，结论仅为流程演示。`, `Tiny test set; wide CI.`)] : []),
+      L("2D 框来自 3D 投影的外接矩形，边界略偏保守；真值质量取决于 nuScenes 标注。", "2D boxes are projected 3D hulls."),
+    ],
+    nextActions: [{ label: L("入湖", "Ingest"), jobId: "lakehouse.ingest", reason: L("nuScenes 数据集入湖、过 dbt、再训练评测", "Ingest and run the chain") }],
+    charts: [],
+  };
+};
+
+BUILDERS["eval.nuscenes-planning"] = (art) => {
+  const r = readJson(path.join(art, "nuscenes", "planning", "planning_openloop.json"));
+  if (!r) return null;
+  return {
+    verdict: r.ADE != null ? "pass" : "warn",
+    headline: L(`开环规划基线（恒速度，时域 ${r.horizon_s}s）：ADE ${r.ADE}m · FDE ${r.FDE}m（${r.cases} 例）`,
+                `Open-loop planning baseline (CV, ${r.horizon_s}s): ADE ${r.ADE}m, FDE ${r.FDE}m`),
+    metrics: [
+      metric("ADE(m)", "ADE(m)", r.ADE), metric("FDE(m)", "FDE(m)", r.FDE),
+      metric("样本数", "Cases", r.cases), metric("时域(s)", "Horizon(s)", r.horizon_s),
+    ],
+    interpretation: L(
+      `从自车位姿抽取未来 ${r.horizon_s}s 轨迹，用恒速度外推作为最弱规划基线，算 ADE/FDE 开环误差（越小越好）。这是端到端规划评测的雏形：后续学习式规划器要在同一口径上显著优于它。`,
+      `Constant-velocity open-loop baseline; a learned planner must beat it on the same metric.`
+    ),
+    caveats: [L("开环评测不暴露误差累积；端到端还需仿真闭环评测。", "Open-loop hides compounding error.")],
+    nextActions: [],
+    charts: [],
+  };
+};
+
 const COVERED = Object.keys(BUILDERS);
 
 module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED, ENGINE, L, genericConclusion };

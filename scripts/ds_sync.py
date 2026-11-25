@@ -35,8 +35,8 @@ PIPELINE = [
     ("slices", "eval.slices", {"eval": I}, ["eval"], True),
     ("shift", "eval.shift", {"eval": I}, ["eval"], True),
     ("ledger", "loop.badcase-ledger", {"slices": I}, ["slices"], True),
-    ("requirement", "loop.requirement", {"slices": I, "shift": I, "ledger": I}, ["ledger", "shift"], True),
-    ("gate", "eval.regression", {"metrics": I, "slices": I, "shift": I, "req": I}, ["requirement"], True),
+    ("requirement", "loop.requirement", {"slices": I, "shift": I, "ledger": I}, ["ledger", "shift"], True, {"targetslice": "small"}),
+    ("gate", "eval.regression", {"metrics": I, "slices": I, "shift": I, "req": I}, ["slices", "shift"], True, {"targetslice": "small"}),
     # ── 第二段：闭环（按需求单挖难例 → 扩展集 → 入湖 → 重训 → 再评测 → 再过门禁）──
     ("mine", "mine.hard", {"dataset": "pinned", "weights": I, "req": I}, ["gate"], True),
     ("extend", "dataset.extend", {"base": "pinned", "pool": I}, ["mine"], True),
@@ -44,10 +44,20 @@ PIPELINE = [
     ("dbt-ext", "quality.dbt", {"ext": I}, ["ingest-ext"], False),
     ("export-ext", "lakehouse.read", {"ext": I}, ["dbt-ext"], False),
     ("train-ext", "train.yolo-ft", {"lakehouse": I}, ["export-ext"], False),
-    ("eval-ext", "eval.coco-map", {"lakehouse": I, "weights": I}, ["train-ext"], True),
+    ("eval-ext", "eval.coco-map", {"lakehouse": I, "weights": I, "baseweight": "instance:train"}, ["train-ext"], True),
     ("slices-ext", "eval.slices", {"eval": I}, ["eval-ext"], True),
     ("shift-ext", "eval.shift", {"eval": I}, ["eval-ext"], True),
-    ("gate-ext", "eval.regression", {"metrics": I, "slices": I, "shift": I, "req": I}, ["slices-ext", "shift-ext"], True),
+    # 随机对照分支
+    ("extend-rand", "dataset.extend-rand", {"base": "pinned", "pool": I}, ["slices-ext", "shift-ext"], True),  # 串行：等定向组评测完再跑随机组（单 MPS）
+    ("ingest-rand", "lakehouse.ingest", {"extrand": I}, ["extend-rand"], False),
+    ("dbt-rand", "quality.dbt", {"extrand": I}, ["ingest-rand"], False),
+    ("export-rand", "lakehouse.read", {"extrand": I}, ["dbt-rand"], False),
+    ("train-rand", "train.yolo-ft", {"lakehouse": I}, ["export-rand"], False),
+    ("eval-rand", "eval.coco-map", {"lakehouse": I, "weights": I, "baseweight": "instance:train"}, ["train-rand"], True),
+    ("slices-rand", "eval.slices", {"eval": I}, ["eval-rand"], True),
+    # 定向组 vs 随机组比较
+    ("compare-arms", "eval.arm-compare", {"evaldirect": "instance:eval-ext", "evalrandom": "instance:eval-rand", "slicesdirect": "instance:slices-ext", "slicesrandom": "instance:slices-rand"}, ["slices-ext", "slices-rand"], True),
+    ("gate-ext", "eval.regression", {"metrics": "instance:eval-ext", "slices": "instance:slices-ext", "shift": "instance:shift-ext", "req": I}, ["slices-ext", "shift-ext", "compare-arms"], True, {"targetslice": "small"}),
     ("rounds", "loop.rounds", {"gate": I}, ["gate-ext"], True),
     ("release", "release.promote", {"gate": I}, ["rounds"], True),
     ("marts", "lakehouse.loop", {"gate": I, "ledger": I, "mining": I, "rounds": I}, ["release"], False),
@@ -73,6 +83,22 @@ for _k, _p in RECIPES:
     RECIPE.append((f"train-{_k}", "train.yolo-ft", {"lakehouse": "instance"}, _up, False, _p))
     RECIPE.append((f"eval-{_k}", "eval.coco-map", {"lakehouse": "instance", "weights": "instance"}, [f"train-{_k}"], True))
 RECIPE.append(("report", "pipeline.report", {}, [f"eval-{RECIPES[-1][0]}"], True))
+
+# 环视闭环（nuScenes 2D）：多传感器对齐 + 场景标签 + 3D→2D 建集 → 入湖/门禁/导出 → 训练 → 评测/切片 → 开环规划
+# 复用 COCO 的训练/评测/切片/门禁作业，数据集换成 nuScenes 2D（nuscenes 输入取代基础 dataset）。
+SURROUND = [
+    ("sync", "collect.nuscenes-sync", {}, [], False),
+    ("tags", "quality.nuscenes-scene-tags", {}, ["sync"], True),
+    ("build", "dataset.nuscenes-2d", {}, ["sync"], False),
+    ("ingest", "lakehouse.ingest", {"nuscenes": "latest"}, ["build"], False),
+    ("dbt-dataset", "quality.dbt", {"nuscenes": "pinned"}, ["ingest"], False),
+    ("export", "lakehouse.read", {"nuscenes": "pinned"}, ["dbt-dataset"], False),
+    ("train", "train.yolo-ft", {"lakehouse": I}, ["export"], False),
+    ("eval", "eval.coco-map", {"lakehouse": I, "weights": I}, ["train"], True),
+    ("slices", "eval.slices", {"eval": I}, ["eval"], True),
+    ("planning", "eval.nuscenes-planning", {}, ["sync"], True),
+    ("report", "pipeline.report", {}, ["slices", "planning"], True),
+]
 
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
@@ -153,13 +179,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--project-id", default=os.environ.get("projectId", "default"))
-    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe"], default="mainline")
+    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround"], default="mainline")
     args = ap.parse_args()
     global PIPELINE, WF_NAME
     if args.pipeline == "smoke":
         PIPELINE, WF_NAME = SMOKE, "sdc-smoke"
     elif args.pipeline == "recipe":
         PIPELINE, WF_NAME = RECIPE, "sdc-recipe"
+    elif args.pipeline == "surround":
+        PIPELINE, WF_NAME = SURROUND, "sdc-surround"
     # 工作流名按控制台项目隔离：同名会让后同步的项目覆盖先同步的项目（节点里的 projectId 被改写，原项目看不到这条工作流）
     LEGACY_NAME = WF_NAME
     WF_NAME = f"{LEGACY_NAME}-{args.project_id}"
@@ -219,6 +247,7 @@ def main():
                 name, job, inputs, ups, allow_fail = node[:5]
                 jp = node[5] if len(node) > 5 else None
                 c = code_of[name]
+                inputs = {k: (f"instance:{code_of[v.split(':', 1)[1]]}" if isinstance(v, str) and v.startswith("instance:") else v) for k, v in inputs.items()}
                 params = {"localParams": [], "rawScript": shell_for(job, inputs, args.project_id, allow_fail, jp), "resourceList": []}
                 t = {
                     "code": c, "name": name, "description": f"sdc job {job}", "taskType": "SHELL",
