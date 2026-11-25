@@ -27,3 +27,9 @@ dbt/.user.yml
 
 # 其他 AI 工具的本地记忆，不入库
 .workbuddy-ai/
+.venv-nu/
+.ipynb_checkpoints/
+Untitled*.ipynb
+.user.yml
+**/dbt/target/
+**/dbt/logs/

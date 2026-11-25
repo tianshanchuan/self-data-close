@@ -129,6 +129,8 @@ const ICON = {
 
 // ── 状态与工具 ───────────────────────────────────────────────────
 const state = {
+  labDoc: localStorage.getItem("sdc.labDoc") || "",
+  tutNavHidden: localStorage.getItem("sdc.tutNavHidden") === "1", // 实战教程文档导航是否折叠（记住上次的选择）
   config: null,
   health: null,
   jobs: [],
@@ -3327,7 +3329,32 @@ function labStepDone(lab, idx, step) {
   return localStorage.getItem(`sdc.lab.${lab.id}.${idx}`) === "1";
 }
 
+const TUTORIAL_DOCS = [
+  { group: "数据工程实操", items: [
+    { id: "pretrain", title: "项目 A 做深 · 预训练数据（7 步）", file: "/tutorials/pretrain-data-engineering-course.html" },
+    { id: "surround", title: "环视闭环 · 数据工程（阶段 1–5）", file: "/tutorials/surround-data-engineering-course.html" },
+    { id: "coco", title: "COCO 检测闭环 · 分层实验 L1–L4", file: "/tutorials/coco-experiments-tutorial.html" },
+  ] },
+  { group: "平台步骤卡", items: [{ id: "cards", title: "三个项目的步骤与进度", file: "" }] },
+];
 function viewLabs() {
+  // 左侧文档导航 + 右侧阅读区：HTML 教程用 iframe 原样嵌入（教程自带样式和目录，互不干扰）；「步骤卡」沿用原来的进度卡片
+  const all = TUTORIAL_DOCS.flatMap((g) => g.items);
+  const cur = all.find((d) => d.id === state.labDoc) || all[0];
+  const nav = TUTORIAL_DOCS.map((g) => `<div class="tut-group">${esc(g.group)}</div>` + g.items.map((d) =>
+    `<button type="button" class="tut-link${d.id === cur.id ? " is-active" : ""}" data-lab-doc="${d.id}">${esc(d.title)}</button>`).join("")).join("");
+  const body = cur.file ? `<iframe class="tut-frame" src="${cur.file}" title="${esc(cur.title)}"></iframe>` : labCardsHTML();
+  const railHidden = document.body.classList.contains("rail-collapsed");
+  const tools = `<div class="tut-tools">
+      <button type="button" class="btn btn-quiet btn-sm" data-toggle-rail title="折叠 / 展开最左侧的闭环管线导航">${railHidden ? "» 展开管线栏" : "« 收起管线栏"}</button>
+      <button type="button" class="btn btn-quiet btn-sm" data-toggle-tutnav title="折叠 / 展开教程目录">${state.tutNavHidden ? "» 展开目录" : "« 收起目录"}</button>
+    </div>`;
+  const bar = cur.file
+    ? `<div class="tut-bar">${tools}<b class="tut-title">${esc(cur.title)}</b><a class="btn btn-quiet btn-sm" href="${cur.file}" target="_blank" rel="noopener">新窗口打开</a></div>`
+    : `<div class="tut-bar">${tools}</div>`;
+  return `<div class="tut-layout${state.tutNavHidden ? " nav-hidden" : ""}"><nav class="tut-nav" aria-label="教程目录"><div class="tut-nav-title">实战教程</div>${nav}</nav><section class="tut-main">${bar}${body}</section></div>`;
+}
+function labCardsHTML() {
   if (typeof LABS === "undefined") return `<div class="empty">教程数据未加载</div>`;
   const cards = LABS.map((lab) => {
     const done = lab.steps.map((st, i) => labStepDone(lab, i, st)).filter(Boolean).length;
@@ -3370,8 +3397,7 @@ function viewLabs() {
     </article>`;
   }).join("");
   return `<div class="page-head">
-    <div class="kicker"><span>实战教程</span><span class="kicker-sep">/</span><span class="kicker-cn">三个简历级项目</span></div>
-    <h1 class="page-title">实战教程</h1>
+    <h1 class="page-title">三个项目的步骤与进度</h1>
     <p class="page-lead">三个项目都在当前平台上跑：步骤状态自动跟作业运行记录联动，手动步骤（建项目、DS 编排等）可自行标记。按 A → B → C 顺序做，每个项目结束都能拿出一份可讲的交付物。</p>
   </div>
   ${cards}`;
@@ -4260,6 +4286,7 @@ function currentHash() {
 
 function renderView() {
   const h = currentHash();
+  document.body.classList.toggle("rail-collapsed", h === "#/labs" && localStorage.getItem("sdc.railCollapsed") === "1"); // 管线栏折叠只在实战教程页生效，切到其它页面自动展开
   const main = document.getElementById("main");
   if (h === "#/stage/storage") {
     if (state.services === null) loadServices();
@@ -4548,6 +4575,27 @@ function bindViewEvents() {
       const [labId, idx] = b.dataset.labStep.split(":");
       const key = `sdc.lab.${labId}.${idx}`;
       localStorage.setItem(key, localStorage.getItem(key) === "1" ? "0" : "1");
+      renderView();
+    })
+  );
+  main.querySelectorAll("[data-toggle-rail]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const on = document.body.classList.toggle("rail-collapsed"); // body 上加/去掉 class，CSS 负责把管线栏推出去
+      localStorage.setItem("sdc.railCollapsed", on ? "1" : "0");
+      renderView();
+    })
+  );
+  main.querySelectorAll("[data-toggle-tutnav]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.tutNavHidden = !state.tutNavHidden;
+      localStorage.setItem("sdc.tutNavHidden", state.tutNavHidden ? "1" : "0");
+      renderView();
+    })
+  );
+  main.querySelectorAll("[data-lab-doc]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.labDoc = b.dataset.labDoc; // 记住当前文档，定时刷新重画时不会跳回第一篇
+      localStorage.setItem("sdc.labDoc", state.labDoc);
       renderView();
     })
   );

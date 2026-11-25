@@ -2091,3 +2091,31 @@ a.cdot:hover { transform: scale(1.25); }
   justify-content: flex-end;
   margin-top: var(--sp-4);
 }
+/* ── 实战教程：左侧文档导航 + iframe 阅读区 ── */
+.tut-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--sp-4); min-height: calc(100vh - 120px); }
+.tut-nav { border-right: 1px solid var(--line); padding-right: var(--sp-3); position: sticky; top: var(--sp-4); align-self: start; }
+.tut-nav-title { font-weight: 600; font-size: 18px; margin-bottom: var(--sp-3); }
+.tut-group { font-size: 12px; color: var(--muted); margin: var(--sp-4) 0 var(--sp-2); }
+.tut-link { display: block; width: 100%; text-align: left; background: none; border: 0; border-left: 2px solid transparent; padding: 6px 10px; margin-left: -12px; color: var(--ink-soft); font: inherit; font-size: 14px; line-height: 1.45; cursor: pointer; }
+.tut-link:hover { color: var(--signal); }
+.tut-link.is-active { border-left-color: var(--signal); color: var(--ink); font-weight: 600; }
+.tut-main { min-width: 0; display: flex; flex-direction: column; }
+.tut-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); margin-bottom: var(--sp-2); }
+.tut-frame { flex: 1; width: 100%; min-height: calc(100vh - 170px); border: 1px solid var(--line); background: #fff; }
+@media (max-width: 900px) { .tut-layout { grid-template-columns: minmax(0, 1fr); } .tut-nav { position: static; border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: var(--sp-3); } }
+
+/* 折叠：管线栏与教程目录都向左推入；transition 让收起/展开有过渡 */
+.frame { transition: grid-template-columns .25s ease; }
+.rail { transition: transform .25s ease, opacity .2s ease; }
+@media (min-width: 1024px) {
+  body.rail-collapsed .frame { grid-template-columns: 0 minmax(0, 1fr); }
+  body.rail-collapsed .rail { transform: translateX(-100%); opacity: 0; pointer-events: none; overflow: hidden; }
+}
+@media (max-width: 1023px) { body.rail-collapsed .rail { display: none; } }
+.tut-layout { transition: grid-template-columns .25s ease; }
+.tut-nav { transition: transform .25s ease, opacity .2s ease; }
+.tut-layout.nav-hidden { grid-template-columns: 0 minmax(0, 1fr); gap: 0; }
+.tut-layout.nav-hidden .tut-nav { transform: translateX(-100%); opacity: 0; pointer-events: none; overflow: hidden; border: 0; padding: 0; }
+.tut-tools { display: flex; gap: var(--sp-1); flex-shrink: 0; }
+.tut-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .frame, .rail, .tut-layout, .tut-nav { transition: none; } }

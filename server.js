@@ -3668,7 +3668,7 @@ async function route(req, res) {
 
   // 基础安全头 + 本机 Host/Origin 校验（本地平台，无鉴权但拒绝跨站请求）
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN"); // 只允许本站页面嵌入（实战教程用 iframe 嵌 /tutorials/*.html），其它网站仍不能嵌入
   res.setHeader("Referrer-Policy", "same-origin");
   const hostOk = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.host || ""));
   const origin = req.headers.origin;
@@ -4609,6 +4609,13 @@ async function route(req, res) {
   }
   if (!p.includes(".")) {
     return serveStatic(res, path.join(WEB, "index.html"));
+  }
+  // 实战教程：/tutorials/<文件名>.html 直接读 docs/ 下的原文件（先找 docs/，再找 docs/labs/），不再复制一份到 web/
+  const tut = p.match(/^\/tutorials\/([\w.-]+\.html)$/);
+  if (tut) {
+    const DOCS = path.join(ROOT, "docs");
+    const hit = [path.join(DOCS, tut[1]), path.join(DOCS, "labs", tut[1])].find((f) => fs.existsSync(f));
+    return serveStatic(res, hit || path.join(DOCS, tut[1]));
   }
   const safe = path.normalize(p).replace(/^(\.\.[/\\])+/, "");
   return serveStatic(res, path.join(WEB, safe));
