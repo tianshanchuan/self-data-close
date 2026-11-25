@@ -1,0 +1,20 @@
+# 环视练习虚拟环境 .venv-nu 的依赖（和平台 .venv 分开）
+numpy
+scipy
+pandas
+pyarrow
+pillow
+matplotlib
+trino
+nuscenes-devkit
+shapely
+rerun-sdk
+open3d
+av
+faiss-cpu
+open_clip_torch
+torch
+torchvision
+mlflow
+pyspark==3.5.*
+dbt-trino

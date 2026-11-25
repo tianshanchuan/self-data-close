@@ -1,0 +1,16 @@
+version: 2
+
+# 环视闭环练习表（labs/surround 生成）。只有这些表存在时，下面 tests/surround 的断言才能跑：
+#   cd labs/surround/dbt && dbt test --profiles-dir .
+sources:
+  - name: iceberg_dwd
+    database: iceberg
+    schema: dwd
+    tables:
+      - name: frame_sync
+        description: "关键帧级多传感器同步：6 路相机齐全性、相机-激光雷达时间差、自车位移"
+        columns:
+          - name: sample_token
+            tests: [not_null, unique]
+      - name: sweep_intervals
+        description: "每通道相邻帧时间间隔（含 sweeps）"

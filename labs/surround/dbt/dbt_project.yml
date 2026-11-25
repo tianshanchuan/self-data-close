@@ -1,0 +1,9 @@
+# 环视练习用的独立 dbt 项目：和平台主 dbt（dbt/）分开，避免练习表不存在时让平台质量门禁失败
+name: surround_lab
+version: "1.0"
+config-version: 2
+profile: surround_lab
+model-paths: ["models"]
+test-paths: ["tests"]
+target-path: "target"
+log-path: "logs"
