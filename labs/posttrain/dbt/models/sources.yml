@@ -1,0 +1,74 @@
+version: 2
+sources:
+  - name: posttrain
+    database: iceberg
+    schema: posttrain
+    tables:
+      - name: convs_raw
+        description: "第 1 步：训练候选池，一条对话一行（不含正文）"
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: prompt_sha1
+            tests: [not_null]
+          - name: source
+            tests: [{accepted_values: {values: ["ultrachat", "dolly", "alpaca"]}}]
+      - name: heldout
+        description: "第 1 步：固定评测集，dev 找坏例、test 报告结论"
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: split
+            tests: [{accepted_values: {values: ["dev", "test"]}}]
+      - name: eval_prompts
+        description: "第 1 步：公开评测题（IFEval、MT-Bench）的指纹"
+      - name: convs_filtered
+        description: "第 2 步：规则过滤，带 9 条规则的命中标记"
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: kept
+            tests: [not_null]
+      - name: convs_dedup
+        description: "第 3 步：指令去重，只含第 2 步保留的"
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+      - name: convs_scored
+        description: "第 4 步：奖励模型分、主题簇、复杂度"
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: rm_pct
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: complexity
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: topic
+            tests: [not_null]
+      - name: select_cards
+        description: "第 5 步：每个选数方案一张数据卡片"
+        columns:
+          - name: recipe
+            tests: [not_null, unique]
+      - name: select_convs
+        description: "第 5 步：方案 × 对话的桥接表"
+      - name: decontam_report
+        description: "第 6 步：方案 × 评测集的污染汇总"
+      - name: decontam_convs
+        description: "第 6 步：污染对话明细"
+        columns:
+          - name: coverage
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+      - name: sft_runs
+        description: "第 7 步：每次训练或评测一行"
+      - name: sft_compare
+        description: "第 7 步：各方案相对基线的对比结论"
+      - name: loop_gaps
+        description: "第 8 步：每个主题的坏例率与训练占比"
+      - name: loop_extra
+        description: "第 8 步：定向补进来的对话"
+      - name: pref_pairs
+        description: "第 9 步：偏好数据逐对质检"
+        columns:
+          - name: pair_id
+            tests: [not_null, unique]

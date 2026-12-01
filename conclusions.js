@@ -1526,6 +1526,270 @@ BUILDERS["eval.nuscenes-planning"] = (art) => {
   };
 };
 
+function absInput(run, key) { // 结论重建时仍能读到这次钉住的版本目录
+  const hit = ((run && run.inputs) || []).find((i) => i && i.key === key && i.path && i.source !== "unused");
+  if (!hit) return "";
+  return path.isAbsolute(hit.path) ? hit.path : path.resolve(__dirname, hit.path);
+}
+
+function readCurveFile(file) {
+  const rows = [];
+  for (const line of readLines(file, 250000)) {
+    try {
+      const r = JSON.parse(line);
+      if (r && typeof r.step === "number" && typeof r.train_acc === "number" && typeof r.val_acc === "number") rows.push(r);
+    } catch {
+      /* 坏行跳过 */
+    }
+  }
+  return rows;
+}
+
+function overfitStepOf(rows) { // train_acc 首次 ≥ 0.99
+  const hit = rows.find((r) => r.train_acc >= 0.99);
+  return hit ? hit.step : null;
+}
+
+function grokStepOf(rows) { // val_acc 首次 ≥ 0.95，且其后每个点都 ≥ 0.90
+  for (let i = 0; i < rows.length; i++) {
+    if (!(rows[i].val_acc >= 0.95)) continue;
+    let hold = true;
+    for (let j = i; j < rows.length; j++) {
+      if (rows[j].val_acc < 0.9) { hold = false; break; }
+    }
+    if (hold) return rows[i].step;
+  }
+  return null;
+}
+
+function thinCurve(rows, marks) {
+  const maxN = 180;
+  const base = [];
+  if (rows.length > maxN) {
+    const step = (rows.length - 1) / (maxN - 1);
+    const seen = new Set();
+    for (let i = 0; i < maxN; i++) {
+      const idx = Math.round(i * step);
+      if (seen.has(idx)) continue;
+      seen.add(idx);
+      base.push(rows[idx]);
+    }
+  } else {
+    base.push(...rows);
+  }
+  const have = new Set(base.map((r) => r.step));
+  for (const m of marks) {
+    if (m == null || have.has(m)) continue;
+    const hit = rows.find((r) => r.step === m);
+    if (hit) base.push(hit);
+  }
+  base.sort((a, b) => a.step - b.step);
+  return base;
+}
+
+function axisTicks(xs, marks) {
+  if (!xs.length) return [0];
+  return [...new Set([xs[0], xs[xs.length - 1]].concat((marks || []).filter((m) => m != null)))].sort((a, b) => a - b);
+}
+
+function grokConclusion(rows, rep) {
+  rep = rep || {};
+  const g = grokStepOf(rows);
+  const o = overfitStepOf(rows);
+  const verdict = g != null ? "已顿悟" : o != null ? "尚未顿悟" : "训练不足";
+  const last = rows[rows.length - 1];
+  const shown = thinCurve(rows, [o, g]);
+  const xs = shown.map((r) => r.step);
+  const ticks = axisTicks(xs, [o, g]);
+  const sub = L(
+    `过拟合点 ${o == null ? "未到" : "step " + o} · 顿悟点 ${g == null ? "未发生" : "step " + g}`,
+    `overfit ${o == null ? "not reached" : "step " + o} · grok ${g == null ? "not seen" : "step " + g}`
+  );
+  const chance = rep.p ? num(1 / rep.p, 4) : null;
+  const delayed = g != null && o != null && g > o;
+  const headlineZh = verdict === "已顿悟"
+    ? `已顿悟：验证准确率在 step ${g} 跃过 95% 并稳住（过拟合点 ${o == null ? "未单列" : "step " + o}，最终 val ${num(last.val_acc, 3)}）`
+    : verdict === "尚未顿悟"
+      ? `尚未顿悟：训练准确率在 step ${o} 到顶，验证集仍是 ${num(last.val_acc, 3)}，还停在过拟合平台`
+      : `训练不足：训练准确率 ${num(last.train_acc, 3)} 还没到 0.99，曲线还在记训练集`;
+  const headlineEn = verdict === "已顿悟"
+    ? `Grokked at step ${g} (val acc stayed at or above 0.95; final ${num(last.val_acc, 3)})`
+    : verdict === "尚未顿悟"
+      ? `Not yet: train acc saturated at step ${o}, val acc still ${num(last.val_acc, 3)}`
+      : `Undertrained: train acc ${num(last.train_acc, 3)} has not reached 0.99`;
+  return {
+    verdict,
+    headline: L(headlineZh, headlineEn),
+    metrics: [
+      metric("判定", "Verdict", verdict, { display: verdict, good: verdict === "已顿悟" }),
+      metric("顿悟 step", "Grokking step", g, { display: g == null ? "—" : String(g), good: g != null }),
+      metric("过拟合 step", "Overfit step", o, { display: o == null ? "—" : String(o) }),
+      metric("最终训练准确率", "Final train acc", num(last.train_acc, 4)),
+      metric("最终验证准确率", "Final val acc", num(last.val_acc, 4), { good: verdict === "已顿悟" }),
+      metric("权重衰减", "Weight decay", rep.weight_decay != null ? rep.weight_decay : "—", { display: rep.weight_decay != null ? String(rep.weight_decay) : "—" }),
+    ],
+    interpretation: L(
+      verdict === "已顿悟"
+        ? `训练集在 step ${o == null ? "—" : o} 被记住（train acc≥0.99），验证集先靠近随机水平${chance != null ? `（1/p≈${chance}）` : ""}，再在 step ${g} 升到 ${num(last.val_acc, 3)}，之后没有跌破 0.90。${delayed ? "中间有一段「训练已拟合、验证仍低」的平台，这就是 Grokking 的时间差。" : "跃升和拟合几乎叠在一起，更像普通泛化，不太像论文里那种长时间平台之后的突然顿悟。"}权重衰减=${rep.weight_decay != null ? rep.weight_decay : "—"}，训练 ${rep.steps || last.step} step（${rep.device || "?"}，${rep.n_layers || 2} 层 / 宽 ${rep.d_model || 128}）。`
+        : verdict === "尚未顿悟"
+          ? `训练集在 step ${o} 已经记满，验证准确率仍是 ${num(last.val_acc, 3)}${chance != null ? `，随机猜测大约 ${chance}` : ""}。这是过拟合平台，不是已经顿悟。论文里这段平台可以很长：权重衰减在 1 附近、步数再加大，才比较容易看到验证集突然跃升。当前权重衰减=${rep.weight_decay != null ? rep.weight_decay : "—"}，步数 ${rep.steps || last.step}。`
+          : `训练准确率停在 ${num(last.train_acc, 3)}，模型连运算表的训练格都还没记住。这时验证集低，说明的是步数不够，不是「先记住再顿悟」。把 steps 加大后再看曲线。`,
+      verdict === "已顿悟"
+        ? `Train accuracy saturated${o == null ? "" : " at step " + o}, then validation jumped at step ${g} and stayed at or above 0.90. ${delayed ? "That gap is the grokking delay." : "The jump was not delayed, so this looks like ordinary generalization."}`
+        : verdict === "尚未顿悟"
+          ? `Train accuracy saturated at step ${o} while validation is still ${num(last.val_acc, 3)}. That is the overfitting plateau; grokking needs more steps or a larger weight decay.`
+          : `Train accuracy ${num(last.train_acc, 3)} has not reached 0.99, so the run is too short to show grokking.`
+    ),
+    caveats: [
+      L("顿悟点是启发式：val_acc 首次 ≥0.95，且之后每个记录点都 ≥0.90。它用来在曲线上标点，不是论文里的形式定义。", "The grokking step is a heuristic (val acc first ≥ 0.95 and never below 0.90 after that), not a formal definition from the paper."),
+      L("准确率和损失不共用纵轴，现有折线图只有一条 y 轴，所以拆成两张图。过拟合点和顿悟点写在图的副标题上。", "The line chart has one y-axis, so accuracy and loss are separate figures. Marked steps are in the subtitle."),
+      L("数据是算法生成的模运算表。结论只说明这个小模型能不能从部分格子推出其余格子，不能外推到自然语言。", "The data is an algorithmic modular table. The result does not transfer to natural language."),
+      verdict === "已顿悟" && !delayed ? L("没有看到「先过拟合、再长时间平台、然后跃升」的时间差。", "There is no delayed jump after a memorization plateau.") : null,
+    ].filter(Boolean),
+    nextActions: verdict === "训练不足"
+      ? [{ label: L("加长训练", "Train longer"), jobId: "grok.train", reason: L("训练集都还没记住，先把 steps 加大", "Train accuracy has not saturated; increase steps") }]
+      : [
+          { label: L("超参扫描", "Sweep"), jobId: "grok.sweep", reason: L("对照不同 train_frac 或 weight_decay 的顿悟步数", "Compare grokking steps across train fraction or weight decay") },
+          verdict === "尚未顿悟"
+            ? { label: L("加大权重衰减或步数", "More decay or steps"), jobId: "grok.train", reason: L("平台期还没结束，把 weight_decay 调到 1 附近并加长 steps", "The plateau is still open; raise weight decay toward 1 and add steps") }
+            : { label: L("换一组参数再训", "Retrain"), jobId: "grok.train", reason: L("换 weight_decay 或上游的 train_frac，看顿悟点怎么移动", "Change weight decay or the train fraction and see the grokking step move") },
+        ],
+    charts: [
+      chart("acc", {
+        kind: "line",
+        title: L("准确率", "Accuracy"),
+        sub,
+        x: xs,
+        xTicks: ticks,
+        series: [
+          { name: L("train acc", "train acc"), values: shown.map((r) => num(r.train_acc, 4)) },
+          { name: L("val acc", "val acc"), values: shown.map((r) => num(r.val_acc, 4)), color: "var(--chart-2)" },
+        ],
+        digits: 3,
+        y0: 0,
+        y1: 1,
+      }),
+      chart("loss", {
+        kind: "line",
+        title: L("损失", "Loss"),
+        sub,
+        x: xs,
+        xTicks: ticks,
+        series: [
+          { name: L("train loss", "train loss"), values: shown.map((r) => num(r.train_loss, 4)) },
+          { name: L("val loss", "val loss"), values: shown.map((r) => num(r.val_loss, 4)), color: "var(--chart-2)" },
+        ],
+        digits: 3,
+        y0: 0,
+      }),
+    ],
+  };
+}
+
+BUILDERS["grok.gen-algo"] = (art) => {
+  const rep = readJson(path.join(art, "grok", "gen-algo", "gen_report.json"));
+  if (!rep) return null;
+  const total = rep.total || 0;
+  const ok = (rep.train_rows || 0) > 0 && (rep.val_rows || 0) > 0 && rep.train_rows + rep.val_rows === total;
+  return {
+    verdict: ok ? "pass" : "fail",
+    headline: L(
+      `模运算表 p=${rep.p} ${rep.op || "?"}：全表 ${total} 条，train/val = ${rep.train_rows || 0}/${rep.val_rows || 0}`,
+      `Modular table p=${rep.p} ${rep.op || "?"}: ${total} rows, train/val = ${rep.train_rows || 0}/${rep.val_rows || 0}`
+    ),
+    metrics: [
+      metric("模数 p", "Modulus p", rep.p),
+      metric("运算", "Operation", rep.op || "—", { display: rep.op || "—" }),
+      metric("全表", "Rows", total),
+      metric("train", "train", rep.train_rows || 0),
+      metric("val", "val", rep.val_rows || 0),
+      metric("训练集比例", "Train fraction", rep.train_frac),
+    ],
+    interpretation: L(
+      `运算 ${rep.op_def || rep.op || "—"}，种子 ${rep.seed}，split_hash=${rep.split_hash || "—"}。train 与 val 不重叠，合起来是整张 p×p 表。同 p、op、train_frac、seed 重跑，哈希应不变。`,
+      `Operation ${rep.op_def || rep.op || "—"}, seed ${rep.seed}, split_hash=${rep.split_hash || "—"}. Train and val partition the full p×p table.`
+    ),
+    caveats: [
+      L("permute 是作用在模加法上的固定置换，不是一张没有结构的随机表。", "permute is a fixed relabeling of modular addition, not an unstructured random table."),
+    ],
+    nextActions: [
+      { label: L("开始训练", "Train"), jobId: "grok.train", reason: L("用这份表训练小 Transformer", "Train the small transformer on this table") },
+      { label: L("超参扫描", "Sweep"), jobId: "grok.sweep", reason: L("直接扫 train_frac 或 weight_decay", "Sweep train fraction or weight decay") },
+    ],
+    charts: [
+      chart("split", {
+        kind: "bar",
+        title: L("train / val 行数", "Train / val rows"),
+        data: [
+          { name: "train", v: rep.train_rows || 0 },
+          { name: "val", v: rep.val_rows || 0, color: "var(--chart-2)" },
+        ],
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["grok.train"] = (art) => {
+  const dir = path.join(art, "grok", "train");
+  const rows = readCurveFile(path.join(dir, "train_curve.jsonl"));
+  if (!rows.length) return null;
+  return grokConclusion(rows, readJson(path.join(dir, "train_report.json")) || {});
+};
+
+BUILDERS["grok.curve"] = (art, run) => {
+  const pinned = absInput(run, "train");
+  const dir = pinned && fs.existsSync(path.join(pinned, "train_curve.jsonl")) ? pinned : path.join(art, "grok", "train");
+  const rows = readCurveFile(path.join(dir, "train_curve.jsonl"));
+  if (!rows.length) return null;
+  return grokConclusion(rows, readJson(path.join(dir, "train_report.json")) || {});
+};
+
+BUILDERS["grok.sweep"] = (art) => {
+  const rep = readJson(path.join(art, "grok", "sweep", "sweep_report.json"));
+  if (!rep || !Array.isArray(rep.runs) || !rep.runs.length) return null;
+  const runs = rep.runs;
+  const verdict = runs.some((r) => r.grokked) ? "已顿悟" : runs.some((r) => r.overfit_step != null) ? "尚未顿悟" : "训练不足";
+  const xs = (runs[0].curve || []).map((p) => p.step);
+  const series = runs.map((r, i) => {
+    const by = new Map((r.curve || []).map((p) => [p.step, p.val_acc]));
+    return {
+      name: r.label || String(i),
+      values: xs.map((s) => (by.has(s) ? num(by.get(s), 4) : null)),
+      color: "var(--chart-" + ((i % 5) + 1) + ")",
+    };
+  });
+  const brief = runs.map((r) => `${r.label || "?"} ${r.grok_step == null ? "未顿悟" : "step " + r.grok_step}`).join("；");
+  const dimZh = rep.sweep_dim === "train_frac" ? "训练集比例" : "权重衰减";
+  return {
+    verdict,
+    headline: L(`${dimZh}扫描 ${runs.length} 组：${brief}`, `Sweep ${rep.sweep_dim || "—"}: ${runs.length} runs`),
+    metrics: runs.map((r) => metric(r.label || "组", r.label || "run", r.grok_step, { display: r.grok_step == null ? "未顿悟" : String(r.grok_step), good: Boolean(r.grokked) })),
+    interpretation: L(
+      `每组 ${rep.steps_per_run} step，p=${rep.p}，运算 ${rep.op || "—"}，种子 ${rep.seed}。${rep.trend || ""}论文里的方向是：训练数据越少，顿悟越晚；权重衰减越强，顿悟越早（衰减为 0 时常常不发生）。步数不够、一组都没跃升时，对不上这个方向只说明扫描还没跑到，不说明论文不成立。`,
+      `${rep.trend || ""} Fewer training rows usually delay grokking; stronger weight decay usually brings it forward. A short sweep that never jumps does not refute the paper.`
+    ),
+    caveats: [
+      L("每组步数故意短于完整训练。一组都没顿悟时，谁先谁后没有意义。", "Each run is shorter than a full training. If nobody groks, order is not evidence."),
+      L("扫 train_frac 会按同一 p/op/seed 重新划分；扫 weight_decay 沿用该版本已有的 train/val。两种扫描不要横比。", "train_frac resplits the table; weight_decay reuses the pinned split. Do not compare the two modes to each other."),
+    ],
+    nextActions: [
+      { label: L("加长每组步数", "Longer runs"), jobId: "grok.sweep", reason: L("把 steps_per_run 加大，直到至少一组出现顿悟再比较先后", "Increase steps per run until at least one group groks") },
+      { label: L("看单条曲线", "One curve"), jobId: "grok.curve", reason: L("挑权重衰减为 1 的完整训练，看平台和跃升", "Inspect a full weight-decay 1 training curve") },
+    ],
+    charts: xs.length ? [chart("val", {
+      kind: "line",
+      title: L("各组验证准确率", "Validation accuracy by run"),
+      x: xs,
+      xTicks: axisTicks(xs, []),
+      series,
+      digits: 3,
+      y0: 0,
+      y1: 1,
+    })] : [],
+  };
+};
+
 const COVERED = Object.keys(BUILDERS);
 
 module.exports = { buildConclusion, COVERED, coveredJobIds: COVERED, ENGINE, L, genericConclusion };

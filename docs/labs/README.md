@@ -1,18 +1,20 @@
-# 实战教程 · 三个简历级项目
+# 实战教程 · 四个简历级项目
 
-三个项目都在 self-data-close 平台上完成：步骤与作业运行状态联动，产物自动入数据台账（按项目 → 节点 → 版本归属）。
+四个项目都在 self-data-close 平台上完成：步骤与作业运行状态联动，产物自动入数据台账（按项目 → 节点 → 版本归属）。
 
 | 项目 | 一句话 | 覆盖阶段 | 耗时 | 文档 |
 |---|---|---|---|---|
 | A · 从公开语料到可复现训练集 | FineWeb 切片 → 三级去重 → 配比 → 打包 → 对照实验 | 阶段二 + PySpark + 评测 | 6–10 小时 | [project-a-text-corpus.md](project-a-text-corpus.md) |
 | B · COCO 检测数据闭环 | COCO 子集 → 去重建集 → 预标注 → 质检 → mAP 方法 | 阶段一 + 阶段三 | 6–10 小时 | [project-b-detection.md](project-b-detection.md) |
 | C · 流式增量 + 编排 + 回归门禁 | Kafka 流 → 湖仓 → dbt 门禁 → DS 编排 → 门禁 | 进阶 11 周 | 8–12 小时 | [project-c-streaming.md](project-c-streaming.md) |
+| D · Grokking 顿悟复现 | 模运算表 → 小 Transformer 长训练 → 顿悟曲线 → 超参扫描 | 采集 + 训练 + 评测 | 2–4 小时 | [project-d-grokking.md](project-d-grokking.md) |
 
 ## 推荐顺序与时间线
 
 - 第 1–2 天：A（文本链路最完整，先把「可复现」讲法打磨出来）
 - 第 3–5 天：B（补检测建集与标注质检，面试高频）
 - 第 6–8 天：C（流式 + 编排，拉开与普通数仓候选人的差距）
+- 第 9 天：D（Grokking：把一条训练曲线讲成「先记住、再顿悟」）
 
 ## 平台内入口
 

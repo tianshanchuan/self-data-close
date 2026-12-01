@@ -177,6 +177,18 @@ def key_chain(nodes, assets_root):
     dm = by_name.get("dbt-marts") or last("quality.dbt")
     if dm and dm is not first("quality.dbt"):
         k["dbt_marts_headline"] = dm.get("headline")
+    gt = by_name.get("grok-train") or first("grok.train")
+    if gt and gt.get("runId"):
+        step = metric(gt, "顿悟 step")
+        k["grok_verdict"] = gt.get("verdict")
+        k["grok_headline"] = gt.get("headline")
+        k["grok_step"] = step.get("value") if step and isinstance(step.get("value"), (int, float)) else None
+        acc = metric(gt, "最终验证准确率")
+        k["grok_val_acc"] = acc.get("value") if acc and isinstance(acc.get("value"), (int, float)) else None
+    gs = by_name.get("grok-sweep") or first("grok.sweep")
+    if gs and gs.get("runId"):
+        k["sweep_verdict"] = gs.get("verdict")
+        k["sweep_headline"] = gs.get("headline")
     return k
 
 
@@ -281,6 +293,10 @@ def findings(r):
         for lab, x in (("目标切片 " + str(ca.get("target_slice") or "—"), ca.get("target")), ("整体", ca.get("overall"))):
             if x and x.get("ci"):
                 out.append(f"对照（{lab}）：定向−随机 {x['diff']:+.4f}，95% CI [{x['ci'][0]:+.4f}, {x['ci'][1]:+.4f}]。")
+    if k.get("grok_headline"):
+        out.append(f"Grokking：{k['grok_headline']}。")
+    if k.get("sweep_headline"):
+        out.append(f"扫描：{k['sweep_headline']}。")
     c = r["counts"]
     out.append(f"可信度：{c['trusted']} 个节点可信、{c['partial']} 个部分可信、{c['untrusted']} 个不可作结论；"
                + ("没有需要处理的可信度问题。" if not r["warnings"] else "问题集中在：" + "、".join(f"{w['label']}（{w['count']} 个节点）" for w in r["warnings"][:3]) + "。"))
@@ -314,12 +330,13 @@ STAGES = [
     ("surround-data", "3D→2D 建集与入湖", ["build", "ingest", "dbt-dataset", "export"]),
     ("surround-eval", "训练与评测", ["train", "eval", "slices"]),
     ("surround-plan", "开环规划", ["planning"]),
+    ("grok", "Grokking", ["grok-gen", "grok-train", "grok-curve", "grok-sweep"]),
 ]
 TRUST_COLS = [("pinned", "输入版本绑定"), ("code", "代码可追溯"), ("quality", "数据质量门禁"), ("leakage", "训练/测试泄漏"), ("dsver", "同一数据集版本"),
               ("method", "方法与数据真实性"), ("files", "输入文件仍在"), ("snapshot", "快照可复核"), ("lake", "湖仓实体仍在"), ("rule", "结论规则"), ("recon", "报告与 marts 对账")]
 # verdict 权重：done（仅执行，无数据结论）不再与 pass 同权重——只有执行、没校验数据合格性的阶段
 # 不能顶替「通过」，整段全是 done 时判 insufficient（数据不足），如实反映「跑完了但没证明」
-VSCORE = {"fail": 3, "warn": 2, "insufficient": 2, "pass": 1, "done": 0}
+VSCORE = {"fail": 3, "warn": 2, "insufficient": 2, "尚未顿悟": 2, "训练不足": 2, "pass": 1, "已顿悟": 1, "done": 0}
 
 
 def sentences(txt, n=2):
@@ -409,6 +426,8 @@ def stage_summary(sid, mem, k):
         if "release" in names and not names["release"].get("runId"):
             bits.append("发布节点跳过（门禁未通过或结论不是生产级）")
         txt = "；".join(bits) + "。"
+    elif sid == "grok":
+        txt = "；".join(f"{n.get('name')}：{n.get('headline') or n.get('verdict') or '—'}" for n in mem) + "。"
     elif sid.startswith("recipe-"):
         t = next((n for n in mem if n["name"].startswith("train-")), None)
         e = next((n for n in mem if n["name"].startswith("eval-")), None)
@@ -538,6 +557,10 @@ def summary_text(r):
     """执行摘要：4–6 句，每句标注来源节点。"""
     k, out = r["key"], []
     nm = lambda job: next((n["name"] for n in r["nodes_full"] if n.get("jobId") == job), job)
+    if k.get("grok_headline"):
+        out.append({"text": f"Grokking：{k['grok_headline']}。", "refs": ["grok-train", "grok-curve"]})
+    if k.get("sweep_headline"):
+        out.append({"text": f"扫描：{k['sweep_headline']}。", "refs": ["grok-sweep"]})
     if k.get("ingest_headline"):
         out.append({"text": f"数据：{k['ingest_headline'].split('：')[0]}，dbt 质量门禁{dbt_state(r)}，按版本导出后用于训练。",
                     "refs": [nm("lakehouse.ingest"), nm("quality.dbt"), nm("lakehouse.read")]})
@@ -940,6 +963,10 @@ def main():
         head += "；门禁" + ("—" if final_gate is None else "通过" if final_gate else "不通过") + ("，已发布" if key.get("released") else "")
     if key.get("round"):
         head += f"；轮次第 {key['round']} 轮{'（复现）' if key.get('replica') else ''}"
+    if key.get("grok_verdict"):
+        head += f"；Grokking {key['grok_verdict']}" + (f"，顿悟 step {key['grok_step']}" if isinstance(key.get("grok_step"), (int, float)) else "")
+    if key.get("sweep_headline"):
+        head += f"；{key['sweep_headline']}"
     if self_fail:
         head += f"；报告自检 {len(self_fail)} 项失败"
     if exploratory and not blocker:
@@ -979,6 +1006,10 @@ def main():
         {"label": "汇总结论等级", "display": "生产级" if r["production"] else "探索级", "sub": f"按节点结论汇总：生产级节点 {counts['production']}/{counts['ok']}（与报告节点自身的等级无关）", "good": r["production"]},
         {"label": "耗时", "display": fmt_s(r["duration_s"])},
     ]
+    if key.get("grok_verdict"):
+        r["covers"].insert(1, {"label": "顿悟", "display": key["grok_verdict"],
+                               "sub": (f"step {key['grok_step']}" if isinstance(key.get("grok_step"), (int, float)) else "未标出步数"),
+                               "good": key["grok_verdict"] == "已顿悟"})
     r["lake"] = {"ok": False, "note": "未入湖（--no-lake）"} if a.no_lake else write_lake(r)
     r.pop("nodes_full", None)
     write_json_atomic(os.path.join(a.out_dir, "report.json"), r)

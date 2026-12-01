@@ -58,8 +58,9 @@ if 6 in want:
             h = pd.read_csv(p.replace("_report.json", "_contaminated.csv"))
         except (FileNotFoundError, pd.errors.EmptyDataError):  # 没有污染文档时 csv 可能是空文件
             h = pd.DataFrame()
-        if "coverage" in h:  # 覆盖率口径：每篇污染文档一行，记录撞上了哪个评测集和覆盖率
-            hits.append(h[["doc_id", "eval_name", "shared", "cov_target", "cov_train", "coverage"]].assign(recipe=r["recipe"]))
+        if "coverage" in h and len(h):  # 覆盖率口径：每篇污染文档一行；只有表头的空 csv 读出来各列都是 object，拼进去会让数值列变成字符串，所以跳过
+            hits.append(h[["doc_id", "eval_name", "shared", "cov_target", "cov_train", "coverage"]].assign(recipe=r["recipe"])
+                        .astype({"doc_id": "string", "eval_name": "string", "shared": "int64", "cov_target": "float64", "cov_train": "float64", "coverage": "float64"}))  # 显式指定类型，Iceberg 里数值列才是数值
     if reps:
         items.append((pd.DataFrame(reps), "pretrain.decontam_report", None))
         items.append((pd.concat(hits, ignore_index=True)[["recipe", "doc_id", "eval_name", "shared", "cov_target", "cov_train", "coverage"]] if hits

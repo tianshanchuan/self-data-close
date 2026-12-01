@@ -211,6 +211,9 @@ const VERDICT = {
   fail: { cls: "fail", zh: "不达标", en: "FAIL" },
   insufficient: { cls: "insufficient", zh: "数据不足", en: "INSUFFICIENT" },
   done: { cls: "done", zh: "仅执行", en: "DONE" },
+  "已顿悟": { cls: "pass", zh: "已顿悟", en: "GROKKED" },
+  "尚未顿悟": { cls: "warn", zh: "尚未顿悟", en: "NOT YET" },
+  "训练不足": { cls: "insufficient", zh: "训练不足", en: "SHORT" },
 };
 // 可信度（服务端逐项核对链路后给出）：可信 / 部分可信 / 不可作结论 / 无数据结论
 const TRUST = {
@@ -633,7 +636,7 @@ function paramControl(p) {
   }
   if (isText) return `<input type="text" value="${esc(p.default ?? "")}" placeholder="${esc(p.hint || "留空=默认")}" ${aria}>`;
   // 整数参数步长 1；小数参数（学习率、比例、阈值）步长 any，否则浏览器会把 0.001 判为非法、上下箭头一次跳 1
-  const isInt = [p.default, p.min, p.max].every((x) => x == null || Number.isInteger(Number(x)));
+  const isInt = p.int !== false && [p.default, p.min, p.max].every((x) => x == null || Number.isInteger(Number(x)));
   return `<input type="number" inputmode="${isInt ? "numeric" : "decimal"}" min="${p.min ?? 0}" max="${p.max ?? 99999}" step="${isInt ? 1 : "any"}" value="${p.default ?? ""}" placeholder="${esc(p.hint || "留空=默认")}" ${aria} title="范围 ${p.min ?? "—"} ~ ${p.max ?? "—"}，默认 ${p.default ?? "—"}">`;
 }
 
@@ -1900,7 +1903,7 @@ function orchPipelineHTML() {
       <div class="orch-flow" role="list" aria-label="${esc(wf.name)} 节点" data-orch-flow>${colHTML}</div>
       <button class="orch-nav orch-nav-r" type="button" data-orch-step="1" aria-label="向右滚动一屏">›</button>
     </div>
-    ${pipeSummaryHTML(sel, d)}
+    ${pipeSummaryHTML(sel, d, wf)}
     ${pipeHistoryHTML(wf)}`);
 }
 // ── dbt 用例管理页 #/dbt/<项目>[?instance=N] ─────────────────────────────
@@ -2179,6 +2182,7 @@ const ORCH_STAGES = [
   ["评测", ["eval.coco-map", "eval.slices", "eval.shift"]],
   ["闭环决策", ["loop.badcase-ledger", "loop.requirement", "eval.regression", "loop.rounds", "release.promote"]],
   ["入湖与报告", ["lakehouse.loop", "pipeline.report"]],
+  ["Grokking", ["grok.gen-algo", "grok.train", "grok.curve", "grok.sweep"]],
 ];
 function orchStageNavHTML(wf) {
   const byLevel = wf.tasks.slice().sort((a, b) => a.level - b.level);
@@ -2239,9 +2243,15 @@ function pipeVerdictHTML(v) {
   const m = PIPE_VERDICT[v] || { cls: "is-idle", zh: v || "—" };
   return `<span class="pipe-verdict ${m.cls}">${esc(m.zh)}</span>`;
 }
-function pipeSummaryHTML(sel, d) {
-  if (!sel) return "";
+function pipeSummaryHTML(sel, d, wf) {
   const pid = state.orch.projectId;
+  if (!sel) {
+    const list = (state.pipeReports && state.pipeReports.list) || [];
+    const rp = wf ? list.find((r) => !r.supersededBy && (r.workflow === wf.name || r.workflowCode === wf.code)) : null;
+    if (!rp) return "";
+    return `<div class="pipe-sum" data-pipe-sum><span class="pipe-sum-title">流水线总报告</span>${pipeVerdictHTML(rp.verdict)}<span class="pipe-sum-head">${esc(rp.headline || "")}</span>
+       <a class="btn btn-primary btn-sm" href="#/pipeline/${esc(pid)}/${esc(rp.version)}">打开总报告 v${esc(rp.version)}</a></div>`;
+  }
   const rp = d.report;
   const body = rp
     ? `${pipeVerdictHTML(rp.verdict)}<span class="pipe-sum-head">${esc(rp.headline || "")}</span>
@@ -2308,7 +2318,16 @@ async function loadPipeReports(pid) {
     const wf = state.orch.data.workflows.find((w) => w.code === (state.orch.workflow || state.orch.data.workflow));
     const tmp = document.createElement("div");
     tmp.innerHTML = pipeHistoryHTML(wf);
-    box.replaceWith(tmp.firstElementChild);
+    const hist = tmp.firstElementChild;
+    box.replaceWith(hist);
+    const sumHtml = pipeSummaryHTML(state.orch.data.instance, state.orch.data, wf);
+    const sum = document.querySelector("[data-pipe-sum]");
+    if (sumHtml) {
+      const holder = document.createElement("div");
+      holder.innerHTML = sumHtml;
+      if (sum) sum.replaceWith(holder.firstElementChild);
+      else hist.before(holder.firstElementChild);
+    }
     bindPipeEvents(document);
   }
 }
@@ -2603,7 +2622,7 @@ function patchOrchestration() {
   const running = (d.instances || []).some((x) => wf && x.workflow === wf.code && ORCH_RUNNING.test(String(x.state)));
   if (btn && btn.disabled !== (running || !wf || wf.release !== "ONLINE")) return false; // 占用状态变了：整页重画（按钮旁的说明一起更新）
   const sum = sec.querySelector("[data-pipe-sum]");
-  const fresh = pipeSummaryHTML(d.instance, d);
+  const fresh = pipeSummaryHTML(d.instance, d, wf);
   if (sum && fresh) {
     const tmp = document.createElement("div");
     tmp.innerHTML = fresh;
@@ -3319,7 +3338,7 @@ function closeAssetDrawer() {
   }, 260);
 }
 
-// ── 实战教程（三个简历级项目）────────────────────────────────
+// ── 实战教程（四个简历级项目）────────────────────────────────
 function labStepDone(lab, idx, step) {
   if (step.job) {
     return state.runs.some(
@@ -3332,10 +3351,11 @@ function labStepDone(lab, idx, step) {
 const TUTORIAL_DOCS = [
   { group: "数据工程实操", items: [
     { id: "pretrain", title: "项目 A 做深 · 预训练数据（7 步）", file: "/tutorials/pretrain-data-engineering-course.html" },
+    { id: "posttrain", title: "项目 B · 后训练数据（9 步）", file: "/tutorials/posttrain-data-engineering-course.html" },
     { id: "surround", title: "环视闭环 · 数据工程（阶段 1–5）", file: "/tutorials/surround-data-engineering-course.html" },
     { id: "coco", title: "COCO 检测闭环 · 分层实验 L1–L4", file: "/tutorials/coco-experiments-tutorial.html" },
   ] },
-  { group: "平台步骤卡", items: [{ id: "cards", title: "三个项目的步骤与进度", file: "" }] },
+  { group: "平台步骤卡", items: [{ id: "cards", title: "四个项目的步骤与进度", file: "" }] },
 ];
 function viewLabs() {
   // 左侧文档导航 + 右侧阅读区：HTML 教程用 iframe 原样嵌入（教程自带样式和目录，互不干扰）；「步骤卡」沿用原来的进度卡片
@@ -3392,13 +3412,13 @@ function labCardsHTML() {
         <p><b>交付物：</b>${esc(lab.deliverable)}</p>
         <p><b>面试讲法：</b>${esc(lab.interview)}</p>
         <p><b>注意：</b>${esc((lab.risks || []).join("；"))}</p>
-        <p class="io-empty">完整图文教程见仓库 docs/labs/ 目录（project-a/b/c.md）。</p>
+        <p class="io-empty">完整图文教程见仓库 docs/labs/ 目录（project-a/b/c/d.md）。</p>
       </div>
     </article>`;
   }).join("");
   return `<div class="page-head">
-    <h1 class="page-title">三个项目的步骤与进度</h1>
-    <p class="page-lead">三个项目都在当前平台上跑：步骤状态自动跟作业运行记录联动，手动步骤（建项目、DS 编排等）可自行标记。按 A → B → C 顺序做，每个项目结束都能拿出一份可讲的交付物。</p>
+    <h1 class="page-title">四个项目的步骤与进度</h1>
+    <p class="page-lead">四个项目都在当前平台上跑：步骤状态自动跟作业运行记录联动，手动步骤（建项目、DS 编排等）可自行标记。按 A → B → C → D 顺序做，每个项目结束都能拿出一份可讲的交付物。</p>
   </div>
   ${cards}`;
 }

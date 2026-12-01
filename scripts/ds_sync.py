@@ -100,6 +100,16 @@ SURROUND = [
     ("report", "pipeline.report", {}, ["slices", "planning"], True),
 ]
 
+# Grokking：生成模运算表 → 训练 → 顿悟曲线 → 超参扫描 → 总报告。扫描排在训练后面，避免两份训练同时占 MPS。
+GROK_OK = ["已顿悟", "尚未顿悟", "训练不足"]  # 这三态都是实验结果，不是节点故障；故障仍是 verdict=fail
+GROK = [
+    ("grok-gen", "grok.gen-algo", {}, [], False, {"p": 97, "op": "add", "train_frac": 0.5, "seed": 42}),
+    ("grok-train", "grok.train", {"dataset": I}, ["grok-gen"], False, {"steps": 20000, "weight_decay": 1, "lr": 0.001, "log_every": 100}, GROK_OK),
+    ("grok-curve", "grok.curve", {"train": I}, ["grok-train"], False, None, GROK_OK),
+    ("grok-sweep", "grok.sweep", {"dataset": I}, ["grok-curve"], False, {"sweep_dim": "weight_decay", "steps_per_run": 5000}, GROK_OK),
+    ("report", "pipeline.report", {}, ["grok-sweep"], True),
+]
+
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
     ("dbt-dataset", "quality.dbt", {"dataset": "latest"}, [], False),
@@ -141,12 +151,12 @@ class DSClient:
         self.cookie = d["sessionId"]
 
 
-def shell_for(job, inputs, project, allow_fail, params=None):
+def shell_for(job, inputs, project, allow_fail, params=None, ok_extra=None):
     # 实例号 / 节点编码由调度器在执行前替换（内置参数），控制台据此把运行绑定到本次实例
     body = json.dumps({"projectId": project, "inputs": inputs, **(params or {}),
                        "orch": {"instance": "${system.workflow.instance.id}", "task": "${system.task.definition.code}",
                                 "workflow": "${system.workflow.definition.code}"}}, ensure_ascii=False)
-    ok_set = "pass|warn|fail" if allow_fail else "pass|warn"
+    ok_set = "pass|warn" + ("|fail" if allow_fail else "") + "".join("|" + v for v in (ok_extra or []))
     return f"""set -u
 API='{API_FOR_DS}'
 # 令牌来自工作流全局参数 SDC_TOKEN（同步时写入，节点脚本里不再出现明文）
@@ -167,7 +177,7 @@ echo "run $RID 已启动：$API/#/run/$RID"
 while :; do
   sleep 15
   C=$(curl -s -H "$H" "$API/api/runs/$RID/conclusion")
-  V=$(echo "$C" | grep -o '"verdict":"[a-z]*"' | head -1 | cut -d'"' -f4)
+  V=$(echo "$C" | grep -o '"verdict":"[^"]*"' | head -1 | cut -d'"' -f4)
   [ -n "$V" ] && [ "$V" != "pending" ] && break
 done
 echo "结论：$V"
@@ -179,7 +189,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--project-id", default=os.environ.get("projectId", "default"))
-    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround"], default="mainline")
+    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround", "grok"], default="mainline")
     args = ap.parse_args()
     global PIPELINE, WF_NAME
     if args.pipeline == "smoke":
@@ -188,6 +198,8 @@ def main():
         PIPELINE, WF_NAME = RECIPE, "sdc-recipe"
     elif args.pipeline == "surround":
         PIPELINE, WF_NAME = SURROUND, "sdc-surround"
+    elif args.pipeline == "grok":
+        PIPELINE, WF_NAME = GROK, "sdc-grok"
     # 工作流名按控制台项目隔离：同名会让后同步的项目覆盖先同步的项目（节点里的 projectId 被改写，原项目看不到这条工作流）
     LEGACY_NAME = WF_NAME
     WF_NAME = f"{LEGACY_NAME}-{args.project_id}"
@@ -246,9 +258,10 @@ def main():
             for k, node in enumerate(PIPELINE):
                 name, job, inputs, ups, allow_fail = node[:5]
                 jp = node[5] if len(node) > 5 else None
+                ok_extra = node[6] if len(node) > 6 else None
                 c = code_of[name]
                 inputs = {k: (f"instance:{code_of[v.split(':', 1)[1]]}" if isinstance(v, str) and v.startswith("instance:") else v) for k, v in inputs.items()}
-                params = {"localParams": [], "rawScript": shell_for(job, inputs, args.project_id, allow_fail, jp), "resourceList": []}
+                params = {"localParams": [], "rawScript": shell_for(job, inputs, args.project_id, allow_fail, jp, ok_extra), "resourceList": []}
                 t = {
                     "code": c, "name": name, "description": f"sdc job {job}", "taskType": "SHELL",
                     "taskParams": json.dumps(params, ensure_ascii=False) if variant == "params-str" else params,

@@ -1,0 +1,16 @@
+# 后训练数据练习：可以直接用 .venv-nu（预训练练习的包都还需要），再补装下面这些
+datasets
+huggingface_hub
+datasketch
+transformers
+peft
+accelerate
+sentence-transformers
+scikit-learn
+torch
+numpy
+pandas
+pyarrow
+matplotlib
+trino
+dbt-trino

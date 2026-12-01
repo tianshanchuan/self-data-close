@@ -1,0 +1,12 @@
+# 项目 B（后训练数据）练习用的独立 dbt 项目，用法和 labs/pretrain/dbt 相同
+# 用法：cd labs/posttrain/dbt && dbt test --profiles-dir .               全部断言
+#       dbt test --profiles-dir . --select "path:tests/s3"               只跑第 3 步
+name: posttrain_lab
+version: "1.0"
+config-version: 2
+profile: posttrain_lab
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+log-path: "logs"

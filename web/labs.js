@@ -1,4 +1,4 @@
-// 三个简历级项目的实战教程数据：步骤可自动跟作业运行状态联动。
+// 四个简历级项目的实战教程数据：步骤可自动跟作业运行状态联动。
 // step: { title, desc, job?, href?, cmd?, manual?, checkpoint }
 const LABS = [
   {
@@ -99,5 +99,30 @@ const LABS = [
     deliverable: "可复跑的流式链路 + 湖仓表 + dbt 门禁 + DS 编排 + 回归门禁报告",
     interview: "「Kafka 单节点 + Structured Streaming 5 秒窗口聚合，Iceberg 落表，dbt 断言进 CI 门禁，DolphinScheduler 每日编排，回归门禁卡掉掉点版本」",
     risks: ["首次跑 stream.spark 会下载 Kafka 连接器 jar", "DS 工作流需要手动在 25333 配置（本平台只做代理与实例查看）"],
+  },
+  {
+    id: "d-grokking",
+    name: "D · Grokking 顿悟复现",
+    goal: "用模运算表训练一个 2 层小 Transformer，把训练拉过拟合点，看到验证准确率在平台期之后跃升，并用权重衰减、训练集比例做对照。",
+    time: "约 2–4 小时（完整训练在 MPS 上通常是几分钟到几十分钟，视步数而定）",
+    disk: "小于 50MB",
+    data: "算法生成的模运算表 a∘b mod p（默认 p=97），不下载外部数据",
+    steps: [
+      { title: "创建项目", desc: "顶栏新建「Grokking 顿悟」并切换为当前项目。", href: "#/data", manual: true,
+        checkpoint: "顶栏当前项目显示新项目名" },
+      { title: "生成模运算表", desc: "采集站运行「算法数据集（模运算表）」：默认模加法、p=97、训练集一半、种子 42。", job: "grok.gen-algo", href: "#/stage/collect",
+        checkpoint: "台账出现 gen-algo：train.jsonl、val.jsonl、gen_report.json；重跑 split_hash 不变" },
+      { title: "训练到远超拟合点", desc: "训练站运行「Grokking 小 Transformer」。权重衰减默认 1。想先看流程，把步数改成 2000；要等顿悟，保持 20000 或再加大。", job: "grok.train", href: "#/stage/train",
+        checkpoint: "台账出现 train_curve.jsonl（逐行，不是一份汇总）和 train_report.json" },
+      { title: "看顿悟曲线", desc: "评测站运行「顿悟曲线」。图上是训练/验证的准确率和损失，副标题标出过拟合点和顿悟点。", job: "grok.curve", href: "#/stage/eval",
+        checkpoint: "结论是三态之一：已顿悟 / 尚未顿悟 / 训练不足" },
+      { title: "扫描对照", desc: "评测站运行「Grokking 超参扫描」。默认扫权重衰减 0/0.5/1/2；也可改成扫训练集比例 0.3/0.5/0.7。", job: "grok.sweep", href: "#/stage/eval",
+        checkpoint: "sweep_report.json 里每组有顿悟 step 或「未顿悟」，对照图能看见各组验证准确率" },
+      { title: "同步成编排工作流", desc: "回流站运行「同步主线到 DolphinScheduler」，工作流选 grok。生成 sdc-grok-<项目ID>：生成表 → 训练 → 曲线 → 扫描 → 总报告。不要选 mainline，那是检测闭环。", job: "orchestrate.ds-sync", href: "#/stage/loop",
+        checkpoint: "编排页工作流下拉里能看到 sdc-grok-<项目ID>，五个节点按这个顺序串着" },
+    ],
+    deliverable: "可复现的模运算表 + 逐 step 训练曲线 + 顿悟判定 + 权重衰减或训练集比例的对照扫描",
+    interview: "「用 p=97 的模加法表训练 2 层宽 128 的 decoder-only Transformer。训练准确率先到 100%，验证集停在随机水平附近；AdamW 权重衰减为 1 时，继续优化后验证准确率跃到接近 100%。扫描里衰减为 0 往往不跃升，训练集更小则跃升更晚。」",
+    risks: ["步数只到几千时通常只能看到过拟合平台，结论会是「尚未顿悟」或「训练不足」，这不否定论文", "MPS 不可用会退到 CPU，同样的步数会慢一个数量级"],
   },
 ];

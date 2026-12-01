@@ -1,0 +1,294 @@
+{
+  "$source": "server.js",
+  "$note": "按源码出现顺序；match=exact 全等 / prefix startsWith / regex 命名捕获 / proxy 转发 DS。",
+  "count": 47,
+  "byMethod": {
+    "GET": 33,
+    "POST": 13,
+    "ALL": 1
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/dbt/cases",
+      "match": "exact",
+      "line": 3525
+    },
+    {
+      "method": "POST",
+      "path": "/api/dbt/cases/edit-mode",
+      "match": "exact",
+      "line": 3556
+    },
+    {
+      "method": "GET",
+      "path": "/api/dbt/cases/([\\w.]+)(/toggle)?",
+      "match": "regex:one",
+      "line": 3565
+    },
+    {
+      "method": "POST",
+      "path": "/api/dbt/cases",
+      "match": "exact",
+      "line": 3591
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/([\\w.-]+)/run",
+      "match": "regex:runMatch",
+      "line": 3691
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs",
+      "match": "exact",
+      "line": 3812
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/([\\w-]+)",
+      "match": "regex:detailMatch",
+      "line": 3846
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/([\\w-]+)/conclusion/llm",
+      "match": "regex:llmMatch",
+      "line": 3878
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/([\\w-]+)/conclusion",
+      "match": "regex:conclMatch",
+      "line": 3898
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/([\\w-]+)/report.html",
+      "match": "regex:reportMatch",
+      "line": 3913
+    },
+    {
+      "method": "GET",
+      "path": "/api/conclusions",
+      "match": "exact",
+      "line": 3934
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/([\\w-]+)/log",
+      "match": "regex:logTextMatch",
+      "line": 3957
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/([\\w-]+)/stream",
+      "match": "regex:streamMatch",
+      "line": 3983
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/([\\w-]+)/kill",
+      "match": "regex:killMatch",
+      "line": 4045
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs",
+      "match": "exact",
+      "line": 4078
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "match": "exact",
+      "line": 4091
+    },
+    {
+      "method": "GET",
+      "path": "/api/inventory",
+      "match": "exact",
+      "line": 4101
+    },
+    {
+      "method": "GET",
+      "path": "/api/artifacts",
+      "match": "exact",
+      "line": 4106
+    },
+    {
+      "method": "GET",
+      "path": "/api/config",
+      "match": "exact",
+      "line": 4132
+    },
+    {
+      "method": "GET",
+      "path": "/api/services",
+      "match": "exact",
+      "line": 4147
+    },
+    {
+      "method": "GET",
+      "path": "/api/iceberg/namespaces",
+      "match": "exact",
+      "line": 4157
+    },
+    {
+      "method": "GET",
+      "path": "/api/iceberg/tables",
+      "match": "exact",
+      "line": 4165
+    },
+    {
+      "method": "POST",
+      "path": "/api/query",
+      "match": "exact",
+      "line": 4177
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects",
+      "match": "exact",
+      "line": 4201
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects",
+      "match": "exact",
+      "line": 4204
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/([\\w-]+)",
+      "match": "regex:projMatch",
+      "line": 4225
+    },
+    {
+      "method": "GET",
+      "path": "/api/assets/([\\w.-]+)",
+      "match": "regex:assetMatch",
+      "line": 4271
+    },
+    {
+      "method": "GET",
+      "path": "/api/assets/([\\w.-]+)/preview",
+      "match": "regex:assetPreviewMatch",
+      "line": 4277
+    },
+    {
+      "method": "POST",
+      "path": "/api/assets/([\\w.-]+)/query",
+      "match": "regex:assetQueryMatch",
+      "line": 4284
+    },
+    {
+      "method": "GET",
+      "path": "/api/preview-image",
+      "match": "exact",
+      "line": 4315
+    },
+    {
+      "method": "GET",
+      "path": "/api/assets/([\\w.-]+)/file",
+      "match": "regex:assetFileMatch",
+      "line": 4352
+    },
+    {
+      "method": "GET",
+      "path": "/api/alerts",
+      "match": "exact",
+      "line": 4371
+    },
+    {
+      "method": "POST",
+      "path": "/api/alerts/read",
+      "match": "exact",
+      "line": 4374
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/([\\w-]+)/pipeline-reports",
+      "match": "regex:prListMatch",
+      "line": 4385
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/([\\w-]+)/pipeline-reports/(\\d+)",
+      "match": "regex:prOneMatch",
+      "line": 4390
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/([\\w-]+)/pipeline-reports/(\\d+)/bundle.zip",
+      "match": "regex:prZipMatch",
+      "line": 4404
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/([\\w-]+)/orchestration",
+      "match": "regex:orchMatch",
+      "line": 4416
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/([\\w-]+)/orchestration/run",
+      "match": "regex:orchRunMatch",
+      "line": 4425
+    },
+    {
+      "method": "GET",
+      "path": "/api/ds/session",
+      "match": "exact",
+      "line": 4455
+    },
+    {
+      "method": "POST",
+      "path": "/api/ds/login",
+      "match": "exact",
+      "line": 4479
+    },
+    {
+      "method": "GET",
+      "path": "/api/code/list",
+      "match": "exact",
+      "line": 4495
+    },
+    {
+      "method": "GET",
+      "path": "/api/code",
+      "match": "exact",
+      "line": 4498
+    },
+    {
+      "method": "POST",
+      "path": "/api/code/save",
+      "match": "exact",
+      "line": 4511
+    },
+    {
+      "method": "GET",
+      "path": "/api/code/backups",
+      "match": "exact",
+      "line": 4563
+    },
+    {
+      "method": "POST",
+      "path": "/api/code/restore",
+      "match": "exact",
+      "line": 4569
+    },
+    {
+      "method": "GET",
+      "path": "/api/ds/*",
+      "match": "proxy",
+      "line": 4489
+    },
+    {
+      "method": "ALL",
+      "path": "/api/*",
+      "match": "fallback-404",
+      "line": 4607
+    }
+  ]
+}

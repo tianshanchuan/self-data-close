@@ -39,17 +39,18 @@ cd ../../dataclose
 
 作业在服务端以 `bash -c 'source <dataclose>/env.sh && cd <cwd> && <cmd>'` 执行，日志实时流式输出到前端抽屉，同时落盘在 `data/runs/<runId>.log`。
 
-## 实战教程（三个简历级项目）
+## 实战教程（四个简历级项目）
 
-控制台「实战教程」页（`#/labs`）把三个项目做成步骤清单，状态自动跟作业运行记录联动；完整图文教程在 `docs/labs/`：
+控制台「实战教程」页（`#/labs`）把四个项目做成步骤清单，状态自动跟作业运行记录联动；完整图文教程在 `docs/labs/`：
 
 | 项目 | 内容 | 文档 |
 |---|---|---|
 | A · 从公开语料到可复现训练集 | FineWeb 切片 → PII 脱敏 → 三级去重 → 配比 → 建集 → 打包 → 对照实验 | [docs/labs/project-a-text-corpus.md](docs/labs/project-a-text-corpus.md) |
 | B · COCO 检测数据闭环 | COCO 子集 → 去重建集 → 预标注 → 标注质检 → mAP 方法 | [docs/labs/project-b-detection.md](docs/labs/project-b-detection.md) |
 | C · 流式增量 + 编排 + 回归门禁 | Kafka → Structured Streaming → 湖仓 → dbt 门禁 → DS 编排 → 回归门禁 | [docs/labs/project-c-streaming.md](docs/labs/project-c-streaming.md) |
+| D · Grokking 顿悟复现 | 模运算表 → 小 Transformer 长训练 → 顿悟曲线 → 权重衰减/训练集比例扫描 | [docs/labs/project-d-grokking.md](docs/labs/project-d-grokking.md) |
 
-建议顺序：A（2 天）→ B（2–3 天）→ C（2–3 天）；每个项目都在独立项目里做，产物按节点与版本入账。
+建议顺序：A（2 天）→ B（2–3 天）→ C（2–3 天）→ D（半天到 1 天，完整顿悟视步数而定）；每个项目都在独立项目里做，产物按节点与版本入账。
 
 ## 评测工作台（数据改动 → 指标变化）
 

@@ -63,7 +63,7 @@ class Workflows(unittest.TestCase):
 
     def test_pinned_requires_ingest(self):
         """review#1：用 pinned 的工作流必须先有入湖节点（smoke 没有，就不能用 pinned）"""
-        for name, nodes in (("mainline", ds_sync.PIPELINE), ("recipe", ds_sync.RECIPE), ("smoke", ds_sync.SMOKE), ("surround", ds_sync.SURROUND)):
+        for name, nodes in (("mainline", ds_sync.PIPELINE), ("recipe", ds_sync.RECIPE), ("smoke", ds_sync.SMOKE), ("surround", ds_sync.SURROUND), ("grok", ds_sync.GROK)):
             jobs_before = []
             for node in nodes:
                 n, job, inputs = node[:3]
@@ -74,6 +74,21 @@ class Workflows(unittest.TestCase):
     def test_smoke_export_latest(self):
         exp = next(n for n in ds_sync.SMOKE if n[0] == "export")
         self.assertEqual(exp[2].get("dataset"), "latest")
+
+    def test_grok_chain(self):
+        """Grokking 是独立工作流，不插入检测主线；扫描排在训练后面，中文判定算通过。"""
+        self.check(ds_sync.GROK)
+        self.assertEqual(len(ds_sync.PIPELINE), 33)
+        nodes = {n[0]: n for n in ds_sync.GROK}
+        self.assertEqual(nodes["grok-train"][2].get("dataset"), "instance")
+        self.assertEqual(nodes["grok-curve"][2].get("train"), "instance")
+        self.assertIn("grok-curve", nodes["grok-sweep"][3])
+        script = ds_sync.shell_for("grok.train", {"dataset": "instance"}, "p-test", False, nodes["grok-train"][5], nodes["grok-train"][6])
+        self.assertIn("已顿悟", script)
+        self.assertIn("尚未顿悟", script)
+        self.assertIn("训练不足", script)
+        self.assertIn('\'"verdict":"[^"]*"\'', script)
+        self.assertNotIn("pass|warn|fail", script)
 
 
 if __name__ == "__main__":

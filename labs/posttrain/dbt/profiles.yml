@@ -1,0 +1,13 @@
+posttrain_lab:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      method: none
+      user: "{{ env_var('TRINO_USER', 'admin') }}"
+      host: "{{ env_var('TRINO_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('TRINO_PORT', '8090') | int }}"
+      database: iceberg
+      schema: posttrain
+      threads: 4
+      http_scheme: http

@@ -98,7 +98,9 @@ pre.sh{background:#f5f7f8;color:var(--page-ink);border-left:3px solid var(--page
   <div class="grp">之后</div>
   <a href="#scale">PySpark / datatrove 放大</a>
   <a href="#platform">升级成平台作业</a>
+  <a href="#tables">各步产出的表</a>
   <a href="#dbt">dbt 断言总结</a>
+  <a href="#knowledge">知识补充：经验与技能</a>
   <a href="#trouble">常见报错</a>
   <a href="#interview">面试讲法</a>
   <a href="#reading">必读资料</a>
@@ -289,6 +291,9 @@ GROUP BY domain ORDER BY docs DESC LIMIT 20;
 -- 长度分布（分桶）
 SELECT width_bucket(n_chars, 0, 20000, 20) AS bucket, count(*) AS docs
 FROM iceberg.pretrain.docs_raw GROUP BY 1 ORDER BY 1;</code></pre>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>docs_raw</code></td><td>一篇训练候选文档</td><td>doc_id、url、domain、dump、n_chars、sha1（不含正文）</td><td>记录第 1 步取了哪些文档，作为后面所有文档表的"维表"</td><td>第 1 步断言检查篇数够不够、和验证集有没有重叠；DBeaver 里看域名、dump 分布；跨表查询时用它补 url、domain</td></tr><tr><td><code>heldout_val</code></td><td>一篇固定验证集文档</td><td>doc_id、url、domain、dump、n_chars、sha1</td><td>记录哪些文档被隔离出来、不参与训练</td><td>第 1 步断言检查它和 docs_raw 不重叠、正好 2000 篇；第 5 步断言检查没有方案用到它；第 6 步把它当作"考卷"之一查重叠</td></tr></tbody></table></div>
 <h3>dbt 断言：第 1 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_raw</code>、<code>heldout_val</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -415,6 +420,9 @@ SELECT round(f_short_line_ratio, 1) AS bucket, count(*) AS docs
 FROM iceberg.pretrain.docs_filtered
 GROUP BY 1 ORDER BY 1;</code></pre>
 <p class="expect">能看到短行比例从 0 到 1 每一档有多少文档。阈值 0.67 附近如果文档特别多，说明阈值稍微动一下就会影响大量文档，要配合人工抽检谨慎调整。</p>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>docs_filtered</code></td><td>一篇文档（第 1 步的全部）</td><td>原始元数据 + 13 条规则的特征（f_ 开头）+ kept + removed_by</td><td>记录每篇被哪条规则删掉、特征值是多少</td><td>第 2 步断言检查保留率、规则有没有一条独大；第 3 步断言检查去重的输入都来自它的 kept；DBeaver 里画漏斗、调阈值、抽查误删</td></tr></tbody></table></div>
 <h3>dbt 断言：第 2 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_filtered</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -711,6 +719,9 @@ SELECT run_tag, bands, rows_per_band, minhash_dup,
        round(100.0 * minhash_dup / docs_in, 2) AS minhash_rate_pct
 FROM iceberg.pretrain.dedup_param_runs ORDER BY ts;</code></pre>
 <p class="expect">每跑完一组参数（加上 <code>--to-iceberg</code>），把 <code>INSERT</code> 里的 <code>run_tag</code>、<code>bands</code>、<code>rows_per_band</code> 改成对应值再执行一次。最后一条查询就是三组参数的去重率对比表，可以直接贴进数据策略报告。<code>CREATE TABLE</code> 只需要执行一次。</p>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>docs_dedup</code></td><td>一篇文档（只含第 2 步保留的）</td><td>dup_exact、dup_url、dup_minhash、norm_sha1、dup_of_doc、kept</td><td>记录每篇是否重复、被哪一级去重删掉、和谁重复</td><td>第 3 步断言检查三级互斥、簇代表被保留；第 4 步断言检查打分的输入都来自它的 kept；DBeaver 里用 dup_of_doc 查重复簇</td></tr></tbody></table></div>
 <h3>dbt 断言：第 3 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_dedup</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -937,6 +948,9 @@ SELECT domain, count(*) AS docs, round(avg(edu_score), 2) AS avg_edu
 FROM iceberg.pretrain.docs_scored
 WHERE kept GROUP BY domain HAVING count(*) &gt;= 20
 ORDER BY avg_edu DESC LIMIT 20;</code></pre>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>docs_scored</code></td><td>一篇文档（只含第 3 步保留的）</td><td>lang、lang_score、edu_score、edu_int、kept</td><td>记录每篇的语言和教育质量分</td><td>第 4 步断言检查覆盖率、取整、英文占比；第 5 步断言检查方案里的文档都来自它、各分档够不够抽；DBeaver 里看质量分分布</td></tr></tbody></table></div>
 <h3>dbt 断言：第 4 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>docs_scored</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -1403,6 +1417,9 @@ source .venv-nu/bin/activate
 python labs/pretrain/p5_mix.py --tokens 5000000
 cat labs/pretrain/out/05_mix/edu3/card.json</code></pre>
 <p class="expect">预期：每个方案一行：文档数、token 数（都是 20,000,000）、指纹。token 数相同时，平均越长的方案用到的文档越少：高质量文档通常更长，所以 <code>edu3</code> 用到的文档数一般<b>少于</b> <code>raw</code>（实测 500 万 token 时，<code>edu3</code> 约 1100 token/篇，<code>raw</code> 约 700 token/篇）。另外 edu ≥ 3 的文档只占约 6%，数据池很小，预算设大了会出现"可用 token 不足"的警告——这时降低 <code>--tokens</code>（脚本会提示所有方案都能满足的最大预算），或者增大第 1 步的 <code>--n</code>。最后打印固定验证集的 token 数。</p>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>mix_cards</code></td><td>一个配比方案</td><td>recipe、description、tokens、docs、seed、tokenizer、doc_ids_sha1</td><td>方案的"版本卡片"：用了多少 token、多少篇、数据指纹</td><td>第 5 步断言检查各方案 token 数相同、卡片和明细对得上；第 7 步断言检查训练用的就是这一版数据（指纹一致）</td></tr><tr><td><code>mix_shares</code></td><td>一个方案 × 一个质量分档</td><td>recipe、bucket、target、actual</td><td>记录分档配比方案的目标比例和实际比例</td><td>第 5 步断言检查实际比例和目标的偏差不超过阈值</td></tr><tr><td><code>mix_docs</code></td><td>一个方案 × 一篇文档</td><td>recipe、doc_id</td><td>记录每个方案选了哪些文档（一篇可被多个方案选中）</td><td>第 5 步断言检查没有验证集文档、文档都来自 docs_scored；第 6 步断言检查污染明细里的文档确实属于该方案；追溯"某方案里有什么"都从它出发</td></tr></tbody></table></div>
 <h3>dbt 断言：第 5 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>mix_cards</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -1613,6 +1630,9 @@ JOIN iceberg.pretrain.docs_raw r ON r.doc_id = d.doc_id
 ORDER BY d.coverage DESC LIMIT 50;</code></pre>
 <h3>关于 PIQA</h3>
 <p>新版 <code>datasets</code> 库不再执行数据集自带的加载脚本，PIQA 用的正是这种方式，所以直接加载会失败。脚本会自动改读 Hugging Face 为它转换好的 parquet 版本；这条路也失败时会打印警告并跳过 PIQA，其它照常检查。</p>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>decontam_report</code></td><td>一个方案 × 一个评测集</td><td>recipe、eval_name、contaminated_docs、docs、criterion、threshold</td><td><b>汇总</b>每个方案和每个评测集撞上了多少篇，并记录判定口径</td><td><b>训练前的门禁</b>：第 6 步断言要求验证集重叠为 0、公开评测集污染率 ≤ 0.1%、口径是覆盖率，全部通过才进入第 7 步训练；报告里的"去污染结果"表也出自它</td></tr><tr><td><code>decontam_docs</code></td><td>一篇被判为污染的文档（在某个方案里）</td><td>recipe、doc_id、eval_name、shared、cov_target、cov_train、coverage</td><td><b>明细</b>：具体哪些文档撞上了、覆盖率多少</td><td>第 6 步断言检查覆盖率计算正确、都达到阈值、文档属于该方案；report 报出污染数大于 0 时，查它找出是哪些文档、来自哪些网站</td></tr></tbody></table></div>
 <h3>dbt 断言：第 6 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>decontam_report</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -1814,6 +1834,9 @@ python labs/pretrain/p7_train.py --recipe raw --seed 1
 python labs/pretrain/p7_train.py --recipe edu3 --seed 1
 python labs/pretrain/p7_compare.py --baseline raw</code></pre>
 <p>对比表里"种子"列变成 2 以后，再看结论有没有变化。</p>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>p_lake_sync.py</code> 同步进湖。脚本之间传数据走本地 parquet，不读湖表；湖表是给 dbt 断言、DBeaver 分析和报告用的。</p>
+<div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>ablation_runs</code></td><td>一次训练（一个方案 × 一个种子）</td><td>recipe、seed、配置各列、config_key、tokens_seen、final_val_loss、data_fingerprint</td><td>记录每次训练的配置、读了多少 token、最终验证 loss</td><td>第 7 步断言检查所有方案配置相同、指纹对得上 mix_cards、有基线；是 ablation_compare 的输入</td></tr><tr><td><code>ablation_compare</code></td><td>一个方案（相对基线）</td><td>recipe、baseline、seeds、val_loss、delta、ci_lo、ci_hi、verdict</td><td><b>最终结论</b>：比基线好多少、置信区间、是否显著</td><td>第 7 步断言检查置信区间和结论自洽；数据策略报告、面试里讲的数字都引用它</td></tr></tbody></table></div>
 <h3>dbt 断言：第 7 步的数据合格吗</h3>
 <p>先把本步产物同步进 Iceberg，再跑本步的断言（含 <code>sources.yml</code> 里 <code>ablation_runs</code>、<code>ablation_compare</code> 表的列级断言）。全部 <b>PASS</b> 再进下一步；有 <b>FAIL</b> 时，dbt 会打印违规行数，把断言 SQL 粘进 DBeaver 就能看到具体是哪些行。</p>
 <div class="tbl"><table>
@@ -2060,13 +2083,217 @@ print(f&quot;学习曲线：{out}&quot;)
 
 <section id="platform">
 <h2><span class="tag">之后 B</span>把成熟的步骤升级成平台作业</h2>
-<p>练习跑通以后，可以把第 2–5 步注册成平台的作业卡片，再用 DolphinScheduler 编排成一条"预训练数据主线"：入库 → 过滤 → 去重 → 打分 → 配比 → 去污染 → 数据卡片入湖 → dbt 断言。可以加的 dbt 断言，比如：</p>
+<div class="goal"><b>目标：</b>把第 1–6 步从"手动在终端里一条条跑"变成控制台里可配置、可钉选版本、可编排、有质量门禁的平台作业，再用 DolphinScheduler 编排成"预训练数据主线"。第 7 步消融训练属于算法实验，不进生产主线。</div>
+
+<h3>一、为什么要平台化：练习脚本和生产作业差在哪</h3>
+<div class="tbl"><table><thead><tr><th></th><th>练习脚本（现在）</th><th>平台作业（目标）</th></tr></thead><tbody><tr><td>怎么运行</td><td>终端里按顺序手动敲命令</td><td>控制台点一下，或调度器按计划/事件触发</td></tr><tr><td>输出放哪</td><td>固定写 <code>labs/pretrain/out/</code>，重跑会覆盖</td><td>每次运行一个独立的产物目录，就是一个<b>数据版本</b>，旧版本保留</td></tr><tr><td>用哪个上游</td><td>默认读"最新的"</td><td><b>输入钉选</b>：下游明确记录读的是哪一次上游运行，可追溯、可复现</td></tr><tr><td>参数</td><td>改命令行</td><td>卡片上的参数表单，有默认值、范围校验，运行记录里存下来</td></tr><tr><td>质量</td><td>跑完自己看，想起来才跑 dbt</td><td><b>门禁</b>：dbt 断言不通过，后面的步骤不会执行，数据不会被下游用到</td></tr><tr><td>失败</td><td>报错了自己看日志</td><td>运行状态、日志、退出码都在控制台；可以只重跑失败的那一步</td></tr><tr><td>谁能用</td><td>只有你</td><td>团队里其他人也能按同样的口径跑、查历史版本</td></tr></tbody></table></div>
+
+<h3>二、设计原则</h3>
+<ol class="steps">
+  <li><b>一步一个作业，作业之间只通过产物目录传数据</b>：和练习时一样，脚本之间传本地 parquet；湖表只给门禁和分析用。这样作业可以单独重跑、单独测试。</li>
+  <li><b>幂等</b>：同样的输入版本、同样的参数，重跑结果一模一样（固定随机种子）；重跑会先清掉本次产物目录里的旧分片（<code>write_docs</code> 已经这样做）。</li>
+  <li><b>版本化</b>：每次运行的产物目录就是一个版本；数据卡片里的 <code>doc_ids_sha1</code> 是这个版本的指纹。</li>
+  <li><b>输入钉选，不读"最新"</b>：下游作业通过 <code>inputs</code> 明确选择上游的某次运行。否则有人重跑了上游，下游会悄悄读到新数据，结论就对不上了。</li>
+  <li><b>门禁前置</b>：数据进入下游（训练、发布）之前必须过 dbt 门禁，门禁结果写成结论文件，控制台和调度器都按它判定。</li>
+  <li><b>参数显式</b>：会影响结果的数字（篇数、阈值、token 预算、种子）全部做成卡片参数，不写死在脚本里，运行记录里留存。</li>
+</ol>
+
+<h3>三、作业拆分</h3>
+<div class="tbl"><table><thead><tr><th>作业 ID</th><th>对应步骤</th><th>脚本</th><th>关键参数</th><th>输入钉选</th><th>产物</th></tr></thead><tbody><tr><td><code>pretrain.ingest</code></td><td>1</td><td>p1_ingest.py</td><td>n、val</td><td>—</td><td>01_raw/</td></tr><tr><td><code>pretrain.filter</code></td><td>2</td><td>p2_heuristic.py</td><td>—（规则阈值在脚本常量里，后续可提为参数）</td><td>ingest</td><td>02_filtered/</td></tr><tr><td><code>pretrain.dedup</code></td><td>3</td><td>p3_dedup.py</td><td>bands、rows、ngram</td><td>filter</td><td>03_dedup/</td></tr><tr><td><code>pretrain.score</code></td><td>4</td><td>p4_score_parallel.py</td><td>workers、batch、fp16、lang_min</td><td>dedup</td><td>04_scored/</td></tr><tr><td><code>pretrain.mix</code></td><td>5</td><td>p5_mix.py</td><td>tokens、seed</td><td>score</td><td>05_mix/（各方案 + 数据卡片）</td></tr><tr><td><code>pretrain.decontam</code></td><td>6</td><td>p6_decontam.py</td><td>threshold、min_grams</td><td>mix</td><td>06_decontam/（报告 + 剔除名单）</td></tr><tr><td><code>pretrain.lake-sync</code></td><td>入湖</td><td>p_lake_sync.py</td><td>steps</td><td>decontam（整条链的版本目录）</td><td>iceberg.pretrain.*</td></tr><tr><td><code>pretrain.dbt</code></td><td>门禁</td><td>scripts/pretrain_dbt_gate.py</td><td>select</td><td>—（读湖表）</td><td>pretrain_dbt_gate.json（判定 pass/warn/fail）</td></tr></tbody></table></div>
+<p class="note">第 4 步选多进程版 <code>p4_score_parallel.py</code>：单机最快、支持断点续跑（checkpoint），失败重跑不用从头算。数据量再大时换成 PySpark 版，作业卡片不变，只换命令。</p>
+
+<h3>四、产物目录和版本怎么组织</h3>
+<p>练习时所有步骤写 <code>labs/pretrain/out/</code>。平台化时只改一件事：通过环境变量 <code>PRE_OUT</code> 把输出根目录指到本次运行的产物目录（<code>p_env.py</code> 已经支持 <code>PRE_OUT</code>，脚本本身不用改）。</p>
+<pre><code>artifacts/&lt;项目&gt;/runs/
+  pretrain.ingest-&lt;运行号A&gt;/pretrain/01_raw/            ← 第 1 步写这里，这一份就是版本 A
+  pretrain.filter-&lt;运行号B&gt;/…                          ← 第 2 步读 A、写回 A 的目录（02_filtered/）
+  …
+一条主线的 6 步共用同一个版本目录：01_raw → 02_filtered → … → 06_decontam，数据卡片和断言都对着这一份</code></pre>
+<p>为什么第 2–6 步写回同一个版本目录，而不是各自新开一个：<code>p_env.STEP</code> 用相对路径串起整条链（第 5 步要同时读第 1 步的验证集和第 4 步的打分），放在一起最简单，也最符合"一条主线 = 一个数据版本"的口径。代价是同一个版本里某一步重跑会覆盖这一步的旧结果，所以<b>换参数做对比时，应从第 1 步新开一个版本</b>，或者用控制台的"复制版本"。</p>
+
+<h3>五、作业卡片怎么写（jobs.js）</h3>
+<p>格式和现有的 COCO、环视作业完全一样。下面是入库、过滤、入湖、门禁四张卡片，去重、打分、配比、去污染照着过滤那张写：</p>
+<pre><code>// ── 项目 A：预训练数据主线（labs/pretrain） ─────────────────────────────
+  {
+    id: &quot;pretrain.ingest&quot;,                                                           // 作业 ID：阶段名.动作，DS 节点和血缘都按它引用
+    stage: &quot;collect&quot;,                                                                // 归到控制台的「采集与摄取」栏
+    title: &quot;预训练 · FineWeb 入库与验证集隔离&quot;,
+    blurb: &quot;取 N 篇 FineWeb + 固定验证集，写 parquet 分片；验证集按 sha1 与训练池隔离。&quot;,
+    cmd: &#x27;PRE_OUT=&quot;${ARTIFACTS}/pretrain&quot; &quot;${PROJ}/.venv-nu/bin/python&quot; &quot;${PROJ}/labs/pretrain/p1_ingest.py&quot; --n &quot;${N:-100000}&quot; --val &quot;${VAL:-2000}&quot;&#x27;,  // PRE_OUT 指到本次运行的产物目录，每次运行一个版本
+    cwd: &quot;project&quot;,
+    timeout: 3600,
+    params: [{ key: &quot;n&quot;, label: &quot;训练池篇数&quot;, default: 100000, min: 1000, max: 2000000, hint: &quot;&quot; }, { key: &quot;val&quot;, label: &quot;验证集篇数&quot;, default: 2000, min: 100, max: 20000, hint: &quot;固定，后续所有方案共用&quot; }],
+    produces: [&quot;${ARTIFACTS}/pretrain/01_raw/&quot;],
+  },
+  {
+    id: &quot;pretrain.filter&quot;,
+    stage: &quot;quality&quot;,
+    title: &quot;预训练 · 启发式过滤（13 条规则）&quot;,
+    cmd: &#x27;PRE_OUT=&quot;${IN_RAW}&quot; &quot;${PROJ}/.venv-nu/bin/python&quot; &quot;${PROJ}/labs/pretrain/p2_heuristic.py&quot;&#x27;,  // 读钉选的上游版本，写回同一个版本目录
+    cwd: &quot;project&quot;,
+    needs: [&quot;pretrain.ingest&quot;],                                                       // 前置作业：上游没成功过，控制台不让启动
+    inputs: [{ key: &quot;raw&quot;, label: &quot;入库版本&quot;, node: &quot;pretrain.ingest&quot;, fallback: &quot;pretrain&quot;, role: &quot;dataset&quot; }],  // 输入钉选：IN_RAW = 选中的那次入库运行的产物目录
+    timeout: 1800,
+    produces: [&quot;${ARTIFACTS}/pretrain/02_filtered/&quot;],
+  },
+  // pretrain.dedup / pretrain.score / pretrain.mix / pretrain.decontam 写法相同，只换脚本和参数
+  {
+    id: &quot;pretrain.lake-sync&quot;,
+    stage: &quot;storage&quot;,
+    title: &quot;预训练 · 产物入湖（iceberg.pretrain.*）&quot;,
+    cmd: &#x27;PRE_OUT=&quot;${IN_RUN}&quot; &quot;${PROJ}/.venv-nu/bin/python&quot; &quot;${PROJ}/labs/pretrain/p_lake_sync.py&quot; --steps &quot;${STEPS:-1,2,3,4,5,6}&quot;&#x27;,
+    cwd: &quot;project&quot;,
+    needs: [&quot;storage.up&quot;, &quot;pretrain.decontam&quot;],
+    inputs: [{ key: &quot;run&quot;, label: &quot;预训练数据版本&quot;, node: &quot;pretrain.decontam&quot;, fallback: &quot;pretrain&quot;, role: &quot;dataset&quot; }],
+    params: [{ key: &quot;steps&quot;, label: &quot;同步哪几步&quot;, default: &quot;1,2,3,4,5,6&quot;, type: &quot;text&quot;, hint: &quot;逗号分隔&quot; }],
+    timeout: 1800,
+  },
+  {
+    id: &quot;pretrain.dbt&quot;,
+    critical: true,                                                                   // 关键节点：判定不通过时整条实例判失败
+    stage: &quot;storage&quot;,
+    title: &quot;预训练 · 数据质量门禁（dbt）&quot;,
+    cmd: &#x27;&quot;${PROJ}/.venv-nu/bin/python&quot; &quot;${PROJ}/scripts/pretrain_dbt_gate.py&quot; --select &quot;${SELECT:-path:tests/s1 path:tests/s2 path:tests/s3 path:tests/s4 path:tests/s5 path:tests/s6}&quot; --out &quot;${ARTIFACTS}/pretrain_dbt_gate.json&quot;&#x27;,
+    cwd: &quot;project&quot;,
+    needs: [&quot;pretrain.lake-sync&quot;],
+    gateExitCode: 3,                                                                  // 退出码 3 = 断言失败（判定 fail），其它非 0 = 运行出错
+    timeout: 900,
+    produces: [&quot;${ARTIFACTS}/pretrain_dbt_gate.json&quot;],
+  },</code></pre>
+<p class="note">用 <code>"${PROJ}/.venv-nu/bin/python"</code> 而不是 <code>python3</code>：控制台执行作业时用的是系统 Python，没有 datasketch、transformers 这些包。</p>
+
+<h3>六、质量门禁：把 dbt 的结果变成"判定"</h3>
+<p>dbt 本身只打印 PASS/FAIL。平台需要的是一个<b>结论</b>（pass / warn / fail / error）和一个<b>退出码</b>，控制台按它显示红绿灯，调度器按它决定后面的节点跑不跑。所以加一个很薄的包装脚本，读 dbt 写的 <code>target/run_results.json</code>：</p>
+<pre><code>&quot;&quot;&quot;预训练数据门禁：跑 labs/pretrain/dbt 的断言，汇总成控制台能读的结论文件。退出码：0 通过 / 3 有断言失败 / 1 运行出错。&quot;&quot;&quot;
+import argparse, json, os, subprocess, sys
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--select&quot;, required=True)                                            # dbt 选择器，空格分隔多个
+ap.add_argument(&quot;--out&quot;, required=True)
+a = ap.parse_args()
+proj = os.path.join(os.path.dirname(__file__), &quot;..&quot;, &quot;labs&quot;, &quot;pretrain&quot;, &quot;dbt&quot;)
+dbt = os.path.join(os.path.dirname(sys.executable), &quot;dbt&quot;)                           # 用同一个虚拟环境里的 dbt
+r = subprocess.run([dbt, &quot;test&quot;, &quot;--profiles-dir&quot;, &quot;.&quot;, &quot;--select&quot;, *a.select.split()], cwd=proj, capture_output=True, text=True)
+res = json.load(open(os.path.join(proj, &quot;target&quot;, &quot;run_results.json&quot;)))[&quot;results&quot;] if os.path.isfile(os.path.join(proj, &quot;target&quot;, &quot;run_results.json&quot;)) else []  # dbt 每次运行都会写 run_results.json
+rows = [{&quot;test&quot;: x[&quot;unique_id&quot;].split(&quot;.&quot;)[-1], &quot;status&quot;: x[&quot;status&quot;], &quot;failures&quot;: x.get(&quot;failures&quot;)} for x in res]
+bad = [x for x in rows if x[&quot;status&quot;] in (&quot;fail&quot;, &quot;error&quot;)]
+verdict = &quot;error&quot; if any(x[&quot;status&quot;] == &quot;error&quot; for x in rows) or not rows else &quot;fail&quot; if bad else &quot;warn&quot; if any(x[&quot;status&quot;] == &quot;warn&quot; for x in rows) else &quot;pass&quot;
+json.dump({&quot;verdict&quot;: verdict, &quot;tests&quot;: len(rows), &quot;failed&quot;: bad, &quot;results&quot;: rows}, open(a.out, &quot;w&quot;), ensure_ascii=False, indent=2)
+print(r.stdout[-4000:]); print(f&quot;判定：{verdict}，{len(rows)} 条断言，失败 {len(bad)} 条&quot;)
+sys.exit(0 if verdict in (&quot;pass&quot;, &quot;warn&quot;) else 3 if verdict == &quot;fail&quot; else 1)</code></pre>
+<div class="tbl"><table><thead><tr><th>判定</th><th>条件</th><th>后果</th></tr></thead><tbody><tr><td>pass</td><td>所有断言通过</td><td>下游继续</td></tr><tr><td>warn</td><td>只有 warn 级断言没过（如 assert_scored_coverage）</td><td>下游继续，控制台标黄，结论文件里列出来</td></tr><tr><td>fail</td><td>有 error 级断言没过</td><td>退出码 3，工作流在门禁停下，数据不进入下游</td></tr><tr><td>error</td><td>SQL 执行失败，或一条断言都没跑到</td><td>退出码 1，按运行失败处理；"一条都没跑到"也算出错，防止门禁本身空通过</td></tr></tbody></table></div>
+<h4>门禁放在哪里</h4>
 <ul>
-  <li>过滤保留率在合理区间（比如 50%–95%），超出说明规则或数据源出了问题</li>
-  <li>配比的实际比例和目标比例偏差小于 2 个百分点</li>
-  <li>训练集和固定验证集的 13-gram 重叠为 0</li>
+  <li><b>主门禁放在入湖之后、任何训练之前</b>：一次跑完第 1–6 步的全部断言。</li>
+  <li><b>也可以每步一个小门禁</b>：入湖 + <code>--select path:tests/sN</code>，问题发现得更早，但入湖和调度的开销翻好几倍。10 万篇的规模下一个总门禁就够；上了亿级再拆。</li>
+  <li><b>第 7 步的断言（s7）不进主线门禁</b>：它们检查的是实验，放在单独的消融工作流里。</li>
 </ul>
-<p>第 7 步的消融训练属于算法侧，可以保留为单独的实验，不放进生产主线。</p>
+
+<h3>七、编排成 DolphinScheduler 工作流（ds_sync.py）</h3>
+<pre><code>ingest → filter → dedup → score → mix → decontam → lake-sync → dbt 门禁 → report
+                                                                     │ fail
+                                                                     └─ 停止，不产出可用版本</code></pre>
+<p>在 <code>scripts/ds_sync.py</code> 里加一个 <code>PRETRAIN</code> 节点列表，写法和已有的 <code>SURROUND</code> 一样，然后 <code>--pipeline</code> 加一个 <code>pretrain</code> 选项：</p>
+<pre><code>PRETRAIN = [                                                                          # (节点名, 作业 ID, 输入钉选, 上游节点, 失败时是否继续)
+    (&quot;ingest&quot;, &quot;pretrain.ingest&quot;, {}, [], False),
+    (&quot;filter&quot;, &quot;pretrain.filter&quot;, {&quot;raw&quot;: I}, [&quot;ingest&quot;], False),                     # I = 钉选上游节点在本实例里的那次运行
+    (&quot;dedup&quot;, &quot;pretrain.dedup&quot;, {&quot;raw&quot;: I}, [&quot;filter&quot;], False),
+    (&quot;score&quot;, &quot;pretrain.score&quot;, {&quot;raw&quot;: I}, [&quot;dedup&quot;], False),
+    (&quot;mix&quot;, &quot;pretrain.mix&quot;, {&quot;raw&quot;: I}, [&quot;score&quot;], False),
+    (&quot;decontam&quot;, &quot;pretrain.decontam&quot;, {&quot;raw&quot;: I}, [&quot;mix&quot;], False),
+    (&quot;lake&quot;, &quot;pretrain.lake-sync&quot;, {&quot;run&quot;: I}, [&quot;decontam&quot;], False),
+    (&quot;dbt&quot;, &quot;pretrain.dbt&quot;, {}, [&quot;lake&quot;], False),                                     # 门禁不通过，工作流在这里停
+    (&quot;report&quot;, &quot;pipeline.report&quot;, {}, [&quot;dbt&quot;], True),
+]</code></pre>
+<p>同步后，在控制台「09 监控回流」→「同步主线到 DolphinScheduler」里选 <code>pretrain</code>，工作流名是 <code>sdc-pretrain-&lt;项目ID&gt;</code>。每个节点通过回调控制台的作业接口执行，前置条件、输入钉选和门禁判定仍由控制台负责，调度器只管顺序和重试。</p>
+
+<h3>八、失败与重跑</h3>
+<div class="tbl"><table><thead><tr><th>情况</th><th>怎么处理</th></tr></thead><tbody><tr><td>下载 FineWeb 超时</td><td>第 1 步可直接重跑（幂等）；调度器里给这个节点配 2 次失败重试、间隔 5 分钟</td></tr><tr><td>第 4 步打分中途失败</td><td>重跑同一个版本：<code>p4_score_parallel.py</code> 会从 checkpoint 接着算，不从头开始</td></tr><tr><td>门禁 fail</td><td>看 <code>pretrain_dbt_gate.json</code> 里失败的断言 → 定位是哪一步的问题 → 修复后从那一步重跑，再跑入湖和门禁；上游没问题的步骤不用重跑</td></tr><tr><td>门禁 error</td><td>多半是表结构变了（加了列但湖表没更新）或湖仓栈没启动；先看日志里的 SQL 报错</td></tr><tr><td>想换参数做对比</td><td>新开一个版本（从第 1 步开始），不要在旧版本里改，否则旧结论就找不到对应的数据了</td></tr></tbody></table></div>
+
+<h3>九、上线检查清单</h3>
+<ul class="check">
+  <li>每个作业单独在控制台跑通一次，产物写进了本次运行的目录，没有写到 <code>labs/pretrain/out/</code></li>
+  <li>同一个输入版本、同样的参数重跑一次，数据卡片的 <code>doc_ids_sha1</code> 不变（幂等）</li>
+  <li>故意把第 2 步的保留率阈值改坏，门禁判 fail，工作流在门禁停下</li>
+  <li>湖仓栈停掉时，门禁判 error 而不是 pass</li>
+  <li>DolphinScheduler 里整条工作流跑通，控制台能看到每个节点的运行、日志和输入血缘</li>
+  <li>用 DBeaver 查 <code>iceberg.pretrain.mix_cards</code>，指纹和控制台里那次运行的数据卡片一致</li>
+</ul>
+
+<h3>十、落地步骤</h3>
+<ol class="steps">
+  <li>在 <code>jobs.js</code> 加 8 张作业卡片，重启控制台，在「采集」「质量」「存储」栏里看到它们。</li>
+  <li>加 <code>scripts/pretrain_dbt_gate.py</code>，先在终端里单独跑一次，确认判定和退出码正确。</li>
+  <li>在控制台里按顺序手动跑一遍 8 个作业，每一步选上游版本。</li>
+  <li>在 <code>ds_sync.py</code> 加 <code>PRETRAIN</code>，同步到 DolphinScheduler，触发一次完整实例。</li>
+  <li>按上面的检查清单逐项验证。</li>
+</ol>
+<pre class="sh"><code>cd &quot;.&quot;
+lsof -ti tcp:8400 | xargs kill
+node server.js</code></pre>
+<p class="note">这一节先写的是方案。实际落地时如果和控制台现有机制有出入（比如输入钉选的写法、门禁判定的读取方式），以代码为准，并回来更新这里。</p>
+</section>
+
+<section id="tables">
+<h2><span class="tag">总结</span>各步产出的表，以及表和表之间的联系</h2>
+<p>项目 A 一共入湖 12 张表。它们可以分成三层，层与层之间都靠 <code>doc_id</code> 或 <code>recipe</code> 连接，这两个键就是整条链路的"血缘"。</p>
+<pre class="sh"><code>文档层（一篇文档一行，主键 doc_id）
+  docs_raw ──1:1──▶ docs_filtered ──只取 kept──▶ docs_dedup ──只取 kept──▶ docs_scored
+  heldout_val（和 docs_raw 不相交，按 doc_id 和 sha1 都不能重叠）
+                                                                          │ 按 edu_int 抽样
+方案层（主键 recipe）                                                       ▼
+  mix_cards ──1:N──▶ mix_shares                mix_docs（recipe × doc_id，桥接方案和文档）
+      │                                           │
+      │ doc_ids_sha1                              │ 检查每个方案里的文档
+      ▼                                           ▼
+结果层                                      decontam_report（recipe × 评测集，汇总）
+  ablation_runs（recipe × seed）                  └──1:N──▶ decontam_docs（污染明细）
+      └──按 recipe 汇总──▶ ablation_compare</code></pre>
+<div class="tbl"><table>
+<thead><tr><th>表</th><th>步骤</th><th>层</th><th>主键（粒度）</th><th>上游</th><th>怎么连</th><th>用途</th></tr></thead>
+<tbody>
+<tr><td><code>docs_raw</code></td><td>1</td><td>文档</td><td>doc_id</td><td>FineWeb</td><td>—</td><td>第 1 步断言；分析时补 url、domain</td></tr>
+<tr><td><code>heldout_val</code></td><td>1</td><td>文档</td><td>doc_id</td><td>FineWeb</td><td>和 docs_raw 按 doc_id、sha1 都不能 join 上</td><td>第 1、5 步断言防泄漏；第 6 步查重叠</td></tr>
+<tr><td><code>docs_filtered</code></td><td>2</td><td>文档</td><td>doc_id</td><td>docs_raw</td><td>doc_id 一对一，行数相同</td><td>第 2 步断言；漏斗分析</td></tr>
+<tr><td><code>docs_dedup</code></td><td>3</td><td>文档</td><td>doc_id</td><td>docs_filtered</td><td>只含 docs_filtered.kept；dup_of_doc 自关联到同表的簇代表</td><td>第 3 步断言；查重复簇</td></tr>
+<tr><td><code>docs_scored</code></td><td>4</td><td>文档</td><td>doc_id</td><td>docs_dedup</td><td>只含 docs_dedup.kept</td><td>第 4 步断言；第 5 步抽样依据的检查</td></tr>
+<tr><td><code>mix_cards</code></td><td>5</td><td>方案</td><td>recipe</td><td>docs_scored</td><td>—</td><td>第 5 步断言；第 7 步核对数据版本</td></tr>
+<tr><td><code>mix_shares</code></td><td>5</td><td>方案</td><td>recipe + bucket</td><td>mix_cards</td><td>recipe 多对一</td><td>第 5 步检查配比偏差</td></tr>
+<tr><td><code>mix_docs</code></td><td>5</td><td>桥接</td><td>recipe + doc_id</td><td>mix_cards、docs_scored</td><td>recipe 连 mix_cards，doc_id 连文档层任意一张表</td><td>第 5、6 步断言；追溯方案内容</td></tr>
+<tr><td><code>decontam_report</code></td><td>6</td><td>结果</td><td>recipe + eval_name</td><td>mix_docs、heldout_val、公开评测集</td><td>recipe 连 mix_cards</td><td>第 6 步门禁：通过才开始训练</td></tr>
+<tr><td><code>decontam_docs</code></td><td>6</td><td>结果</td><td>recipe + doc_id</td><td>decontam_report</td><td>(recipe, doc_id) 必须在 mix_docs 里；(recipe, eval_name) 汇总后等于 report</td><td>第 6 步断言；排查污染来源</td></tr>
+<tr><td><code>ablation_runs</code></td><td>7</td><td>结果</td><td>recipe + seed</td><td>mix_cards、heldout_val</td><td>data_fingerprint = mix_cards.doc_ids_sha1</td><td>第 7 步断言；compare 的输入</td></tr>
+<tr><td><code>ablation_compare</code></td><td>7</td><td>结果</td><td>recipe</td><td>ablation_runs</td><td>按 recipe 汇总多个种子，再和基线配对比较</td><td>最终结论，报告引用</td></tr>
+</tbody></table></div>
+<h3>三个设计要点</h3>
+<ul>
+  <li><b>文档层是"一条链上的四个快照"</b>：每一步只处理上一步 kept 的文档，所以行数逐步变少，<code>docs_raw ⊇ docs_filtered.kept ⊇ docs_dedup.kept ⊇ docs_scored.kept</code>。第 3、4 步的断言 <code>assert_*_input_is_*</code> 检查的就是这条包含关系。</li>
+  <li><b>方案层和文档层是多对多</b>：一篇高质量文档可能同时被 raw、dedup、edu3 选中，所以要用桥接表 <code>mix_docs</code>，而不是在文档表上加一列"属于哪个方案"。这和数仓里"订单 × 优惠券"的桥接表是一个道理。</li>
+  <li><b>结果层靠指纹回到数据版本</b>：<code>ablation_runs.data_fingerprint</code> 对上 <code>mix_cards.doc_ids_sha1</code>，就能证明"这个 loss 是用哪一版数据训出来的"。第 5 步重跑后指纹会变，旧的训练结果就对不上了，断言 <code>assert_ablation_fingerprint_matches</code> 会报出来。</li>
+</ul>
+<h3>常用的跨表查询</h3>
+<pre class="sh"><code>-- 一篇文档从入库到进入哪些方案的完整经历
+SELECT r.doc_id, r.domain, f.kept AS pass_filter, f.removed_by, d.kept AS pass_dedup, s.edu_int, s.kept AS pass_score,
+       array_join(array_agg(m.recipe), ',') AS recipes
+FROM iceberg.pretrain.docs_raw r
+LEFT JOIN iceberg.pretrain.docs_filtered f ON f.doc_id = r.doc_id
+LEFT JOIN iceberg.pretrain.docs_dedup d ON d.doc_id = r.doc_id
+LEFT JOIN iceberg.pretrain.docs_scored s ON s.doc_id = r.doc_id
+LEFT JOIN iceberg.pretrain.mix_docs m ON m.doc_id = r.doc_id
+GROUP BY 1, 2, 3, 4, 5, 6, 7
+LIMIT 50;
+
+-- 每个方案：用了多少篇、平均质量分、污染数、最终 loss
+SELECT c.recipe, c.docs, c.tokens, avg(s.edu_score) AS avg_edu,
+       max(dr.contaminated) AS contaminated, max(ac.val_loss) AS val_loss, max(ac.verdict) AS verdict
+FROM iceberg.pretrain.mix_cards c
+JOIN iceberg.pretrain.mix_docs m ON m.recipe = c.recipe
+JOIN iceberg.pretrain.docs_scored s ON s.doc_id = m.doc_id
+LEFT JOIN (SELECT recipe, sum(contaminated_docs) AS contaminated FROM iceberg.pretrain.decontam_report GROUP BY 1) dr ON dr.recipe = c.recipe
+LEFT JOIN iceberg.pretrain.ablation_compare ac ON ac.recipe = c.recipe
+GROUP BY 1, 2, 3
+ORDER BY val_loss;</code></pre>
+<p class="note">第二条查询要等第 7 步同步之后才能跑；在那之前，把最后一个 LEFT JOIN 和 val_loss、verdict 两列删掉即可。</p>
 </section>
 
 <section id="dbt">
@@ -2327,6 +2554,97 @@ dbt test --profiles-dir .</code></pre>
 <h3>面试时怎么讲</h3>
 <p>"我给预训练数据链路的每一步都加了 dbt 断言，共 30 条自定义加 26 条列级，分成结构完整、血缘一致、业务口径、方法学四类。比如去重的输入必须正好是过滤保留的文档、所有配比方案的 token 数必须相同、验证集与训练集 13-gram 重叠必须为 0、报告里的'显著更好'必须和置信区间一致。这样任何一步出错，都会在下一步使用之前被拦下。"</p>
 </section>
+<section id="knowledge">
+<h2><span class="tag">知识补充</span>做项目 A 过程中踩过的坑、补上的概念和该掌握的技能</h2>
+<div class="goal"><b>目标：</b>把实际跑这 7 步时遇到的问题沉淀成经验。前面各步讲"怎么做"，这一节讲"为什么会出错、以后怎么提前避免"。</div>
+
+<h3>一、核心概念：容易混淆的几组数字</h3>
+<div class="tbl"><table><thead><tr><th>概念</th><th>含义</th><th>在项目 A 里</th></tr></thead><tbody><tr><td>loss（交叉熵）</td><td>−log（模型给正确下一个词的概率），全文平均</td><td>越低说明越有把握；困惑度 = e<sup>loss</sup>，可理解为"平均在几个词之间犹豫"</td></tr><tr><td>训练 loss vs 验证 loss</td><td>前者在见过的数据上算，后者在从没见过的 heldout_val 上算</td><td>只有验证 loss 能说明学到了规律；去污染就是为了让验证 loss 可信</td></tr><tr><td>token 预算（数据池大小）</td><td>第 5 步每个方案抽出的数据量</td><td>500 万 token，被 edu3 的高质量数据总量卡住</td></tr><tr><td>实际读过的 token 数</td><td>训练步数 × 每步样本数 × 上下文长度</td><td>3000 × 32 × 256 ≈ 2460 万，相当于把池子读了约 5 遍（5 个 epoch）</td></tr><tr><td>epoch</td><td>把数据从头到尾读一遍</td><td>真实基座模型大多只读约 1 遍；这里读 5 遍会有过拟合风险，要看验证 loss 曲线是否回升</td></tr><tr><td>文档数 vs token 数</td><td>两者不成正比</td><td>edu3 用的文档反而比 raw 少：高质量文档普遍更长</td></tr></tbody></table></div>
+<p class="note">建议补做的实验：<code>p7_train.py --steps 600</code>（约 1 个 epoch）和默认 3000 步各跑一次，看各方案排名是否变化，回答"高质量数据重复读，是否比低质量数据读一遍更好"。</p>
+
+<h3>二、判定口径：同一份数据，口径不同结论完全不同</h3>
+<ul>
+  <li><b>去污染：命中个数 vs 覆盖率</b>。按"命中几个 13-gram"判断，raw 方案判出 62 篇污染；人工抽检发现前 20 篇全是同站点共用的页脚、免责声明、隐私政策、Cookie 说明。改成覆盖率口径（共享片段占目标或训练文档的比例 ≥ 0.5）后是 0 篇。<b>经验：任何阈值类规则，上线前都要先看命中样本，不能只看命中数。</b></li>
+  <li><b>为什么"模板句忽略"没生效</b>：按文档频率过滤（出现在 20 篇以上才当模板）只能拦住跨站点的通用句；同一网站的页脚只在几篇文档里出现。在 10 万篇的小样本里，大多数站点模板都低于这个频率。</li>
+  <li><b>命中数高不代表重复多</b>：一段 100 词的页脚能切出约 88 个 13-gram。看绝对数会被长模板误导，看比例才合理。</li>
+  <li><b>级联归因</b>：去重三级互斥、过滤 removed_by 只记第一条命中规则，都是为了让漏斗各级相加等于总数，并能说出每一级的边际贡献。和数仓里"流失原因只归到一个主因"是同一个思路。</li>
+</ul>
+
+<h3>三、数据质量断言的陷阱</h3>
+<div class="tbl"><table><thead><tr><th>陷阱</th><th>表现</th><th>对策</th></tr></thead><tbody><tr><td>空通过</td><td>表为空、关键列全是 NULL 时，join 返回 0 行，断言显示 PASS</td><td>每条"0 行即通过"的断言，都要有前提断言：表行数下限（assert_raw_min_docs、assert_heldout_size）、关键列 not_null</td></tr><tr><td>NULL 参与比较</td><td><code>NULL = NULL</code> 不是 true，join 匹配不上</td><td>join 键必须有 not_null 测试</td></tr><tr><td>表不存在</td><td>TABLE_NOT_FOUND 报 ERROR</td><td>这是好事：比静默通过安全；上游未完成时用 <code>--exclude "path:tests/s7"</code></td></tr><tr><td>ERROR 和 FAIL 不同</td><td>ERROR 是 SQL 没执行成功，FAIL 是查出了问题行</td><td>看到 ERROR 先修 SQL 或表结构，不要当成数据问题</td></tr><tr><td>断言检查的是代码约定</td><td>如 assert_dedup_flags_exclusive 检查的是级联逻辑</td><td>改脚本后跑断言，相当于回归测试</td></tr></tbody></table></div>
+
+<h3>四、跨引擎复算：Python 算的和 SQL 算的对不上</h3>
+<div class="tbl"><table><thead><tr><th>问题</th><th>例子</th><th>对策</th></tr></thead><tbody><tr><td>取整规则</td><td>pandas <code>round()</code> 是银行家舍入（2.5→2、4.5→4），Trino <code>round()</code> 是 .5 进位（2.5→3）；7 万篇里有 42 篇对不上</td><td>断言里按同一规则复算；并确认和官方口径一致（FineWeb-Edu 用 Python <code>int(round())</code>）</td></tr><tr><td>类型推断</td><td>只有表头的空 csv，pandas 把所有列读成 object，入湖后数值列变成 varchar，比较时报 <code>varchar &lt; double</code></td><td>写入时显式 <code>astype</code>；空数据用带类型的空表；不要依赖文件格式自动推断</td></tr><tr><td>SQL 方言</td><td>Trino 不接受 <code>kept &lt;&gt; not (...)</code>，<code>not</code> 表达式要整体加括号</td><td>跨引擎写断言时，布尔表达式一律加括号</td></tr><tr><td>浮点比较</td><td><code>coverage = max(a, b)</code> 可能差最后一位</td><td>用 <code>abs(x - y) &gt; 0.001</code> 判断</td></tr></tbody></table></div>
+<p class="note">其它常见对不上的规则：时区、字符串排序（大小写、Unicode）、NULL 排在前还是后、整数除法。数仓里做 Hive 和 Spark 对数时遇到的问题，在数据工程里一样会遇到。</p>
+
+<h3>五、表结构演进：脚本改了，湖表没跟上</h3>
+<ul>
+  <li><b>现象</b>：给 p3_dedup.py 加了 <code>dup_of_doc</code> 列，但本地产物是加列之前生成的，湖表也没有这一列，查询报 <code>Column cannot be resolved</code>。</li>
+  <li><b>排查方法</b>：对比产物文件的修改时间和脚本的修改时间；在 DBeaver 里 <code>describe iceberg.pretrain.docs_dedup</code>。</li>
+  <li><b>对策</b>：改了某一步的输出结构，就要重跑这一步并重新同步；同时检查下游是否依赖新列。固定随机种子保证重跑后结果不变，下游不必全部重跑。</li>
+  <li><b>更进一步</b>：可以在每一步的产物里写一个 <code>schema_version</code>，入湖脚本检查版本，不一致直接报错。</li>
+</ul>
+
+<h3>六、可复现与版本</h3>
+<ul>
+  <li><b>固定随机种子</b>：抽样、MinHash、打乱都用固定种子，重跑结果完全一致，才能把差异归因到改动本身。</li>
+  <li><b>数据指纹</b>：每个方案的文档 ID 列表算 sha1（doc_ids_sha1），训练结果记录它。第 5 步重跑后指纹变了，旧训练结果就对不上，断言会报出来。</li>
+  <li><b>累积的剔除名单</b>：去污染的剔除名单只增不减，否则重跑时被剔除的文档可能又被放回去；换判定口径时用 <code>--fresh-exclude</code> 显式清空。</li>
+  <li><b>剔除后要复查</b>：剔除污染文档后重跑第 5 步，补进来的新文档也可能有问题，所以要再跑一次第 6 步，直到为 0。</li>
+</ul>
+
+<h3>七、公开数据和依赖库的变化</h3>
+<ul>
+  <li><b>数据集脚本被弃用</b>：新版 <code>datasets</code> 不再执行数据集自带的加载脚本（PIQA 报 "Dataset scripts are no longer supported"）。改读 Hugging Face 自动转换的 parquet 分支：<code>hf://datasets/&lt;名字&gt;@refs/convert/parquet/...</code>。</li>
+  <li><b>某个评测集失败时跳过，不要整体失败</b>，但必须打印警告，并在报告里注明少检查了哪个。</li>
+  <li><b>依赖要写进 requirements.txt</b>：<code>dbt</code> 找不到是因为没装进当前虚拟环境；<code>python</code> 命令只在虚拟环境里存在，建环境用 <code>python3</code>。</li>
+</ul>
+
+<h3>八、工程习惯</h3>
+<ul>
+  <li><b>脚本之间传本地 parquet，湖表给分析和断言用</b>：训练不依赖 Trino，湖仓栈没启动时主流程照常跑。</li>
+  <li><b>大数据目录外置</b>：<code>data/</code> 是指向项目外目录的软链接，并在 <code>.gitignore</code> 里写 <code>/data</code>（软链接不带斜杠，<code>data/</code> 忽略不了它）。</li>
+  <li><b>不该提交的文件</b>：<code>out/</code>、<code>.ipynb_checkpoints/</code>、<code>Untitled*.ipynb</code>、dbt 的 <code>target/</code>、<code>logs/</code>、<code>.user.yml</code>、<code>.env</code>。</li>
+  <li><b>按主题分次提交</b>：脚本、断言、文档、控制台分开提交，回滚和代码审查都方便。Mac 上 git 报缺少开发者工具时运行 <code>xcode-select --install</code>。</li>
+  <li><b>zsh 里不要在命令后面写 # 注释</b>，粘贴执行会出错；注释放在代码文件的行尾。</li>
+</ul>
+
+<h3 id="pre-post">九、预训练和后训练：有先后，但不是严格分开的两段</h3>
+<p><b>结论：</b>先后顺序是主线，但两段的边界是模糊的，而且两边会互相反馈。</p>
+<h4>为什么通常先预训练、后后训练</h4>
+<div class="tbl"><table><thead><tr><th></th><th>预训练</th><th>后训练</th></tr></thead><tbody><tr><td>学什么</td><td>语言、知识、推理能力</td><td>怎么用这些能力：听指令、按格式回答、符合偏好、拒绝有害请求</td></tr><tr><td>数据</td><td>万亿 token 级的网页、书、代码</td><td>几千到几百万条对话和偏好数据</td></tr><tr><td>算力</td><td>占绝大部分</td><td>小得多</td></tr></tbody></table></div>
+<p>后训练只能"引导"出基座已有的能力，教不出基座没学过的知识。没预训练过的模型，几千条对话什么也学不会。</p>
+<h4>为什么"不是密不可分"</h4>
+<ul>
+  <li><b>基座可以拿来就用</b>：很多公司不做预训练，直接用开源基座做后训练。项目 B 用的就是 Qwen2.5-0.5B，不是项目 A 训出来的模型。</li>
+  <li><b>团队通常分开</b>：大厂里预训练组和后训练组往往是两个团队，交接物是基座权重和一份评测报告。</li>
+  <li><b>一个基座，多种后训练</b>：通用对话版、代码版、行业专用版，都从同一个基座出发。</li>
+</ul>
+<h4>为什么"不是严格的先后"</h4>
+<ol>
+  <li><b>预训练末期混入高质量数据</b>：在预训练最后一段（退火阶段，学习率降得很低），提高教科书类文本、数学、代码的比例，有时也混入部分指令数据，让基座更容易被后训练。项目 A 的 edu3 方案，思路上接近这一段的数据选择。</li>
+  <li><b>中间训练（mid-training）/ 继续预训练</b>：在通用基座上用大量领域数据（代码、医疗、长文本）继续预训练，再做后训练，顺序上位于两者之间。</li>
+  <li><b>后训练在变"重"</b>：用强化学习提升推理能力的做法，让后训练的数据量和算力快速增加，和预训练的差距在缩小。</li>
+</ol>
+<h4>两边会互相反馈</h4>
+<ul>
+  <li><b>后训练的问题反馈到预训练数据</b>：后训练怎么调都改不好数学题，多半是基座的数学数据不够，下一版要在预训练里补。这和项目 B 第 8 步"坏例归因"是同一个思路，只是补到了更上游。</li>
+  <li><b>后训练出的模型帮预训练做数据</b>：第 4 步的教育质量分类器，标签就是用对齐过的大模型打的；很多团队也用对齐好的模型生成合成数据，放进下一代模型的预训练。</li>
+  <li><b>评测集共用、去污染要统一</b>：预训练数据里混进评测题，后训练阶段的分数也会虚高，所以两边要一起做去污染。</li>
+</ul>
+<pre class="sh"><code>项目 A（预训练数据）  →  基座  →  项目 B（后训练数据）  →  对话模型
+       ↑                                        │
+       └──── 坏例归因：基座能力不足的部分，回到预训练补数据 ────┘</code></pre>
+<p class="note">把两个项目连起来的一个练习：在项目 B 第 8 步的结论里判断，缺口是"后训练数据补得不够"，还是"基座能力不够"。比如 0.5B 模型做数学，补了 SFT 数据也提升不大，就属于要反馈给预训练的情况。面试时讲清楚这一点，能说明你理解两个阶段的边界在哪里。</p>
+<h3>十、还没做、但值得补的知识</h3>
+<div class="tbl"><table><thead><tr><th>主题</th><th>是什么</th><th>可以怎么练</th></tr></thead><tbody><tr><td>规模定律（Scaling Laws、Chinchilla）</td><td>参数量和训练 token 数怎么配比最省算力（约 20 token / 参数）</td><td>你的 20M 模型按此约需 4 亿 token，对比现在的 2460 万，说明实验处在"数据不足"区间</td></tr><tr><td>数据重复的收益递减</td><td>同一批数据重复读 4 遍以内接近新数据，之后收益快速下降（Muennighoff 等，2023）</td><td>用第一节建议的 600 步 / 3000 步实验验证</td></tr><tr><td>困惑度过滤</td><td>用小语言模型给文档算困惑度，过高的是乱码、过低的是模板</td><td>在第 4 步加一列 ppl，和 edu_score 对比</td></tr><tr><td>域配比优化（DoReMi 等）</td><td>自动学出各数据来源的最佳比例</td><td>在 mix_edu 之外，按 domain 分档配比再做一组</td></tr><tr><td>分词器的影响</td><td>同样的文本在不同分词器下 token 数不同，token 预算要说明用的哪个分词器</td><td>在数据卡片里记录 tokenizer，对比 GPT-2 和 Qwen 分词器的 token 数</td></tr><tr><td>语义去重（SemDeDup）</td><td>用句向量找"意思相同、措辞不同"的文档</td><td>在第 3 步之后加第 4 级去重，看能再删多少</td></tr><tr><td>PII 和有害内容</td><td>邮箱、电话、身份证号脱敏；有害内容分类器</td><td>参考项目 B 第 2 步的脱敏写法</td></tr><tr><td>数据血缘工具</td><td>OpenLineage、dbt docs 自动生成表间关系图</td><td><code>dbt docs generate && dbt docs serve</code> 看 sources 的血缘</td></tr></tbody></table></div>
+<pre class="sh"><code>cd &quot;./labs/pretrain/dbt&quot;
+source ../../../.venv-nu/bin/activate
+dbt docs generate --profiles-dir .
+dbt docs serve --profiles-dir . --port 8085</code></pre>
+<p class="expect">预期：浏览器打开 <code>http://localhost:8085</code>，能看到 12 张 source 表、每张表的列级测试和自定义断言，以及断言依赖了哪些表。</p>
+</section>
+
 <section id="trouble">
 <h2><span class="tag">附录 A</span>常见报错</h2>
 <div class="tbl"><table>

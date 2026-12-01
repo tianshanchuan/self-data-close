@@ -1,0 +1,1918 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目 B · 后训练数据工程实操（9 步）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --page-ink:#16202a; --page-ink-2:#4a5562; --page-mute:#8a939d;
+  --page-line:#e3e6ea; --page-line-2:#cdd2d8; --page-bg:#ffffff; --page-tint:#f5f7f8;
+  --page-signal:#1d4ed8; --page-signal-tint:#eaf0fd;
+  --page-sans:"IBM Plex Sans","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --page-mono:"IBM Plex Mono","SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--page-bg);color:var(--page-ink);font-family:var(--page-sans);font-size:15.5px;line-height:1.7}
+.wrap{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1240px;margin:0 auto}
+nav.toc{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;padding:36px 20px 36px 28px;border-right:1px solid var(--page-line);font-size:13.5px}
+nav.toc .brand{font-family:var(--page-mono);font-size:12px;color:var(--page-mute);margin-bottom:18px}
+nav.toc a{display:block;color:var(--page-ink-2);text-decoration:none;padding:5px 0;border-left:2px solid transparent;padding-left:10px;margin-left:-12px}
+nav.toc a:hover{color:var(--page-signal)}
+nav.toc a.sub{padding-left:24px;font-size:12.5px;color:var(--page-mute)}
+nav.toc .grp{margin-top:16px;font-weight:600;color:var(--page-ink);font-size:12.5px}
+main{padding:48px 56px 120px;min-width:0}
+header.hero{border-bottom:2px solid var(--page-ink);padding-bottom:28px;margin-bottom:40px}
+header.hero .eyebrow{font-family:var(--page-mono);font-size:12.5px;color:var(--page-signal)}
+h1{font-size:clamp(28px,4.2vw,44px);line-height:1.15;margin:10px 0 14px;font-weight:600;letter-spacing:-.01em}
+header.hero p.lead{font-size:17px;color:var(--page-ink-2);max-width:760px;margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:28px;margin-top:22px;font-size:13px;color:var(--page-ink-2)}
+.meta b{display:block;font-family:var(--page-mono);font-size:20px;color:var(--page-ink);font-weight:500}
+h2{font-size:clamp(22px,2.8vw,28px);line-height:1.25;margin:64px 0 6px;font-weight:600;scroll-margin-top:20px}
+h2 .tag{font-family:var(--page-mono);font-size:13px;color:var(--page-signal);font-weight:500;display:block;margin-bottom:6px}
+h3{font-size:17.5px;margin:34px 0 8px;font-weight:600;scroll-margin-top:20px}
+h4{font-size:15px;margin:22px 0 6px;font-weight:600;color:var(--page-ink-2)}
+p{margin:10px 0}
+.goal{border-left:3px solid var(--page-signal);background:var(--page-signal-tint);padding:12px 16px;margin:16px 0 8px;font-size:14.5px}
+.goal b{color:var(--page-signal)}
+.note{border-left:3px solid var(--page-line-2);background:var(--page-tint);padding:10px 16px;margin:14px 0;font-size:14px;color:var(--page-ink-2)}
+ul,ol{padding-left:22px;margin:8px 0}
+li{margin:4px 0}
+code{font-family:var(--page-mono);font-size:13px;background:var(--page-tint);padding:1px 5px;border-radius:3px}
+pre{font-family:var(--page-mono);font-size:12.8px;line-height:1.55;background:#0f1720;color:#e6edf3;padding:14px 16px;border-radius:4px;overflow-x:auto;margin:12px 0}
+pre code{background:none;padding:0;color:inherit}
+.tbl{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:13.8px;min-width:560px}
+th{text-align:left;font-weight:600;color:var(--page-ink-2);border-bottom:1.5px solid var(--page-ink);padding:8px 10px;white-space:nowrap}
+td{border-bottom:1px solid var(--page-line);padding:8px 10px;vertical-align:top}
+td.num{text-align:right;font-family:var(--page-mono);font-variant-numeric:tabular-nums}
+.steps{counter-reset:s;list-style:none;padding-left:0}
+.steps>li{counter-increment:s;position:relative;padding-left:40px;margin:14px 0}
+.steps>li::before{content:counter(s);position:absolute;left:0;top:1px;width:26px;height:26px;border:1.5px solid var(--page-signal);color:var(--page-signal);border-radius:50%;font-family:var(--page-mono);font-size:12.5px;display:flex;align-items:center;justify-content:center}
+.check{list-style:none;padding-left:0}
+.check li{padding-left:24px;position:relative}
+.check li::before{content:"";position:absolute;left:2px;top:9px;width:11px;height:11px;border:1.5px solid var(--page-ink-2);border-radius:2px}
+.flow{overflow-x:auto;margin:18px 0 8px}
+.flow svg{display:block;min-width:820px}
+.ext{border:1px solid var(--page-line-2);padding:4px 18px 14px;margin:18px 0}
+.ext h4{color:var(--page-signal)}
+.pill{display:inline-block;font-family:var(--page-mono);font-size:11.5px;border:1px solid var(--page-line-2);padding:0 7px;border-radius:10px;color:var(--page-ink-2);margin-right:4px}
+.pill.on{border-color:var(--page-signal);color:var(--page-signal)}
+footer{margin-top:80px;padding-top:20px;border-top:1px solid var(--page-line);font-size:12.5px;color:var(--page-mute)}
+@media (max-width:900px){
+  .wrap{grid-template-columns:minmax(0,1fr)}
+  nav.toc{position:static;height:auto;border-right:0;border-bottom:1px solid var(--page-line);padding:20px}
+  main{padding:28px 18px 80px}
+}
+
+details.src{border:1px solid var(--page-line-2);margin:10px 0;background:#fff}
+details.src summary{cursor:pointer;padding:8px 12px;font-size:13.5px;color:var(--page-ink-2);list-style:none}
+details.src summary::before{content:"+ ";font-family:var(--page-mono);color:var(--page-signal)}
+details.src[open] summary::before{content:"− "}
+details.src pre{margin:0;border-radius:0;max-height:620px}
+pre.sh{background:#f5f7f8;color:var(--page-ink);border-left:3px solid var(--page-signal)}
+.expect{font-size:13.5px;color:var(--page-ink-2);margin:6px 0 2px}
+.expect b{color:var(--page-ink)}
+.files{font-family:var(--page-mono);font-size:12.5px;line-height:1.6;background:var(--page-tint);padding:12px 16px;overflow-x:auto;white-space:pre}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="toc" aria-label="目录">
+  <div class="brand">self-data-close / labs/posttrain</div>
+  <a href="#why">和预训练的区别</a>
+  <a href="#plan">完整方案</a>
+  <a href="#map">9 步与 JD 的对应</a>
+  <a href="#s0">第 0 步 · 环境</a>
+  <div class="grp">主线</div>
+  <a href="#s1">1 · 统一格式、隔离评测集</a>
+  <a href="#s2">2 · 规则过滤</a>
+  <a href="#s3">3 · 指令去重</a>
+  <a href="#s4">4 · 质量 / 主题 / 复杂度</a>
+  <a href="#s5">5 · 五种选数策略</a>
+  <a href="#s6">6 · 去污染</a>
+  <a href="#s7">7 · LoRA 消融对比</a>
+  <a href="#s8">8 · 坏例驱动的闭环</a>
+  <a href="#s9">9 · 偏好数据质检</a>
+  <div class="grp">总结</div>
+  <a href="#tables">各步产出的表</a>
+  <a href="#dbt">dbt 断言总结</a>
+  <a href="#trouble">常见报错</a>
+  <a href="#interview">面试讲法</a>
+  <a href="#reading">必读资料</a>
+</nav>
+<main>
+<header class="hero">
+  <div class="eyebrow">对标：大模型后训练数据工程师 · SFT / 偏好数据方向</div>
+  <h1>同一个基座、同样多的训练条数，证明：你的选数策略让模型回答得更好，而且不是因为"写得更长"</h1>
+  <p class="lead">项目 A 解决"预训练该喂什么文本"，项目 B 解决"后训练该用哪些对话"。三个公开指令集 → 规则过滤 → 指令去重 → 质量、主题、复杂度打分 → 五种选数策略 → 去污染 → LoRA 微调对比 → 坏例驱动的定向补数 → 偏好数据质检。写法和项目 A 一致：每一步有命令、行尾注释的完整代码、预期输出、本步产出的表和 dbt 断言。</p>
+  <div class="meta"><div><b>9</b>步</div><div><b>4.5 万</b>条对话</div><div><b>0.5B</b>基座 + LoRA</div><div><b>3000</b>条/方案</div><div><b>约 2 周</b>含微调</div></div>
+</header>
+<section id="why">
+<h2><span class="tag">00</span>后训练数据工程的产出：一套"能证明有效、能持续迭代"的选数和补数机制</h2>
+<div class="goal"><b>目标：</b>先弄清楚后训练数据和预训练数据的区别，以及这个项目要证明什么。</div>
+
+<h3>后训练和预训练的数据，差在哪</h3>
+<div class="tbl"><table><thead><tr><th></th><th>预训练（项目 A）</th><th>后训练（项目 B）</th></tr></thead><tbody><tr><td>数据单位</td><td>一篇网页文档</td><td>一条对话（指令 + 回答，可能多轮）</td></tr><tr><td>数据量</td><td>万亿 token 级，越多越好</td><td>几千到几十万条，<b>质量远比数量重要</b>（LIMA：1000 条精选就能对齐）</td></tr><tr><td>主要问题</td><td>垃圾网页、重复、低质量文本</td><td>拒答套话、截断、模板化指令、回答错误、<b>长度偏差</b></td></tr><tr><td>怎么衡量好坏</td><td>验证集 loss</td><td>loss 基本没用，要<b>生成回答再评判</b>：奖励模型、规则判分、人工或模型胜率</td></tr><tr><td>数据怎么来</td><td>一次性抓取、清洗</td><td><b>闭环</b>：训练 → 找坏例 → 定向补数 → 再训练</td></tr><tr><td>额外的一类数据</td><td>—</td><td>偏好数据（好回答 vs 差回答），用于 DPO / RLHF</td></tr></tbody></table></div>
+<h3>这个项目要回答的四个问题</h3>
+<ol>
+  <li><b>删了什么</b>：9 条规则各删多少、删得对不对；重复的指令有多少、是不是模板化的（漏斗 + 抽检）。</li>
+  <li><b>选了什么</b>：同样 3000 条，随机选、按质量选、按多样性选、质量 × 多样性 × 复杂度一起选，模型效果差多少（带置信区间）。</li>
+  <li><b>变好是真的吗</b>：评测和选数用不同的奖励模型；单独控制回答长度；再用不依赖奖励模型的 IFEval 规则判分交叉验证。</li>
+  <li><b>哪里差就补哪里</b>：从 dev 集坏例归因到主题，定向补数，在 test 上证明补数有效，条数不变。</li>
+</ol>
+<p class="note">第 3 点是后训练数据评测最容易出错的地方。奖励模型普遍偏爱长回答：如果选数时选出了更长的回答，模型就学会写长，奖励分上去了，但回答不一定更好。这个项目把"可能只是变长"单独作为一种结论。</p>
+
+</section>
+
+
+<section id="plan">
+<h2><span class="tag">01</span>完整方案：数据、模型、实验设计、评测口径</h2>
+<div class="goal"><b>目标：</b>一页看清整个项目的设计，后面每一步都是在执行这一页。</div>
+
+<h3>数据</h3>
+<div class="tbl"><table><thead><tr><th>用途</th><th>数据集</th><th>规模</th><th>说明</th></tr></thead><tbody><tr><td>训练候选池</td><td>HuggingFaceH4/ultrachat_200k</td><td>取 1.5 万</td><td>多轮对话，模型生成，回答长、质量参差</td></tr><tr><td>训练候选池</td><td>databricks/databricks-dolly-15k</td><td>取 1.5 万</td><td>单轮，人工撰写，回答短、风格自然</td></tr><tr><td>训练候选池</td><td>yahma/alpaca-cleaned</td><td>取 1.5 万</td><td>单轮，模型生成后清洗，指令高度模板化</td></tr><tr><td>固定评测集</td><td>从候选池里随机抽 400 条</td><td>dev 200 / test 200</td><td><b>dev</b> 给第 8 步找坏例，<b>test</b> 只用来报告结论，两者不能混用</td></tr><tr><td>公开评测</td><td>google/IFEval</td><td>约 150 题（本项目能判分的）</td><td>"不超过 50 词""全部小写""返回 JSON"这类可以用规则判分的指令遵循题</td></tr><tr><td>公开评测（仅查污染）</td><td>MT-Bench 问题集</td><td>80 题</td><td>开放问题，本项目只用来查污染</td></tr><tr><td>偏好数据</td><td>HuggingFaceH4/ultrafeedback_binarized</td><td>取 2000 对</td><td>每对一个指令 + chosen + rejected，第 9 步做质检</td></tr></tbody></table></div>
+<h3>模型</h3>
+<div class="tbl"><table><thead><tr><th>角色</th><th>模型</th><th>为什么</th></tr></thead><tbody><tr><td>被微调的基座</td><td>Qwen/Qwen2.5-0.5B</td><td>0.5B 参数，Mac 上 LoRA 一个方案约 30–60 分钟</td></tr><tr><td>选数用的奖励模型</td><td>OpenAssistant/reward-model-deberta-v3-base</td><td>第 4 步给每条对话打质量分</td></tr><tr><td>评测用的奖励模型</td><td>OpenAssistant/reward-model-deberta-v3-large-v2</td><td>第 7 步给生成的回答打分。<b>故意和选数用的不同</b>：用同一个模型既选数据又打分，quality 方案会占便宜</td></tr><tr><td>句向量模型</td><td>sentence-transformers/all-MiniLM-L6-v2</td><td>给指令分主题簇、找相似样本</td></tr></tbody></table></div>
+<h3>实验设计</h3>
+<ul>
+  <li><b>只换数据</b>：所有方案用同一个基座、同样的 LoRA 配置、同样的训练步数（400 步 × 等效批大小 16），每个方案都是 3000 条（full 除外）。</li>
+  <li><b>五个方案</b>：random（基线）、full（全部用上）、quality（奖励分最高）、diverse（主题均衡）、qd（主题均衡 + 簇内按质量和复杂度）。第 8 步再加一个 qd_loop。</li>
+  <li><b>另一个参照</b>：base，不训练直接评测基座，看 SFT 本身带来多少提升。</li>
+</ul>
+<h3>评测口径</h3>
+<div class="tbl"><table><thead><tr><th>指标</th><th>怎么算</th><th>防什么</th></tr></thead><tbody><tr><td><code>delta_rm</code></td><td>同一道 test 题，方案的评测奖励分 − 基线的，取平均；bootstrap 得 95% 置信区间</td><td>单纯看平均分，差 0.05 也会被当成"更好"</td></tr><tr><td><code>delta_rm_lc</code></td><td>长度控制：去掉回答长度差能解释的那部分分差再比较</td><td>把"写得更长"误当成"写得更好"</td></tr><tr><td><code>win_rate</code></td><td>同一道题上比基线分高的比例</td><td>平均分被少数极端题拉偏</td></tr><tr><td><code>ifeval_acc</code></td><td>IFEval 规则判分的准确率</td><td>只依赖奖励模型；规则判分完全客观</td></tr><tr><td><code>len_ratio</code></td><td>回答中位长度 ÷ 基线的</td><td>直接看长度变化</td></tr></tbody></table></div>
+<p><b>结论规则：</b><code>delta_rm</code> 和 <code>delta_rm_lc</code> 的置信区间都在 0 以上才算"显著更好"；只有前者显著，记为"可能只是变长"。</p>
+<h3>交付物</h3>
+<ul class="check">
+  <li>每一步的漏斗、抽检文件和数据卡片（本地 <code>labs/posttrain/out/</code>）</li>
+  <li>湖里 16 张表 + 34 条 dbt 断言，证明每一步的数据合格</li>
+  <li>一张对比表：五个方案（加 qd_loop）的分差、置信区间、胜率、IFEval、长度比和结论</li>
+  <li>一份闭环报告：坏例集中在哪些主题、补了什么、补完之后提升多少</li>
+  <li>一份偏好数据质检报告：标签噪声、长度偏差，以及质检后的 DPO 数据</li>
+</ul>
+
+</section>
+
+
+<section id="map">
+<h2><span class="tag">02</span>9 步分别对应 JD 的哪一条</h2>
+<div class="goal"><b>目标：</b>知道每一步练的是哪项能力。</div>
+<div class="tbl"><table><thead><tr><th>步骤</th><th>做什么</th><th>对应能力</th></tr></thead><tbody><tr><td>1 入库</td><td>三个来源统一格式，先隔离评测集</td><td>多源数据接入、数据规范、防泄漏</td></tr><tr><td>2 规则过滤</td><td>9 条对话特有的规则 + 脱敏</td><td>数据清洗、质量规则设计、PII 处理</td></tr><tr><td>3 指令去重</td><td>精确 + MinHash，看模板化程度</td><td>多样性控制、近似去重</td></tr><tr><td>4 打分</td><td>奖励模型、主题聚类、复杂度</td><td>模型辅助的数据质量评估</td></tr><tr><td>5 选数</td><td>五种策略、同样条数</td><td>数据配比、选数策略设计</td></tr><tr><td>6 去污染</td><td>对公开评测和固定评测集查重叠</td><td>评测可信度保障</td></tr><tr><td>7 消融</td><td>LoRA 微调、生成评测、置信区间、长度控制</td><td>"分析数据对模型效果的影响"</td></tr><tr><td>8 闭环</td><td>坏例归因、定向补数、验证</td><td>数据飞轮、badcase 驱动的数据迭代</td></tr><tr><td>9 偏好质检</td><td>标签噪声、长度偏差</td><td>RLHF / DPO 数据质量</td></tr></tbody></table></div>
+</section>
+
+
+<section id="s0">
+<h2><span class="tag">第 0 步</span>环境：沿用 .venv-nu，补几个包</h2>
+<div class="goal"><b>目标：</b>装好依赖，确认模型能下载、湖仓能连上。</div>
+
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+pip install -r labs/posttrain/requirements.txt
+python labs/posttrain/t0_check.py
+cd labs/posttrain/dbt
+dbt debug --profiles-dir .</code></pre>
+<p class="expect">预期：每行都是 <b>✓</b>；<code>dbt debug</code> 显示 <b>All checks passed!</b>。Hugging Face 访问失败时执行 <code>export HF_ENDPOINT=https://hf-mirror.com</code>，或检查 <code>.env</code> 里的 <code>HTTPS_PROXY</code>。</p>
+<details class="src"><summary><code>labs/posttrain/t_env.py</code> · 完整代码（77 行）</summary><pre><code>&quot;&quot;&quot;后训练数据练习（项目 B）的公共配置。湖仓读写复用环视练习的 lab_env，和预训练练习的 p_env 是同一套写法。
+
+目录约定：所有中间结果写 out/，一步一个子目录：
+  out/01_raw/       统一格式的对话池 + 固定评测集（dev / test）+ 公开评测题
+  out/02_filtered/  规则过滤结果 + 每条规则的命中
+  out/03_dedup/     指令去重结果 + 重复簇
+  out/04_scored/    奖励模型分 + 主题簇 + 复杂度
+  out/05_select/    各选数方案的训练集（jsonl）和数据卡片
+  out/06_decontam/  去污染报告
+  out/07_sft/       LoRA 微调、生成评测与对比
+  out/08_loop/      坏例分析与定向补数（闭环）
+  out/09_pref/      偏好数据质检
+&quot;&quot;&quot;
+import hashlib
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))  # 本文件所在目录 labs/posttrain
+sys.path.insert(0, os.path.join(HERE, &quot;..&quot;, &quot;surround&quot;))  # 把 labs/surround 放到模块搜索路径最前面，下一行才能 import lab_env
+import lab_env as _L  # noqa: E402 —— 复用环视练习的公共模块
+
+trino, trino_df, to_iceberg, to_iceberg_many, cfg = _L.trino, _L.trino_df, _L.to_iceberg, _L.to_iceberg_many, _L.cfg  # 取出常用函数，其它脚本直接用 E.trino(...)
+OUT = cfg(&quot;POST_OUT&quot;, os.path.join(HERE, &quot;out&quot;))  # 输出根目录：环境变量 POST_OUT 优先
+STEP = {k: os.path.join(OUT, k) for k in (&quot;01_raw&quot;, &quot;02_filtered&quot;, &quot;03_dedup&quot;, &quot;04_scored&quot;, &quot;05_select&quot;, &quot;06_decontam&quot;, &quot;07_sft&quot;, &quot;08_loop&quot;, &quot;09_pref&quot;)}  # 步骤名 → 输出目录
+for d in STEP.values():
+    os.makedirs(d, exist_ok=True)
+PROXY = cfg(&quot;HTTPS_PROXY&quot;, &quot;&quot;)
+if PROXY:
+    os.environ.setdefault(&quot;HTTPS_PROXY&quot;, PROXY)  # 没手动 export 时才写入
+    os.environ.setdefault(&quot;HTTP_PROXY&quot;, PROXY)
+
+BASE_MODEL = cfg(&quot;POST_BASE&quot;, &quot;Qwen/Qwen2.5-0.5B&quot;)  # 被微调的基座模型：0.5B，Mac 上 LoRA 能跑
+RM_SELECT = cfg(&quot;POST_RM_SELECT&quot;, &quot;OpenAssistant/reward-model-deberta-v3-base&quot;)  # 选数用的奖励模型（第 4 步）
+RM_EVAL = cfg(&quot;POST_RM_EVAL&quot;, &quot;OpenAssistant/reward-model-deberta-v3-large-v2&quot;)  # 评测用的奖励模型（第 7 步）：故意和选数用的不同，减少&quot;用同一把尺子既选又考&quot;的偏差
+EMB_MODEL = cfg(&quot;POST_EMB&quot;, &quot;sentence-transformers/all-MiniLM-L6-v2&quot;)  # 句向量模型：给指令分主题簇
+
+
+def path(step, name):
+    return os.path.join(STEP[step], name)
+
+
+def read(step, name=&quot;convs.parquet&quot;):
+    import pandas as pd
+
+    p = path(step, name)
+    if not os.path.isfile(p):
+        raise SystemExit(f&quot;{p} 不存在，先运行上一步&quot;)  # SystemExit：打印信息后结束，不显示报错堆栈
+    return pd.read_parquet(p)
+
+
+def write(df, step, name=&quot;convs.parquet&quot;):
+    df.to_parquet(path(step, name), index=False)
+    print(f&quot;写出 {len(df)} 行 → {path(step, name)}&quot;)
+
+
+def norm(t):
+    return re.sub(r&quot;\s+&quot;, &quot; &quot;, re.sub(r&quot;[^\w\s]&quot;, &quot; &quot;, str(t).lower())).strip()  # 小写 → 标点换空格 → 连续空白合成一个
+
+
+def sha1(t):
+    return hashlib.sha1(t.encode(&quot;utf-8&quot;)).hexdigest()
+
+
+def grams(words, n):
+    return {&quot; &quot;.join(words[i:i + n]) for i in range(len(words) - n + 1)}  # 连续 n 个词组成的片段集合
+
+
+def msgs(s):
+    return json.loads(s) if isinstance(s, str) else list(s)  # messages 列存成 JSON 字符串，用时解析成 [{&quot;role&quot;,&quot;content&quot;}, ...]
+
+
+def device():
+    import torch
+
+    return &quot;mps&quot; if torch.backends.mps.is_available() else &quot;cuda&quot; if torch.cuda.is_available() else &quot;cpu&quot;  # Mac 优先用 MPS
+</code></pre></details><details class="src"><summary><code>labs/posttrain/t0_check.py</code> · 完整代码（39 行）</summary><pre><code>&quot;&quot;&quot;第 0 步：后训练练习的环境自检。运行：python labs/posttrain/t0_check.py&quot;&quot;&quot;
+import shutil
+import sys
+
+import t_env as E
+
+
+def ok(flag, msg):
+    print((&quot;✓ &quot; if flag else &quot;✗ &quot;) + msg)
+
+
+for mod in [&quot;datasets&quot;, &quot;huggingface_hub&quot;, &quot;datasketch&quot;, &quot;transformers&quot;, &quot;peft&quot;, &quot;accelerate&quot;, &quot;sentence_transformers&quot;, &quot;sklearn&quot;, &quot;torch&quot;, &quot;pandas&quot;, &quot;pyarrow&quot;, &quot;matplotlib&quot;]:
+    try:
+        __import__(mod)  # 按名字导入，失败会抛异常
+        ok(True, f&quot;python 包 {mod}&quot;)
+    except Exception as e:  # noqa: BLE001
+        ok(False, f&quot;python 包 {mod}：{e}&quot;)
+print(f&quot;当前 Python：{sys.executable}（应在 .venv-nu 里）&quot;)
+try:
+    import torch
+
+    ok(torch.backends.mps.is_available(), &quot;MPS 可用（第 4、7 步用 Mac GPU）&quot;)
+except ImportError:
+    ok(False, &quot;torch 未安装&quot;)
+ok(shutil.which(&quot;docker&quot;) is not None, &quot;docker（入湖用）&quot;)
+ok(shutil.which(&quot;dbt&quot;) is not None, &quot;dbt（pip install dbt-trino）&quot;)
+try:
+    E.trino(&quot;SELECT 1&quot;)
+    ok(True, &quot;Trino 可连接&quot;)
+except Exception as e:  # noqa: BLE001
+    ok(False, f&quot;Trino：{e}（只影响入湖分析，不影响主流程）&quot;)
+try:
+    from huggingface_hub import HfApi
+
+    for m in (E.BASE_MODEL, E.RM_SELECT, E.RM_EVAL, E.EMB_MODEL):
+        HfApi().model_info(m)  # 查一次模型信息，测试网络和模型名
+    ok(True, f&quot;能访问 Hugging Face，4 个模型都存在（代理：{E.PROXY or &#x27;直连&#x27;}）&quot;)
+except Exception as e:  # noqa: BLE001
+    ok(False, f&quot;访问 Hugging Face 失败：{e}（设置 HTTPS_PROXY，或 export HF_ENDPOINT=https://hf-mirror.com）&quot;)
+</code></pre></details><details class="src"><summary><code>labs/posttrain/requirements.txt</code> · 完整代码（16 行）</summary><pre><code># 后训练数据练习：可以直接用 .venv-nu（预训练练习的包都还需要），再补装下面这些
+datasets
+huggingface_hub
+datasketch
+transformers
+peft
+accelerate
+sentence-transformers
+scikit-learn
+torch
+numpy
+pandas
+pyarrow
+matplotlib
+trino
+dbt-trino
+</code></pre></details>
+<p class="note">磁盘：数据约 300 MB；4 个模型约 3 GB；每个方案的 LoRA 权重约 20 MB。</p>
+</section>
+
+
+<section id="s1">
+<h2><span class="tag">第 1 步 · 约 10 分钟</span>三个来源统一格式，先把评测集隔离出来</h2>
+<div class="goal"><b>目标：</b>得到统一格式的训练候选池、固定评测集 dev/test，以及公开评测题。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>统一格式</b>：不同数据集字段不一样（ultrachat 是 messages 列表，dolly 是 instruction/context/response，alpaca 是 instruction/input/output）。先统一成 <code>[{"role","content"}]</code>，后面所有步骤只认这一种格式。</li>
+  <li><b>先隔离评测集</b>：和项目 A 一样，评测集必须在任何处理之前抽出来。这里按<b>归一化后的指令指纹</b>隔离：池子里所有和评测题指令相同的对话都移出去，不只是被抽中的那一条。</li>
+  <li><b>dev 和 test 分开</b>：第 8 步要看坏例来决定补什么数据，如果用 test 看坏例，test 就被"用来做决策"了，最后在 test 上报告的提升会偏高。所以坏例只在 dev 上找。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t1_ingest.py</code></pre>
+<p class="expect">预期：打印训练池约 44,600 条、评测集 dev 200 / test 200、IFEval 约 540 题、MT-Bench 80 题；各来源条数和平均轮数（ultrachat 明显更多轮）；回答字符数分位数（ultrachat 的回答最长）。</p>
+<details class="src"><summary><code>labs/posttrain/t1_ingest.py</code> · 完整代码（82 行）</summary><pre><code>&quot;&quot;&quot;第 1 步：把三个公开指令数据集统一成同一种对话格式，并先隔离出固定评测集。
+
+来源（都是公开数据）：
+  ultrachat  HuggingFaceH4/ultrachat_200k  多轮对话，模型生成
+  dolly      databricks/databricks-dolly-15k  单轮，人工撰写
+  alpaca     yahma/alpaca-cleaned  单轮，模型生成后清洗
+统一格式：一条对话一行，messages 是 [{&quot;role&quot;: &quot;user&quot;/&quot;assistant&quot;, &quot;content&quot;: ...}] 的 JSON 字符串。
+固定评测集：从池子里随机抽 --heldout 条，一半做 dev（第 8 步找坏例用），一半做 test（只用来报告最终结论），都不参与训练。
+公开评测题：IFEval（可用规则判分的指令遵循题）和 MT-Bench（开放问题），第 6 步查污染、第 7 步评测用。
+
+运行：python labs/posttrain/t1_ingest.py
+      python labs/posttrain/t1_ingest.py --per-source 5000      （先小规模跑通）
+&quot;&quot;&quot;
+import argparse
+import json
+import time
+
+import numpy as np
+import pandas as pd
+from datasets import load_dataset
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--per-source&quot;, type=int, default=15000, help=&quot;每个来源取多少条&quot;)
+ap.add_argument(&quot;--heldout&quot;, type=int, default=400, help=&quot;固定评测集条数（dev、test 各一半）&quot;)
+ap.add_argument(&quot;--seed&quot;, type=int, default=0)
+args = ap.parse_args()
+t0 = time.time()
+
+
+def turn(role, content):
+    return {&quot;role&quot;: role, &quot;content&quot;: (content or &quot;&quot;).strip()}
+
+
+rows = []
+for i, r in enumerate(load_dataset(&quot;HuggingFaceH4/ultrachat_200k&quot;, split=&quot;train_sft&quot;, streaming=True)):  # streaming：边下载边读，不用先下完整个数据集
+    if i &gt;= args.per_source:
+        break
+    rows.append((&quot;ultrachat&quot;, i, [turn(m[&quot;role&quot;], m[&quot;content&quot;]) for m in r[&quot;messages&quot;]]))
+for i, r in enumerate(load_dataset(&quot;databricks/databricks-dolly-15k&quot;, split=&quot;train&quot;)):
+    if i &gt;= args.per_source:
+        break
+    q = r[&quot;instruction&quot;] + (f&quot;\n\n{r[&#x27;context&#x27;]}&quot; if r[&quot;context&quot;] else &quot;&quot;)  # 有参考材料时拼在指令后面
+    rows.append((&quot;dolly&quot;, i, [turn(&quot;user&quot;, q), turn(&quot;assistant&quot;, r[&quot;response&quot;])]))
+for i, r in enumerate(load_dataset(&quot;yahma/alpaca-cleaned&quot;, split=&quot;train&quot;)):
+    if i &gt;= args.per_source:
+        break
+    q = r[&quot;instruction&quot;] + (f&quot;\n\n{r[&#x27;input&#x27;]}&quot; if r[&quot;input&quot;] else &quot;&quot;)
+    rows.append((&quot;alpaca&quot;, i, [turn(&quot;user&quot;, q), turn(&quot;assistant&quot;, r[&quot;output&quot;])]))
+
+df = pd.DataFrame([{
+    &quot;conv_id&quot;: f&quot;{src}-{i}&quot;, &quot;source&quot;: src, &quot;messages&quot;: json.dumps(m, ensure_ascii=False),  # ensure_ascii=False：非英文字符原样保存
+    &quot;prompt&quot;: next((x[&quot;content&quot;] for x in m if x[&quot;role&quot;] == &quot;user&quot;), &quot;&quot;),  # 第一个用户轮次，next 取生成器的第一个值，找不到时给默认值 &quot;&quot;
+    &quot;response&quot;: next((x[&quot;content&quot;] for x in m if x[&quot;role&quot;] == &quot;assistant&quot;), &quot;&quot;),  # 第一个助手轮次
+    &quot;n_turns&quot;: len(m),
+} for src, i, m in rows])
+df[&quot;prompt_chars&quot;] = df.prompt.str.len()
+df[&quot;response_chars&quot;] = df.response.str.len()
+df[&quot;prompt_sha1&quot;] = [E.sha1(E.norm(p)) for p in df.prompt]  # 归一化后的指令指纹：评测集隔离、去重、防泄漏都用它
+
+rng = np.random.default_rng(args.seed)
+idx = rng.permutation(len(df))[: args.heldout]  # 随机打乱后取前 heldout 个
+hold = df.iloc[idx].copy()
+hold[&quot;split&quot;] = [&quot;dev&quot; if k % 2 == 0 else &quot;test&quot; for k in range(len(hold))]  # 交替分成 dev 和 test
+held_sha = set(hold.prompt_sha1)
+pool = df[~df.prompt_sha1.isin(held_sha)].reset_index(drop=True)  # 指令和评测集相同的全部移出训练池，不只是被抽中的那条
+hold = hold[[&quot;conv_id&quot;, &quot;source&quot;, &quot;split&quot;, &quot;prompt&quot;, &quot;response&quot;, &quot;prompt_sha1&quot;]].reset_index(drop=True)
+
+ev = []
+for k, r in enumerate(load_dataset(&quot;google/IFEval&quot;, split=&quot;train&quot;)):
+    ev.append({&quot;eval_name&quot;: &quot;ifeval&quot;, &quot;idx&quot;: k, &quot;prompt&quot;: r[&quot;prompt&quot;], &quot;meta&quot;: json.dumps({&quot;ids&quot;: r[&quot;instruction_id_list&quot;], &quot;kwargs&quot;: r[&quot;kwargs&quot;]})})  # meta 存判分需要的指令类型和参数
+for k, r in enumerate(load_dataset(&quot;HuggingFaceH4/mt_bench_prompts&quot;, split=&quot;train&quot;)):
+    ev.append({&quot;eval_name&quot;: &quot;mt_bench&quot;, &quot;idx&quot;: k, &quot;prompt&quot;: &quot; &quot;.join(r[&quot;prompt&quot;]), &quot;meta&quot;: json.dumps({&quot;category&quot;: r.get(&quot;category&quot;)})})  # MT-Bench 每题两轮，拼成一段只用于查污染
+ev = pd.DataFrame(ev)
+
+E.write(pool, &quot;01_raw&quot;)
+E.write(hold, &quot;01_raw&quot;, &quot;heldout.parquet&quot;)
+E.write(ev, &quot;01_raw&quot;, &quot;evals.parquet&quot;)
+print(f&quot;训练池 {len(pool)} 条（因与评测集指令相同移出 {len(df) - len(pool) - 0} 条，含被抽中的）· 评测集 dev {int((hold.split == &#x27;dev&#x27;).sum())} / test {int((hold.split == &#x27;test&#x27;).sum())} · 公开评测题 {ev.eval_name.value_counts().to_dict()}&quot;)
+print(&quot;各来源：&quot;, pool.source.value_counts().to_dict(), &quot;· 平均轮数：&quot;, pool.groupby(&quot;source&quot;).n_turns.mean().round(1).to_dict())
+print(&quot;回答字符数分位数：&quot;, pool.response_chars.quantile([.1, .5, .9, .99]).astype(int).to_dict(), f&quot;· 耗时 {time.time() - t0:.0f}s&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_raw</code></td><td>一条训练候选对话</td><td>conv_id、source、n_turns、prompt_chars、response_chars、prompt_sha1</td><td>记录取了哪些对话、来自哪个数据集</td><td>后面所有对话表都按 conv_id 一对一挂在它下面；第 1 步断言检查来源齐全、和评测集不重叠</td></tr><tr><td><code>heldout</code></td><td>一条固定评测对话</td><td>conv_id、source、split（dev/test）、prompt_sha1</td><td>记录哪些指令被隔离出来</td><td>第 1、5 步断言防泄漏；第 6 步查重叠；第 7 步在 test 上评测、第 8 步在 dev 上找坏例</td></tr><tr><td><code>eval_prompts</code></td><td>一道公开评测题</td><td>eval_name、idx、prompt_sha1</td><td>IFEval、MT-Bench 题目的指纹</td><td>第 6 步去污染的目标之一；DBeaver 里可以直接和训练池按指纹 join</td></tr></tbody></table></div>
+<h3>dbt 断言：第 1 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_heldout_disjoint</code></td><td>评测集的指令指纹不能出现在训练池里</td><td>防止评测题泄漏进训练</td></tr><tr><td><code>assert_heldout_size</code></td><td>dev、test 各至少 100 条</td><td>评测集为空时上一条会"空通过"</td></tr><tr><td><code>assert_raw_sources_present</code></td><td>三个来源都有数据，总数至少 1 万</td><td>某个来源下载失败时及早发现</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 1
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s1&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s1/assert_heldout_disjoint.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 1 步：固定评测集的指令不能出现在训练池里（按归一化指令指纹）
+select h.split, h.conv_id, h.prompt_sha1
+from {{ source(&#x27;posttrain&#x27;, &#x27;heldout&#x27;) }} h
+join {{ source(&#x27;posttrain&#x27;, &#x27;convs_raw&#x27;) }} r on r.prompt_sha1 = h.prompt_sha1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s1/assert_heldout_size.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 1 步：dev、test 各至少 100 条；为空时上一条断言会&quot;空通过&quot;，这条兜住前提
+select split, count(*) as n
+from (select &#x27;dev&#x27; as split union all select &#x27;test&#x27;) s
+left join {{ source(&#x27;posttrain&#x27;, &#x27;heldout&#x27;) }} h using (split)
+group by split
+having count(h.conv_id) &lt; 100
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s1/assert_raw_sources_present.sql</code> · 完整代码（7 行）</summary><pre><code>-- 第 1 步：三个来源都要有数据，且训练池至少 1 万条
+select &#x27;total&#x27; as what, count(*) as n from {{ source(&#x27;posttrain&#x27;, &#x27;convs_raw&#x27;) }} having count(*) &lt; 10000
+union all
+select s.source, count(r.conv_id)
+from (select &#x27;ultrachat&#x27; as source union all select &#x27;dolly&#x27; union all select &#x27;alpaca&#x27;) s
+left join {{ source(&#x27;posttrain&#x27;, &#x27;convs_raw&#x27;) }} r on r.source = s.source
+group by s.source having count(r.conv_id) = 0
+</code></pre></details>
+</section>
+
+
+<section id="s2">
+<h2><span class="tag">第 2 步 · 约 5 分钟</span>规则过滤：对话特有的 9 种坏样本</h2>
+<div class="goal"><b>目标：</b>删掉格式错误、截断、拒答、模板残留的对话，并给回答脱敏。</div>
+
+<h3>必学</h3>
+<div class="tbl"><table><thead><tr><th>规则</th><th>删什么</th><th>为什么要删</th></tr></thead><tbody><tr><td>r_empty</td><td>指令或回答几乎为空</td><td>没有学习信号</td></tr><tr><td>r_too_long</td><td>整段超过 8000 字符</td><td>训练时会被截断，模型学到"话说一半"</td></tr><tr><td>r_role_order</td><td>不是用户先说、交替、助手结尾</td><td>模板拼错，模型会学乱对话结构</td></tr><tr><td>r_template_leak</td><td>残留 <code>&lt;|im_start|&gt;</code>、<code>[INST]</code> 等标记</td><td>其他模型的模板混进来，生成时会冒出奇怪的标记</td></tr><tr><td>r_refusal</td><td>"As an AI language model, I cannot..."</td><td>学多了模型会<b>过度拒答</b>，正常问题也不回答</td></tr><tr><td>r_truncated</td><td>代码块没闭合、长回答结尾不是句末标点</td><td>回答不完整</td></tr><tr><td>r_repetition</td><td>回答里重复行超过 30%</td><td>模型会学会复读</td></tr><tr><td>r_non_english</td><td>英文字母占比低于 90%</td><td>本项目只做英文</td></tr><tr><td>r_echo</td><td>回答只是复述指令</td><td>没有信息量</td></tr></tbody></table></div>
+<p>另外有一条"修复"规则：回答里的邮箱、电话替换成 <code>&lt;EMAIL&gt;</code>、<code>&lt;PHONE&gt;</code>，记 <code>has_pii</code>，不删除对话。<b>规则按顺序判断，removed_by 记第一个命中的</b>，漏斗才能相加（和项目 A 第 2、3 步的归因约定一样）。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t2_filter.py
+open labs/posttrain/out/02_filtered/review.md</code></pre>
+<p class="expect">预期：打印漏斗表（每条规则单独命中多少、按顺序实际删掉多少、还剩多少），总保留率约 85–95%。alpaca 的 <code>r_refusal</code> 和 dolly 的 <code>r_empty</code> 相对多；ultrachat 主要被 <code>r_too_long</code> 和 <code>r_truncated</code> 删掉。打开 review.md，每条规则看 5 条被删的样本，判断有没有误删。</p>
+<details class="src"><summary><code>labs/posttrain/t2_filter.py</code> · 完整代码（110 行）</summary><pre><code>&quot;&quot;&quot;第 2 步：规则过滤——指令数据特有的&quot;坏样本&quot;。
+
+和预训练的启发式过滤不同，这里查的是对话本身的问题：
+  r_empty         指令或回答几乎为空
+  r_too_long      总长度超过训练窗口，截断后回答不完整
+  r_role_order    角色顺序不对（不是用户先说、用户和助手交替）
+  r_template_leak 正文里残留了别的模型的对话模板标记
+  r_refusal       回答是套话式拒答（&quot;As an AI language model...&quot;），学了会让模型变得过度拒答
+  r_truncated     回答被截断（代码块没闭合、句子没说完）
+  r_repetition    回答里大量重复的行
+  r_non_english   主要不是英文（本练习只做英文）
+  r_echo          回答只是把指令复述一遍
+另外一条&quot;修复&quot;而不是&quot;删除&quot;的规则：回答里的邮箱、电话号码替换成 &lt;EMAIL&gt;、&lt;PHONE&gt;，记 has_pii。
+按顺序判断，removed_by 记第一个命中的规则；漏斗、抽检和预训练第 2 步的做法相同。
+
+运行：python labs/posttrain/t2_filter.py
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+import re
+
+import pandas as pd
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--max-chars&quot;, type=int, default=8000, help=&quot;整段对话的最大字符数（约 2000 token）&quot;)
+ap.add_argument(&quot;--samples&quot;, type=int, default=5, help=&quot;review.md 里每条规则展示几条&quot;)
+args = ap.parse_args()
+
+REFUSAL = re.compile(r&quot;as an ai language model|as an ai,? i (?:cannot|can&#x27;t|don&#x27;t)|i&#x27;m sorry,? but i (?:cannot|can&#x27;t)|i am unable to (?:provide|assist)|i cannot fulfill&quot;, re.I)  # re.I 忽略大小写
+TEMPLATE = re.compile(r&quot;&lt;\|im_start\|&gt;|&lt;\|im_end\|&gt;|&lt;\|endoftext\|&gt;|\[INST\]|### (?:Instruction|Response):|&lt;s&gt;|&lt;/s&gt;&quot;)
+EMAIL = re.compile(r&quot;[\w.+-]+@[\w-]+\.[\w.]+&quot;)
+PHONE = re.compile(r&quot;(?&lt;!\d)(?:\+?\d{1,2}[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)&quot;)  # (?&lt;!\d) 前面不是数字；北美格式电话
+END_OK = tuple(&quot;.!?。！？)]}\&quot;&#x27;`*:&gt;|&quot;)  # 正常结尾的字符
+
+
+def dup_line_ratio(t):
+    ls = [x.strip() for x in t.split(&quot;\n&quot;) if x.strip()]
+    return 0.0 if len(ls) &lt; 5 else 1 - len(set(ls)) / len(ls)  # 少于 5 行不判断；重复行占比
+
+
+def ascii_ratio(t):
+    letters = [c for c in t if c.isalpha()]
+    return 1.0 if not letters else sum(c.isascii() for c in letters) / len(letters)  # 字母里 ASCII 字母的占比
+
+
+def rules(m):
+    asst = [x[&quot;content&quot;] for x in m if x[&quot;role&quot;] == &quot;assistant&quot;]
+    user = [x[&quot;content&quot;] for x in m if x[&quot;role&quot;] == &quot;user&quot;]
+    roles = [x[&quot;role&quot;] for x in m if x[&quot;role&quot;] != &quot;system&quot;]
+    last = asst[-1] if asst else &quot;&quot;
+    allt = &quot; &quot;.join(x[&quot;content&quot;] for x in m)
+    p0 = user[0] if user else &quot;&quot;
+    return {
+        &quot;r_empty&quot;: len(p0.strip()) &lt; 3 or any(len(a.strip()) &lt; 5 for a in asst) or not asst,
+        &quot;r_too_long&quot;: len(allt) &gt; args.max_chars,
+        &quot;r_role_order&quot;: not roles or roles[0] != &quot;user&quot; or any(roles[k] == roles[k + 1] for k in range(len(roles) - 1)) or roles[-1] != &quot;assistant&quot;,  # 必须用户开头、交替、助手结尾
+        &quot;r_template_leak&quot;: bool(TEMPLATE.search(allt)),
+        &quot;r_refusal&quot;: any(REFUSAL.search(a) for a in asst),
+        &quot;r_truncated&quot;: any(a.count(&quot;```&quot;) % 2 == 1 for a in asst) or (len(last) &gt; 200 and not last.rstrip().endswith(END_OK)),  # 代码块标记是奇数个 = 没闭合
+        &quot;r_repetition&quot;: any(dup_line_ratio(a) &gt; 0.3 for a in asst),
+        &quot;r_non_english&quot;: ascii_ratio(allt) &lt; 0.9,
+        &quot;r_echo&quot;: bool(asst) and E.norm(asst[0]) != &quot;&quot; and (E.norm(asst[0]) == E.norm(p0) or E.norm(p0).startswith(E.norm(asst[0]))),  # 回答和指令相同，或只是指令的开头
+    }
+
+
+RULES = [&quot;r_empty&quot;, &quot;r_too_long&quot;, &quot;r_role_order&quot;, &quot;r_template_leak&quot;, &quot;r_refusal&quot;, &quot;r_truncated&quot;, &quot;r_repetition&quot;, &quot;r_non_english&quot;, &quot;r_echo&quot;]
+df = E.read(&quot;01_raw&quot;)
+flags = pd.DataFrame([rules(E.msgs(s)) for s in df.messages])
+df = pd.concat([df, flags], axis=1)  # axis=1 左右拼接
+df[&quot;removed_by&quot;] = [next((r for r in RULES if row[r]), None) for _, row in flags.iterrows()]  # 第一个命中的规则；都没命中为 None
+df[&quot;kept&quot;] = df.removed_by.isna()
+
+
+def mask(m):
+    hit = False
+    for x in m:
+        if x[&quot;role&quot;] == &quot;assistant&quot;:
+            new = PHONE.sub(&quot;&lt;PHONE&gt;&quot;, EMAIL.sub(&quot;&lt;EMAIL&gt;&quot;, x[&quot;content&quot;]))  # 先替换邮箱再替换电话
+            hit |= new != x[&quot;content&quot;]  # |= 只要有一处改动就记为 True
+            x[&quot;content&quot;] = new
+    return json.dumps(m, ensure_ascii=False), hit
+
+
+fixed = [mask(E.msgs(s)) for s in df.messages]
+df[&quot;messages&quot;] = [a for a, _ in fixed]
+df[&quot;has_pii&quot;] = [b for _, b in fixed]
+df[&quot;response&quot;] = [next((x[&quot;content&quot;] for x in E.msgs(s) if x[&quot;role&quot;] == &quot;assistant&quot;), &quot;&quot;) for s in df.messages]  # 回答列同步成脱敏后的内容
+
+n, rest, fun = len(df), len(df), []
+for r in RULES:
+    k = int((df.removed_by == r).sum())  # 按顺序归因：这条规则实际删掉的
+    rest -= k
+    fun.append({&quot;rule&quot;: r, &quot;standalone_hit&quot;: int(df[r].sum()), &quot;removed_in_funnel&quot;: k, &quot;remaining&quot;: rest})  # standalone_hit：单独看这条规则会命中多少
+fun = pd.DataFrame(fun)
+fun.to_csv(E.path(&quot;02_filtered&quot;, &quot;funnel.csv&quot;), index=False)
+print(fun.to_string(index=False))
+print(f&quot;\n保留 {int(df.kept.sum())}/{n}（{df.kept.mean():.1%}）· 脱敏 {int(df.has_pii.sum())} 条 · 各来源保留率：&quot;, df.groupby(&quot;source&quot;).kept.mean().round(3).to_dict())
+
+rv = [&quot;# 规则过滤人工抽检\n\n每条规则随机看几条被删的样本：删得对不对？误删多就收紧规则。\n&quot;]
+for r in RULES:
+    s = df[df.removed_by == r]
+    rv.append(f&quot;\n## {r} · 删掉 {len(s)} 条\n&quot;)
+    for _, x in s.sample(min(args.samples, len(s)), random_state=0).iterrows():  # 最多抽 samples 条，random_state 固定抽样结果
+        rv.append(f&quot;\n**{x.conv_id}**\n\n```\n用户：{x.prompt[:300]}\n助手：{x.response[-300:]}\n```\n&quot;)  # 回答看结尾，截断、拒答多在结尾体现
+open(E.path(&quot;02_filtered&quot;, &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(rv))
+E.write(df, &quot;02_filtered&quot;)
+print(f&quot;漏斗：{E.path(&#x27;02_filtered&#x27;, &#x27;funnel.csv&#x27;)} · 抽检：{E.path(&#x27;02_filtered&#x27;, &#x27;review.md&#x27;)}&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_filtered</code></td><td>一条对话（第 1 步的全部）</td><td>9 个 r_ 规则标记、removed_by、kept、has_pii</td><td>记录每条被哪条规则删掉</td><td>第 2 步断言检查标记一致、保留率合理；第 3 步断言检查去重的输入都来自它的 kept；DBeaver 里画漏斗、按来源比较</td></tr></tbody></table></div>
+<h3>dbt 断言：第 2 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_filter_kept_consistent</code></td><td>kept 等于"9 条规则都没命中"，removed_by 和 kept 对得上</td><td>防止改脚本时漏改某一处</td></tr><tr><td><code>assert_filter_keep_rate</code></td><td>每个来源的保留率在 50%–99%</td><td>太低多半是格式解析错了，太高说明规则没生效</td></tr><tr><td><code>assert_filter_refusal_removed</code></td><td>保留下来的对话里没有套话式拒答</td><td>这一类对模型行为影响最大，单独兜底</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 2
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s2&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s2/assert_filter_keep_rate.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 2 步：每个来源的保留率在 50%–99% 之间；太低说明规则太严或数据格式解析错了，太高说明规则没起作用
+select source, avg(case when kept then 1.0 else 0 end) as keep_rate
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_filtered&#x27;) }}
+group by source
+having avg(case when kept then 1.0 else 0 end) not between 0.5 and 0.99
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s2/assert_filter_kept_consistent.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 2 步：kept 必须等于&quot;9 条规则都没命中&quot;，removed_by 必须是第一个命中的规则
+select conv_id, kept, removed_by
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_filtered&#x27;) }}
+where kept &lt;&gt; (not (r_empty or r_too_long or r_role_order or r_template_leak or r_refusal or r_truncated or r_repetition or r_non_english or r_echo))
+   or (kept and removed_by is not null) or (not kept and removed_by is null)
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s2/assert_filter_refusal_removed.sql</code> · 完整代码（3 行）</summary><pre><code>-- 第 2 步：保留下来的对话里不能有套话式拒答
+select conv_id from {{ source(&#x27;posttrain&#x27;, &#x27;convs_filtered&#x27;) }}
+where kept and r_refusal
+</code></pre></details>
+</section>
+
+
+<section id="s3">
+<h2><span class="tag">第 3 步 · 约 5 分钟</span>指令去重：看清合成数据有多"模板化"</h2>
+<div class="goal"><b>目标：</b>按指令去重，保证训练集里的问题足够多样。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>按指令去重，不按回答</b>：后训练要的是"问题的多样性"。同一个问题出现 50 次，模型就在这类问题上学得过多。</li>
+  <li><b>两级互斥</b>：精确重复（归一化后指令相同）→ 近似重复（MinHash，词 3-gram 的 Jaccard ≥ 0.7）。短于 8 个词的指令只做精确去重：短指令天然相似（"Name three fruits." 和 "Name three colors."），近似去重会误删。</li>
+  <li><b>看最大的簇</b>：<code>clusters.md</code> 列出最大的 10 个簇，基本都是 alpaca 的模板化指令（"Generate a list of..."、"Rewrite the following sentence..."），这就是合成数据多样性不足的直接证据。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t3_dedup.py
+open labs/posttrain/out/03_dedup/clusters.md</code></pre>
+<p class="expect">预期：精确重复几百条、近似重复 1000–3000 条，alpaca 的去重率明显最高；抽检 200 对近似重复，真实 Jaccard 中位数约 0.8，低于阈值的误判在 10% 以内。阈值调到 0.6 再跑一次，比较去重率和误判率的变化。</p>
+<details class="src"><summary><code>labs/posttrain/t3_dedup.py</code> · 完整代码（66 行）</summary><pre><code>&quot;&quot;&quot;第 3 步：指令去重——保证&quot;问题的多样性&quot;。
+
+后训练数据去重看的是指令（prompt），不是回答：同一个问题出现很多次，模型会在这类问题上学得过多，
+而且 alpaca 这类合成数据里有大量模板化的指令（&quot;Generate a list of ...&quot;、&quot;Rewrite the sentence ...&quot;）。
+两级，互斥（一条对话只记第一个命中的级别，和预训练第 3 步的约定一样）：
+  dup_exact  归一化后指令完全相同
+  dup_near   MinHash 近似重复（词 3-gram 的 Jaccard ≥ --threshold）；太短的指令（&lt; --min-words 个词）只做精确去重
+簇代表是簇里最早出现的那条；dup_of_conv 记录代表的 conv_id。
+
+运行：python labs/posttrain/t3_dedup.py
+      python labs/posttrain/t3_dedup.py --threshold 0.6     （更激进）
+&quot;&quot;&quot;
+import argparse
+
+import pandas as pd
+from datasketch import MinHash, MinHashLSH
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--threshold&quot;, type=float, default=0.7, help=&quot;近似重复的 Jaccard 阈值&quot;)
+ap.add_argument(&quot;--ngram&quot;, type=int, default=3)
+ap.add_argument(&quot;--min-words&quot;, type=int, default=8)
+ap.add_argument(&quot;--perm&quot;, type=int, default=128)
+args = ap.parse_args()
+
+src = E.read(&quot;02_filtered&quot;)
+df = src[src.kept].reset_index(drop=True)  # 只处理第 2 步保留的
+df[&quot;dup_exact&quot;] = df.duplicated(&quot;prompt_sha1&quot;, keep=&quot;first&quot;)  # 同一指令指纹前面出现过
+lsh = MinHashLSH(threshold=args.threshold, num_perm=args.perm)  # LSH：只和&quot;可能相似&quot;的候选比较，不用两两全比
+rep = {}  # 重复对话行号 → 簇代表行号
+for i, (p, gone) in enumerate(zip(df.prompt, df.dup_exact)):
+    w = E.norm(p).split()
+    if gone or len(w) &lt; args.min_words:
+        continue  # 已是精确重复，或指令太短，跳过
+    m = MinHash(num_perm=args.perm, seed=1)
+    for g in E.grams(w, args.ngram):
+        m.update(g.encode(&quot;utf-8&quot;))
+    hits = lsh.query(m)
+    if hits:
+        rep[i] = min(hits)  # 归入已有簇，指向最早那条
+    else:
+        lsh.insert(i, m)  # 新簇代表
+df[&quot;dup_near&quot;] = df.index.isin(rep.keys())
+df[&quot;dup_of_conv&quot;] = [df.conv_id[rep[i]] if i in rep else None for i in df.index]
+first = df.drop_duplicates(&quot;prompt_sha1&quot;).set_index(&quot;prompt_sha1&quot;).conv_id  # 每个指纹第一次出现的 conv_id
+df.loc[df.dup_exact, &quot;dup_of_conv&quot;] = df.loc[df.dup_exact, &quot;prompt_sha1&quot;].map(first)  # 精确重复也记录代表；map 按指纹查表
+df[&quot;kept&quot;] = ~(df.dup_exact | df.dup_near)
+size = df.dup_of_conv.value_counts()  # 每个代表被多少条重复指向
+df[&quot;cluster_size&quot;] = df.conv_id.map(size).fillna(0).astype(int) + 1  # 代表自己的簇大小（含自己）；非代表记 1
+
+print(f&quot;输入 {len(df)} 条 · 精确重复 {int(df.dup_exact.sum())} · 近似重复 {int(df.dup_near.sum())} · 保留 {int(df.kept.sum())}（{df.kept.mean():.1%}）&quot;)
+print(&quot;各来源去重率：&quot;, (1 - df.groupby(&quot;source&quot;).kept.mean()).round(3).to_dict())
+top = df[df.kept].nlargest(10, &quot;cluster_size&quot;)  # 最大的 10 个簇：通常是模板化指令
+lines = [&quot;# 最大的重复簇（模板化指令）\n&quot;]
+for _, r in top.iterrows():
+    mem = df[df.dup_of_conv == r.conv_id].prompt.head(3).tolist()  # 簇里的 3 个成员
+    lines.append(f&quot;\n## {r.conv_id} · 簇大小 {r.cluster_size}\n\n代表：{r.prompt[:200]}\n\n&quot; + &quot;&quot;.join(f&quot;- {x[:200]}\n&quot; for x in mem))
+pairs = list(rep.items())[:200]
+jac = [len(E.grams(E.norm(df.prompt[a]).split(), args.ngram) &amp; E.grams(E.norm(df.prompt[b]).split(), args.ngram)) /
+       max(1, len(E.grams(E.norm(df.prompt[a]).split(), args.ngram) | E.grams(E.norm(df.prompt[b]).split(), args.ngram))) for a, b in pairs]  # 真实 Jaccard，检查 LSH 误判
+if jac:
+    js = pd.Series(jac)
+    print(f&quot;抽检 {len(js)} 对近似重复：真实 Jaccard 中位数 {js.median():.2f}，低于阈值的（误判）占 {(js &lt; args.threshold).mean():.1%}&quot;)
+open(E.path(&quot;03_dedup&quot;, &quot;clusters.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(lines))
+E.write(df, &quot;03_dedup&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_dedup</code></td><td>一条对话（只含第 2 步保留的）</td><td>dup_exact、dup_near、dup_of_conv、cluster_size、kept</td><td>记录每条是不是重复、被哪一级删掉、和谁重复</td><td>第 3 步断言检查互斥、簇代表被保留；第 4 步断言检查打分的输入；DBeaver 里按 dup_of_conv 查重复簇、按来源比较去重率</td></tr></tbody></table></div>
+<h3>dbt 断言：第 3 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_dedup_input_is_filtered</code></td><td>去重的输入正好是第 2 步保留的对话</td><td>血缘核对，多一条少一条都报</td></tr><tr><td><code>assert_dedup_flags_exclusive</code></td><td>两级互斥，kept 等于两个标记都为假</td><td>归因约定，漏斗才能相加</td></tr><tr><td><code>assert_dedup_exact_unique_among_kept</code></td><td>保留的对话里每个指令指纹只出现一次</td><td>精确去重确实生效</td></tr><tr><td><code>assert_dedup_rep_kept</code></td><td>每条重复指向的簇代表存在且被保留</td><td>防止一组重复指令一条都没留下</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 3
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s3&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s3/assert_dedup_exact_unique_among_kept.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 3 步：保留下来的对话里，每个指令指纹只出现一次
+select prompt_sha1, count(*) as n
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_dedup&#x27;) }}
+where kept group by prompt_sha1 having count(*) &gt; 1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s3/assert_dedup_flags_exclusive.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 3 步：两级去重互斥，kept 等于两个标记都为假
+select conv_id, dup_exact, dup_near, kept
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_dedup&#x27;) }}
+where (dup_exact and dup_near) or kept &lt;&gt; (not (dup_exact or dup_near))
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s3/assert_dedup_input_is_filtered.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 3 步：去重的输入必须正好是第 2 步保留的那些对话
+select coalesce(f.conv_id, d.conv_id) as conv_id, f.conv_id is null as extra_in_dedup
+from (select conv_id from {{ source(&#x27;posttrain&#x27;, &#x27;convs_filtered&#x27;) }} where kept) f
+full outer join {{ source(&#x27;posttrain&#x27;, &#x27;convs_dedup&#x27;) }} d on d.conv_id = f.conv_id
+where f.conv_id is null or d.conv_id is null
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s3/assert_dedup_rep_kept.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 3 步：每条重复对话指向的簇代表必须存在且被保留，否则这组指令一条都没留下
+select d.conv_id, d.dup_of_conv
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_dedup&#x27;) }} d
+left join {{ source(&#x27;posttrain&#x27;, &#x27;convs_dedup&#x27;) }} r on r.conv_id = d.dup_of_conv
+where (d.dup_exact or d.dup_near) and (r.conv_id is null or not r.kept)
+</code></pre></details>
+</section>
+
+
+<section id="s4">
+<h2><span class="tag">第 4 步 · 约 30–40 分钟</span>打分：质量、主题、复杂度三类信号</h2>
+<div class="goal"><b>目标：</b>给每条对话打上第 5 步选数需要的三类信号，并抽检分数是否合理。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>奖励模型</b>：一个分类模型，读"指令 + 回答"，输出一个分数，越高表示回答越好。它是用人类偏好数据（好回答 vs 差回答）训练出来的。</li>
+  <li><b>主题簇</b>：指令转成句向量，KMeans 聚成 40 个簇。第 5 步按簇分配名额，保证各类问题都有。</li>
+  <li><b>复杂度</b>：用可解释的规则估计，约束词个数（"at least""in JSON""step by step"）、指令长度、是否多轮，截到 0–1。复杂指令能教会模型遵循约束。</li>
+  <li><b>为什么要三类信号</b>：只按质量选，容易选出同一类简单问题；只按多样性选，会混进差回答。Deita 等工作的结论是三者一起考虑效果最好。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t4_score.py --fp16
+open labs/posttrain/out/04_scored/review.md</code></pre>
+<p class="expect">预期：打印各来源奖励分中位数（通常 ultrachat 最高、alpaca 最低）、复杂度中位数、最大的 10 个主题簇。review.md 里有分数最低和最高的各 5 条：低分的多是答非所问或极短的回答，高分的多是结构清楚的长回答。<b>注意观察高分回答是不是普遍更长</b>，这是第 7 步要处理的长度偏差。</p>
+<details class="src"><summary><code>labs/posttrain/t4_score.py</code> · 完整代码（85 行）</summary><pre><code>&quot;&quot;&quot;第 4 步：给每条对话打三类信号——质量、主题、复杂度。
+
+  rm_score     奖励模型分：奖励模型读&quot;指令 + 回答&quot;，输出一个分数，越高表示回答越好（越有帮助、越切题）
+  topic        主题簇：指令的句向量做 KMeans 聚类，得到 --k 个主题，第 5 步按主题保证多样性
+  complexity   指令复杂度：用可解释的规则代替打分模型（约束词个数、指令长度、是否多轮），0–1
+  rm_pct       rm_score 在全体里的分位数，第 5 步按它选&quot;质量最高的&quot;
+
+为什么要三类信号：只按质量选，容易选出一堆同类的简单问题（比如都是写作题）；只按多样性选，会混进差的回答。
+LIMA、Deita 等工作的结论都是&quot;质量 × 多样性 × 复杂度&quot;一起考虑。
+
+运行：python labs/posttrain/t4_score.py
+      python labs/posttrain/t4_score.py --batch 16 --fp16      （MPS 上更快）
+&quot;&quot;&quot;
+import argparse
+import re
+import time
+
+import numpy as np
+import pandas as pd
+import torch
+from sklearn.cluster import KMeans
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--k&quot;, type=int, default=40, help=&quot;主题簇个数&quot;)
+ap.add_argument(&quot;--batch&quot;, type=int, default=16)
+ap.add_argument(&quot;--max-len&quot;, type=int, default=512, help=&quot;奖励模型最多读多少 token&quot;)
+ap.add_argument(&quot;--fp16&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+dev = E.device()
+src = E.read(&quot;03_dedup&quot;)
+df = src[src.kept].reset_index(drop=True)
+t0 = time.time()
+
+tok = AutoTokenizer.from_pretrained(E.RM_SELECT)
+rm = AutoModelForSequenceClassification.from_pretrained(E.RM_SELECT, torch_dtype=torch.float16 if args.fp16 else torch.float32).to(dev).eval()  # eval()：关掉 dropout，推理模式
+order = np.argsort(df.prompt.str.len() + df.response.str.len())  # 按长度排序再分批：同一批长度接近，补齐浪费少
+scores = np.zeros(len(df), dtype=np.float32)
+with torch.no_grad():  # 推理不需要梯度，省内存
+    for s in range(0, len(df), args.batch):
+        ix = order[s:s + args.batch]
+        enc = tok(list(df.prompt.iloc[ix]), list(df.response.iloc[ix]), truncation=True, max_length=args.max_len, padding=True, return_tensors=&quot;pt&quot;).to(dev)  # 两段文本成对编码：指令在前、回答在后
+        scores[ix] = rm(**enc).logits[:, 0].float().cpu().numpy()  # 输出只有一维，就是分数
+        if (s // args.batch) % 100 == 0:
+            print(f&quot;  奖励模型 {s}/{len(df)} · {time.time() - t0:.0f}s&quot;, flush=True)
+df[&quot;rm_score&quot;] = scores.round(4)
+df[&quot;rm_pct&quot;] = df.rm_score.rank(pct=True).round(4)  # pct=True：返回 0–1 的分位数
+
+from sentence_transformers import SentenceTransformer
+
+emb = SentenceTransformer(E.EMB_MODEL, device=dev).encode(list(df.prompt), batch_size=128, normalize_embeddings=True, show_progress_bar=True)  # 归一化后，点积就是余弦相似度
+km = KMeans(n_clusters=args.k, n_init=3, random_state=0).fit(emb)
+df[&quot;topic&quot;] = km.labels_.astype(int)
+np.save(E.path(&quot;04_scored&quot;, &quot;emb.npy&quot;), emb.astype(np.float16))  # 句向量存下来，第 5 步多样性选数、第 8 步找相似样本都要用
+
+CONSTRAINT = re.compile(r&quot;\b(?:at least|at most|exactly|no more than|must|should|without|only|in \d+ words|bullet|json|table|format|step[- ]by[- ]step|first|then|finally|compare|explain why)\b&quot;, re.I)
+
+
+def complexity(p, turns):
+    c = len(CONSTRAINT.findall(p))  # 约束词个数：越多说明指令要求越具体
+    return min(1.0, 0.15 * c + min(len(p.split()), 200) / 400 + (0.2 if turns &gt; 2 else 0))  # 三项相加再截到 1；系数是经验值
+
+
+df[&quot;complexity&quot;] = [round(complexity(p, t), 3) for p, t in zip(df.prompt, df.n_turns)]
+names = {}
+for t in range(args.k):
+    words = pd.Series(&quot; &quot;.join(df.prompt[df.topic == t].head(300)).lower().split())  # 这个簇前 300 条指令的所有词
+    names[t] = &quot; / &quot;.join(words[words.str.len() &gt; 4].value_counts().head(4).index)  # 出现最多的 4 个长词当作簇名
+df[&quot;topic_name&quot;] = df.topic.map(names)
+
+print(f&quot;打分 {len(df)} 条 · 耗时 {time.time() - t0:.0f}s&quot;)
+print(&quot;各来源奖励分中位数：&quot;, df.groupby(&quot;source&quot;).rm_score.median().round(2).to_dict())
+print(&quot;复杂度中位数：&quot;, df.groupby(&quot;source&quot;).complexity.median().round(2).to_dict())
+summ = df.groupby([&quot;topic&quot;, &quot;topic_name&quot;]).agg(n=(&quot;conv_id&quot;, &quot;size&quot;), rm=(&quot;rm_score&quot;, &quot;median&quot;), cx=(&quot;complexity&quot;, &quot;median&quot;)).reset_index().sort_values(&quot;n&quot;, ascending=False)
+summ.to_csv(E.path(&quot;04_scored&quot;, &quot;topics.csv&quot;), index=False)
+print(summ.head(10).to_string(index=False))
+lo, hi = df.nsmallest(5, &quot;rm_score&quot;), df.nlargest(5, &quot;rm_score&quot;)
+rv = [&quot;# 奖励模型分抽检：最低 5 条和最高 5 条，看分数和你的直觉是否一致\n&quot;]
+for tag, s in ((&quot;最低&quot;, lo), (&quot;最高&quot;, hi)):
+    for _, r in s.iterrows():
+        rv.append(f&quot;\n## {tag} · {r.rm_score:.2f} · {r.source}\n\n```\n用户：{r.prompt[:300]}\n助手：{r.response[:400]}\n```\n&quot;)
+open(E.path(&quot;04_scored&quot;, &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(rv))
+E.write(df.drop(columns=[]), &quot;04_scored&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_scored</code></td><td>一条对话（只含第 3 步保留的）</td><td>rm_score、rm_pct、topic、topic_name、complexity</td><td>记录每条的质量分、所属主题、复杂度</td><td>第 4 步断言检查覆盖率、分数分布、主题是否过于集中；第 5 步按它选数；第 8 步按主题归因坏例</td></tr></tbody></table></div>
+<h3>dbt 断言：第 4 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_scored_coverage</code></td><td>第 3 步保留的每条都有分数</td><td>漏打分的对话在第 5 步会被悄悄丢掉</td></tr><tr><td><code>assert_scored_rm_not_constant</code></td><td>奖励分标准差不接近 0</td><td>模型没加载对或输入拼错时，分数会全部一样</td></tr><tr><td><code>assert_scored_topic_balance</code></td><td>（warn）最大主题簇不超过 20%</td><td>聚类失效时多样性选数没有意义</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 4
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s4&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s4/assert_scored_coverage.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 4 步：第 3 步保留的每条对话都要有分数，一条不能少
+select d.conv_id
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_dedup&#x27;) }} d
+left join {{ source(&#x27;posttrain&#x27;, &#x27;convs_scored&#x27;) }} s on s.conv_id = d.conv_id
+where d.kept and (s.conv_id is null or s.rm_score is null)
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s4/assert_scored_rm_not_constant.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 4 步：奖励分的标准差不能接近 0；全一样说明模型没加载对或输入拼错了
+select stddev(rm_score) as sd, count(*) as n
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_scored&#x27;) }}
+having stddev(rm_score) &lt; 0.1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s4/assert_scored_topic_balance.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 4 步（warn）：最大的主题簇不超过全体的 20%；超过说明聚类数太少或数据本身很单一，多样性选数会失效
+{{ config(severity=&#x27;warn&#x27;) }}
+select topic, count(*) as n, 1.0 * count(*) / sum(count(*)) over () as share
+from {{ source(&#x27;posttrain&#x27;, &#x27;convs_scored&#x27;) }}
+group by topic
+having 1.0 * count(*) / sum(count(*)) over () &gt; 0.2
+</code></pre></details>
+</section>
+
+
+<section id="s5">
+<h2><span class="tag">第 5 步 · 约 1 分钟</span>选数：同样 3000 条，五种策略</h2>
+<div class="goal"><b>目标：</b>生成五个方案的训练集和数据卡片，并先从卡片上看出各方案的差别。</div>
+
+<div class="tbl"><table><thead><tr><th>方案</th><th>怎么选</th><th>预期</th></tr></thead><tbody><tr><td>random</td><td>随机 3000 条</td><td>基线</td></tr><tr><td>full</td><td>第 3 步保留的全部（约 3.5 万条）</td><td>检验"越多越好"是否成立；条数不同，单独解读</td></tr><tr><td>quality</td><td>奖励分最高的 3000 条</td><td>奖励分最高，但回答最长、主题最集中</td></tr><tr><td>diverse</td><td>每个主题按簇大小的平方根分配名额，簇内随机</td><td>主题最均衡，质量和 random 接近</td></tr><tr><td>qd</td><td>每个主题按平方根分配名额，簇内按 0.7×质量分位数 + 0.3×复杂度取前几名</td><td>质量、多样性、复杂度都兼顾</td></tr></tbody></table></div>
+<p><b>为什么按平方根分配</b>：按簇大小成比例分配，大簇（模板化的写作题）还是占大头；平均分配又会让很小的簇被过度采样。平方根是两者之间的折中。</p>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t5_select.py</code></pre>
+<p class="expect">预期：每个方案一行，打印条数、奖励分均值、复杂度、覆盖主题数、回答中位长度、来源占比。quality 的奖励分最高、回答最长、来源几乎全是 ultrachat；diverse 和 qd 覆盖全部 40 个主题。</p>
+<details class="src"><summary><code>labs/posttrain/t5_select.py</code> · 完整代码（90 行）</summary><pre><code>&quot;&quot;&quot;第 5 步：选数——同样多的条数，用不同策略选出训练集。
+
+五个方案（每个方案都选 --n 条，默认 3000）：
+  random     从第 3 步保留的里随机选（基线）
+  full       不选，第 3 步保留的全部用上（看&quot;数据越多越好&quot;是不是成立；条数和其它方案不同，单独解读）
+  quality    按奖励模型分从高到低取前 n 条
+  diverse    每个主题簇按簇大小的平方根分配名额，簇内随机选（只追求多样性）
+  qd         质量 × 多样性 × 复杂度：每个主题簇按平方根分配名额，簇内按 0.7·rm_pct + 0.3·complexity 排序取前几名
+所有方案都排除：固定评测集的指令（按 prompt_sha1）、第 6 步判为污染的对话（exclude_conv_ids.parquet）。
+输出：每个方案一个目录，train.jsonl（训练用）、conv_ids.parquet、card.json（数据卡片，含 conv_ids_sha1 指纹）。
+
+运行：python labs/posttrain/t5_select.py
+      python labs/posttrain/t5_select.py --n 2000
+&quot;&quot;&quot;
+import argparse
+import hashlib
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--n&quot;, type=int, default=3000)
+ap.add_argument(&quot;--seed&quot;, type=int, default=0)
+ap.add_argument(&quot;--extra&quot;, default=&quot;&quot;, help=&quot;第 8 步补的数据（parquet），追加成新方案 qd_loop&quot;)
+args = ap.parse_args()
+rng = np.random.default_rng(args.seed)
+
+df = E.read(&quot;04_scored&quot;)
+held = set(E.read(&quot;01_raw&quot;, &quot;heldout.parquet&quot;).prompt_sha1)
+exc_p = E.path(&quot;06_decontam&quot;, &quot;exclude_conv_ids.parquet&quot;)
+exc = set(pd.read_parquet(exc_p).conv_id) if os.path.isfile(exc_p) else set()
+if exc:
+    print(f&quot;剔除第 6 步判为污染的对话 {len(exc)} 条&quot;)
+df = df[~df.prompt_sha1.isin(held) &amp; ~df.conv_id.isin(exc)].reset_index(drop=True)  # ~ 取反
+print(f&quot;候选 {len(df)} 条 · 主题簇 {df.topic.nunique()} 个&quot;)
+
+
+def quota(n):
+    size = df.topic.value_counts()
+    w = np.sqrt(size)  # 平方根：大簇多给、但不按比例多给，小簇也能分到名额
+    q = (w / w.sum() * n).round().astype(int).clip(upper=size)  # 名额不超过簇本身的大小
+    while q.sum() &lt; n:  # 四舍五入后不够 n 条时，从还有余量的簇里补
+        room = (size - q)[size &gt; q]
+        q[room.idxmax()] += 1
+    while q.sum() &gt; n:
+        q[q.idxmax()] -= 1
+    return q
+
+
+def by_topic(score):
+    q, out = quota(args.n), []
+    for t, k in q.items():
+        g = df[df.topic == t]
+        out.append(g.nlargest(k, score) if score else g.sample(k, random_state=int(t) + args.seed))
+    return pd.concat(out)
+
+
+df[&quot;qd_score&quot;] = 0.7 * df.rm_pct + 0.3 * df.complexity
+recipes = {
+    &quot;random&quot;: (&quot;随机选（基线）&quot;, df.sample(args.n, random_state=args.seed)),
+    &quot;full&quot;: (&quot;第 3 步保留的全部&quot;, df),
+    &quot;quality&quot;: (&quot;奖励模型分最高的&quot;, df.nlargest(args.n, &quot;rm_score&quot;)),
+    &quot;diverse&quot;: (&quot;按主题均衡、簇内随机&quot;, by_topic(None)),
+    &quot;qd&quot;: (&quot;按主题均衡、簇内质量和复杂度最高&quot;, by_topic(&quot;qd_score&quot;)),
+}
+if args.extra:
+    ext = pd.read_parquet(args.extra)
+    base = recipes[&quot;qd&quot;][1]
+    recipes[&quot;qd_loop&quot;] = (&quot;qd + 第 8 步定向补的数据（替换 qd 里分数最低的同等条数）&quot;, pd.concat([base.nlargest(len(base) - len(ext), &quot;qd_score&quot;), ext], ignore_index=True))  # 总条数不变，才能和 qd 公平比较
+
+for name, (desc, s) in recipes.items():
+    d = os.path.join(E.STEP[&quot;05_select&quot;], name)
+    os.makedirs(d, exist_ok=True)
+    ids = sorted(s.conv_id)
+    with open(os.path.join(d, &quot;train.jsonl&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        for m in s.messages:
+            f.write(json.dumps({&quot;messages&quot;: E.msgs(m)}, ensure_ascii=False) + &quot;\n&quot;)  # 一行一条对话，SFT 训练直接读
+    pd.DataFrame({&quot;conv_id&quot;: ids}).to_parquet(os.path.join(d, &quot;conv_ids.parquet&quot;), index=False)
+    card = {&quot;recipe&quot;: name, &quot;description&quot;: desc, &quot;convs&quot;: len(s), &quot;seed&quot;: args.seed,
+            &quot;conv_ids_sha1&quot;: hashlib.sha1(&quot;\n&quot;.join(ids).encode()).hexdigest(),  # 数据指纹：第 7 步训练结果靠它对上这一版数据
+            &quot;mean_rm&quot;: round(float(s.rm_score.mean()), 4), &quot;mean_complexity&quot;: round(float(s.complexity.mean()), 4),
+            &quot;topics&quot;: int(s.topic.nunique()), &quot;source_share&quot;: s.source.value_counts(normalize=True).round(4).to_dict(),
+            &quot;resp_chars_median&quot;: int(s.response.str.len().median())}
+    json.dump(card, open(os.path.join(d, &quot;card.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)
+    print(f&quot;{name:8s} {len(s):6d} 条 · 奖励分均值 {card[&#x27;mean_rm&#x27;]:+.2f} · 复杂度 {card[&#x27;mean_complexity&#x27;]:.2f} · 主题 {card[&#x27;topics&#x27;]:3d} · 回答中位长度 {card[&#x27;resp_chars_median&#x27;]:5d} · {card[&#x27;source_share&#x27;]}&quot;)
+print(&quot;\n注意回答长度：奖励模型普遍偏爱长回答，quality 方案的回答会明显变长。第 7 步要单独看长度，防止把&#x27;变长&#x27;误当成&#x27;变好&#x27;。&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>select_cards</code></td><td>一个选数方案</td><td>recipe、convs、conv_ids_sha1、mean_rm、mean_complexity、topics、resp_chars_median、source_share</td><td>方案的"版本卡片"</td><td>第 5 步断言检查条数相同、卡片和明细一致、qd 的主题数；第 7 步断言检查训练用的就是这一版数据</td></tr><tr><td><code>select_convs</code></td><td>一个方案 × 一条对话</td><td>recipe、conv_id</td><td>每个方案选了哪些对话（一条可被多个方案选中）</td><td>第 5 步断言防泄漏、查血缘；第 6 步断言检查污染明细属于该方案；第 8 步检查补数不重复</td></tr></tbody></table></div>
+<h3>dbt 断言：第 5 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_select_equal_size</code></td><td>除 full 外所有方案条数相同</td><td>对比公平的前提</td></tr><tr><td><code>assert_select_no_heldout_leak</code></td><td>没有方案用到评测集的指令</td><td>第 1 步隔离之后的第二道防线</td></tr><tr><td><code>assert_select_source_valid</code></td><td>方案里的对话都来自第 4 步</td><td>血缘核对</td></tr><tr><td><code>assert_select_cards_match</code></td><td>卡片条数等于桥接表实际条数</td><td>卡片和数据对不上，报告就不可信</td></tr><tr><td><code>assert_select_qd_diverse</code></td><td>qd 覆盖的主题数不少于 quality</td><td>多样性确实生效</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 5
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s5&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s5/assert_select_cards_match.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 5 步：数据卡片上的条数必须等于桥接表里该方案的实际条数
+select k.recipe, k.convs, count(c.conv_id) as actual
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} k
+left join {{ source(&#x27;posttrain&#x27;, &#x27;select_convs&#x27;) }} c on c.recipe = k.recipe
+group by k.recipe, k.convs
+having count(c.conv_id) &lt;&gt; k.convs
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s5/assert_select_equal_size.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 5 步：除 full 外，所有方案的条数必须相同，对比才公平
+select recipe, convs
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }}
+where recipe &lt;&gt; &#x27;full&#x27; and convs &lt;&gt; (select max(convs) from {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} where recipe = &#x27;random&#x27;)
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s5/assert_select_no_heldout_leak.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 5 步：任何方案都不能用到和固定评测集指令相同的对话
+select c.recipe, c.conv_id
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_convs&#x27;) }} c
+join {{ source(&#x27;posttrain&#x27;, &#x27;convs_scored&#x27;) }} s on s.conv_id = c.conv_id
+join {{ source(&#x27;posttrain&#x27;, &#x27;heldout&#x27;) }} h on h.prompt_sha1 = s.prompt_sha1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s5/assert_select_qd_diverse.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 5 步：qd 方案覆盖的主题数不能少于 quality 方案（否则&quot;多样性&quot;没有生效）
+select q.topics as qd_topics, p.topics as quality_topics
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} q
+cross join {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} p
+where q.recipe = &#x27;qd&#x27; and p.recipe = &#x27;quality&#x27; and q.topics &lt; p.topics
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s5/assert_select_source_valid.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 5 步：方案里的每条对话都必须来自第 4 步打过分的对话（血缘核对）
+select c.recipe, c.conv_id
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_convs&#x27;) }} c
+left join {{ source(&#x27;posttrain&#x27;, &#x27;convs_scored&#x27;) }} s on s.conv_id = c.conv_id
+where s.conv_id is null
+</code></pre></details>
+</section>
+
+
+<section id="s6">
+<h2><span class="tag">第 6 步 · 约 2 分钟</span>去污染：训练数据里有没有评测题</h2>
+<div class="goal"><b>目标：</b>确认五个方案都没有混进 IFEval、MT-Bench 和固定评测集的题目，有就剔除重选。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>后训练更容易被污染</b>：开源指令集常收录公开评测的题目或改写版本，而且后训练数据量小，一道题泄漏就会明显影响分数。</li>
+  <li><b>口径</b>：沿用项目 A 第 6 步的覆盖率口径，但有两点不同：只比较指令；指令短，用 8-gram 而不是 13-gram。只看 <code>cov_target</code>：评测题有多大比例出现在训练指令里，≥ 0.5 判为污染。指令指纹完全相同的直接判污染。</li>
+  <li><b>流程</b>：判出污染 → 第 5 步重跑时自动剔除 → 再跑一次确认为 0。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t6_decontam.py --fresh-exclude
+open labs/posttrain/out/06_decontam/review.md
+python labs/posttrain/t5_select.py
+python labs/posttrain/t6_decontam.py</code></pre>
+<p class="expect">预期：第一次可能判出个位数到几十条污染（多来自 alpaca 和 dolly 的常见问题，如"What is the capital of France"）；review.md 里训练指令和评测题并排显示。剔除并重选后，第二次所有方案都为 0。</p>
+<details class="src"><summary><code>labs/posttrain/t6_decontam.py</code> · 完整代码（81 行）</summary><pre><code>&quot;&quot;&quot;第 6 步：去污染——训练数据里有没有评测题。
+
+后训练比预训练更容易被污染：开源指令集常常收录了公开评测的题目或改写版本。
+检查两类目标：公开评测题（IFEval、MT-Bench）和第 1 步的固定评测集（dev、test）。
+口径沿用预训练第 6 步的覆盖率口径，但只比较&quot;指令&quot;：指令短，所以用 8-gram，并且只看 cov_target
+（评测题有多大比例出现在训练指令里），阈值默认 0.5。训练指令和评测题完全相同（指纹相同）直接判污染。
+
+运行：python labs/posttrain/t6_decontam.py --fresh-exclude      （第一次）
+      python labs/posttrain/t6_decontam.py                      （第 5 步重跑后复查）
+流程：判出污染 → 重跑第 5 步（自动剔除）→ 再跑本脚本确认为 0
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+from collections import Counter, defaultdict
+
+import pandas as pd
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--ngram&quot;, type=int, default=8)
+ap.add_argument(&quot;--threshold&quot;, type=float, default=0.5)
+ap.add_argument(&quot;--min-grams&quot;, type=int, default=3, help=&quot;评测题至少有这么多个 n-gram 才参与覆盖率判断&quot;)
+ap.add_argument(&quot;--fresh-exclude&quot;, action=&quot;store_true&quot;)
+args = ap.parse_args()
+
+ev = E.read(&quot;01_raw&quot;, &quot;evals.parquet&quot;)[[&quot;eval_name&quot;, &quot;idx&quot;, &quot;prompt&quot;]]
+ho = E.read(&quot;01_raw&quot;, &quot;heldout.parquet&quot;)
+ho = ho.assign(eval_name=&quot;heldout_&quot; + ho.split, idx=ho.index)[[&quot;eval_name&quot;, &quot;idx&quot;, &quot;prompt&quot;]]  # dev、test 也当作评测集
+tg = pd.concat([ev, ho], ignore_index=True)
+tg_sha = {E.sha1(E.norm(p)): k for k, p in enumerate(tg.prompt)}  # 指纹 → 目标序号
+index, n_g = defaultdict(list), []
+for k, p in enumerate(tg.prompt):
+    g = E.grams(E.norm(p).split(), args.ngram)
+    n_g.append(len(g))
+    for x in g:
+        index[x].append(k)
+print(f&quot;评测目标 {len(tg)} 条：{tg.eval_name.value_counts().to_dict()} · {args.ngram}-gram 索引 {len(index):,} 个&quot;)
+
+root = E.STEP[&quot;05_select&quot;]
+recipes = sorted(d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, &quot;conv_ids.parquet&quot;)))
+ids_by = {r: set(pd.read_parquet(os.path.join(root, r, &quot;conv_ids.parquet&quot;)).conv_id) for r in recipes}
+union = set().union(*ids_by.values())
+sc = E.read(&quot;04_scored&quot;)
+sc = sc[sc.conv_id.isin(union)]
+flag = {}
+for cid, p, sh in zip(sc.conv_id, sc.prompt, sc.prompt_sha1):
+    if sh in tg_sha:  # 指令和评测题完全相同
+        k = tg_sha[sh]
+        flag[cid] = {&quot;eval_name&quot;: tg.eval_name[k], &quot;target_idx&quot;: int(tg.idx[k]), &quot;shared&quot;: n_g[k], &quot;coverage&quot;: 1.0, &quot;exact&quot;: True}
+        continue
+    cnt = Counter(k for x in E.grams(E.norm(p).split(), args.ngram) if x in index for k in index[x])  # 和每个目标共享的 n-gram 数
+    best = max(((c / n_g[k], k, c) for k, c in cnt.items() if n_g[k] &gt;= args.min_grams), default=None)  # 覆盖率最高的目标；没有候选时为 None
+    if best and best[0] &gt;= args.threshold:
+        flag[cid] = {&quot;eval_name&quot;: tg.eval_name[best[1]], &quot;target_idx&quot;: int(tg.idx[best[1]]), &quot;shared&quot;: best[2], &quot;coverage&quot;: round(best[0], 3), &quot;exact&quot;: False}
+
+out, exclude = E.STEP[&quot;06_decontam&quot;], set()
+names = list(dict.fromkeys(tg.eval_name))
+for r in recipes:
+    h = pd.DataFrame([{&quot;conv_id&quot;: c, **flag[c]} for c in sorted(ids_by[r]) if c in flag], columns=[&quot;conv_id&quot;, &quot;eval_name&quot;, &quot;target_idx&quot;, &quot;shared&quot;, &quot;coverage&quot;, &quot;exact&quot;])
+    rep = {&quot;recipe&quot;: r, &quot;ngram&quot;: args.ngram, &quot;criterion&quot;: &quot;coverage&quot;, &quot;threshold&quot;: args.threshold, &quot;convs&quot;: len(ids_by[r]),
+           &quot;contaminated&quot;: len(h), &quot;by_eval&quot;: {k: int((h.eval_name == k).sum()) for k in names}}
+    h.to_csv(os.path.join(out, f&quot;{r}_contaminated.csv&quot;), index=False)
+    json.dump(rep, open(os.path.join(out, f&quot;{r}_report.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)
+    exclude |= set(h.conv_id)
+    print(f&quot;{r:8s} {rep[&#x27;convs&#x27;]:6d} 条 · 污染 {rep[&#x27;contaminated&#x27;]:4d} · &quot; + &quot; &quot;.join(f&quot;{k}={v}&quot; for k, v in rep[&quot;by_eval&quot;].items()))
+text = dict(zip(sc.conv_id, sc.prompt))
+rv = [f&quot;# 去污染抽检（{args.ngram}-gram 覆盖率 ≥ {args.threshold}）\n&quot;]
+for c, f in sorted(flag.items(), key=lambda x: -x[1][&quot;coverage&quot;])[:20]:
+    t = tg[(tg.eval_name == f[&quot;eval_name&quot;]) &amp; (tg.idx == f[&quot;target_idx&quot;])].prompt.iloc[0]
+    rv.append(f&quot;\n## {c} · {f[&#x27;eval_name&#x27;]}[{f[&#x27;target_idx&#x27;]}] · 覆盖率 {f[&#x27;coverage&#x27;]}{&#x27; · 完全相同&#x27; if f[&#x27;exact&#x27;] else &#x27;&#x27;}\n\n训练指令：\n```\n{text[c][:300]}\n```\n评测题：\n```\n{t[:300]}\n```\n&quot;)
+if not flag:
+    rv.append(&quot;\n没有判为污染的对话。\n&quot;)
+open(os.path.join(out, &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(rv))
+p = os.path.join(out, &quot;exclude_conv_ids.parquet&quot;)
+old = set() if args.fresh_exclude or not os.path.isfile(p) else set(pd.read_parquet(p).conv_id)
+pd.DataFrame({&quot;conv_id&quot;: sorted(old | exclude)}).to_parquet(p, index=False)
+print(f&quot;\n剔除名单：本轮新增 {len(exclude - old)} 条，累计 {len(old | exclude)} 条 · 抽检：{out}/review.md&quot;)
+if exclude:
+    print(&quot;下一步：重跑第 5 步，再跑本脚本，确认所有方案污染为 0。&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>decontam_report</code></td><td>一个方案 × 一个评测集</td><td>recipe、eval_name、contaminated、convs、criterion、threshold</td><td><b>汇总</b>每个方案和每个评测集撞上多少条</td><td><b>训练前的门禁</b>：第 6 步断言要求全部为 0、每个方案都被检查过，通过才进入第 7 步</td></tr><tr><td><code>decontam_convs</code></td><td>一条被判为污染的对话（在某个方案里）</td><td>recipe、conv_id、eval_name、target_idx、shared、coverage、exact</td><td><b>明细</b>：具体哪条撞上了哪道题</td><td>report 报出污染时查它定位；第 6 步断言检查它属于该方案</td></tr></tbody></table></div>
+<h3>dbt 断言：第 6 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_no_heldout_contamination</code></td><td>和 dev、test 的重叠为 0</td><td>否则第 7、8 步的结论不可信</td></tr><tr><td><code>assert_benchmark_contamination</code></td><td>和 IFEval、MT-Bench 的重叠为 0</td><td>后训练对污染比预训练敏感得多，阈值直接定为 0</td></tr><tr><td><code>assert_decontam_all_recipes_checked</code></td><td>第 5 步的每个方案都有去污染报告</td><td>防止新加的方案漏检</td></tr><tr><td><code>assert_decontam_convs_in_recipe</code></td><td>污染明细里的对话属于被检查的方案</td><td>血缘核对</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 6
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s6&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s6/assert_benchmark_contamination.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 6 步：公开评测题（IFEval、MT-Bench）的污染必须为 0；后训练数据量小，一道题泄漏都会明显影响分数
+select recipe, eval_name, contaminated
+from {{ source(&#x27;posttrain&#x27;, &#x27;decontam_report&#x27;) }}
+where eval_name not like &#x27;heldout_%&#x27; and contaminated &gt; 0
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s6/assert_decontam_all_recipes_checked.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 6 步：第 5 步的每个方案都要有去污染报告，漏检的方案不能进入训练
+select k.recipe
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} k
+left join (select distinct recipe from {{ source(&#x27;posttrain&#x27;, &#x27;decontam_report&#x27;) }}) r on r.recipe = k.recipe
+where r.recipe is null
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s6/assert_decontam_convs_in_recipe.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 6 步：污染明细里的对话必须属于被检查的方案
+select d.recipe, d.conv_id
+from {{ source(&#x27;posttrain&#x27;, &#x27;decontam_convs&#x27;) }} d
+left join {{ source(&#x27;posttrain&#x27;, &#x27;select_convs&#x27;) }} c on c.recipe = d.recipe and c.conv_id = d.conv_id
+where c.conv_id is null
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s6/assert_no_heldout_contamination.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 6 步：训练方案和固定评测集（dev、test）的指令重叠必须为 0
+select recipe, eval_name, contaminated
+from {{ source(&#x27;posttrain&#x27;, &#x27;decontam_report&#x27;) }}
+where eval_name like &#x27;heldout_%&#x27; and contaminated &gt; 0
+</code></pre></details>
+</section>
+
+
+<section id="s7">
+<h2><span class="tag">第 7 步 · 每个方案 30–60 分钟</span>数据消融：LoRA 微调、生成评测、对比</h2>
+<div class="goal"><b>目标：</b>用同样的配置训练每个方案，在 test 和 IFEval 上生成回答并打分，给出带置信区间、控制长度的结论。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>LoRA</b>：不改基座的原有权重，只在注意力层旁边加两个很小的低秩矩阵来训练，可训练参数不到 1%，Mac 上能跑，效果接近全量微调。</li>
+  <li><b>只在回答上算 loss</b>：用户说的话标成 -100，不参与 loss。模型要学的是"怎么回答"，不是"怎么提问"。</li>
+  <li><b>为什么不看 loss</b>：SFT 的 loss 低，只说明模型更像训练数据，不说明回答更好（比如 quality 方案的数据更长，loss 的含义都变了）。所以要让模型真正生成回答，再评判。</li>
+  <li><b>配对比较</b>：所有方案回答同样的 200 道 test 题，按题配对相减，再 bootstrap 求置信区间，比两组平均分直接比较灵敏得多。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t7_sft.py --recipe base --eval-only
+python labs/posttrain/t7_sft.py --recipe random
+python labs/posttrain/t7_sft.py --recipe quality
+python labs/posttrain/t7_sft.py --recipe diverse
+python labs/posttrain/t7_sft.py --recipe qd
+python labs/posttrain/t7_sft.py --recipe full
+python labs/posttrain/t7_compare.py</code></pre>
+<p class="expect">预期：每个方案训练时打印可训练参数占比（约 0.2%）和每 25 步的 loss，结束时打印 test 奖励分、IFEval 准确率、回答中位长度。对比表按 <code>delta_rm_lc</code> 排序。常见结果：所有 SFT 方案都远好于 base；quality 的 <code>delta_rm</code> 最高但 <code>len_ratio</code> 明显大于 1，长度控制后优势缩小，可能被判为"可能只是变长"；qd 在长度控制后和 IFEval 上都更稳；full 不一定比 3000 条的 qd 好。</p>
+<div class="tbl"><table><thead><tr><th>结论</th><th>条件</th><th>怎么解读</th></tr></thead><tbody><tr><td>显著更好</td><td>delta_rm 和 delta_rm_lc 的置信区间下限都大于 0</td><td>控制长度后仍然更好</td></tr><tr><td>可能只是变长</td><td>只有 delta_rm 显著</td><td>提升主要来自回答变长，要看 IFEval 和人工抽检</td></tr><tr><td>显著更差</td><td>delta_rm 置信区间上限小于 0</td><td>—</td></tr><tr><td>无显著差异</td><td>置信区间跨过 0</td><td>样本量下分不出高低</td></tr></tbody></table></div>
+<details class="src"><summary><code>labs/posttrain/t7_sft.py</code> · 完整代码（178 行）</summary><pre><code>&quot;&quot;&quot;第 7 步：数据消融——同一个基座、同样的训练配置，只换训练数据，看哪种选数策略让模型回答得更好。
+
+训练：Qwen2.5-0.5B 基座 + LoRA（只训练少量低秩参数，Mac 上能跑），每个方案训练同样的步数。
+      损失只算在助手的回答上（用户的话不算 loss），这是 SFT 的标准做法。
+评测：在固定评测集 test（200 条）和 IFEval 中可用规则判分的题上生成回答，然后：
+  rm_eval     用&quot;评测用&quot;的奖励模型给回答打分（和第 4 步选数用的不是同一个，避免用同一把尺子既选又考）
+  ifeval_acc  IFEval 规则判分：字数、全小写、不含逗号、JSON 格式、要点个数、包含关键词、固定结尾等
+  resp_len    回答长度：奖励模型偏爱长回答，必须单独看
+输出：每个方案一个目录，adapter/（LoRA 权重）、gens.parquet（逐题生成与打分）、result.json。
+
+运行：python labs/posttrain/t7_sft.py --recipe random
+      python labs/posttrain/t7_sft.py --recipe qd --steps 300
+      python labs/posttrain/t7_sft.py --recipe base --eval-only     （不训练，直接评测基座，看 SFT 本身带来多少提升）
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+import re
+import time
+
+import numpy as np
+import pandas as pd
+import torch
+from peft import LoraConfig, PeftModel, get_peft_model
+from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--recipe&quot;, required=True)
+ap.add_argument(&quot;--steps&quot;, type=int, default=400)
+ap.add_argument(&quot;--batch&quot;, type=int, default=4)
+ap.add_argument(&quot;--accum&quot;, type=int, default=4, help=&quot;梯度累积：每 accum 个小批次更新一次，等效批大小 = batch × accum&quot;)
+ap.add_argument(&quot;--max-len&quot;, type=int, default=1024)
+ap.add_argument(&quot;--lr&quot;, type=float, default=2e-4)
+ap.add_argument(&quot;--rank&quot;, type=int, default=16, help=&quot;LoRA 秩&quot;)
+ap.add_argument(&quot;--gen-tokens&quot;, type=int, default=256)
+ap.add_argument(&quot;--n-ifeval&quot;, type=int, default=150)
+ap.add_argument(&quot;--seed&quot;, type=int, default=0)
+ap.add_argument(&quot;--eval-only&quot;, action=&quot;store_true&quot;, help=&quot;不训练：有已训练的 LoRA 就加载它，没有就直接评测基座&quot;)
+ap.add_argument(&quot;--split&quot;, default=&quot;test&quot;, choices=[&quot;test&quot;, &quot;dev&quot;], help=&quot;在哪个固定评测集上生成；dev 给第 8 步找坏例用，结果写到 &lt;方案&gt;_dev 目录&quot;)
+args = ap.parse_args()
+torch.manual_seed(args.seed)
+dev = E.device()
+run_dir = os.path.join(E.STEP[&quot;07_sft&quot;], args.recipe if args.seed == 0 else f&quot;{args.recipe}_s{args.seed}&quot;)  # 训练产物目录
+out = run_dir + &quot;_dev&quot; if args.split == &quot;dev&quot; else run_dir  # dev 评测单独放，不覆盖 test 的结果
+os.makedirs(out, exist_ok=True)
+tok = AutoTokenizer.from_pretrained(E.BASE_MODEL)
+tok.padding_side = &quot;left&quot;  # 生成时左侧补齐，回答紧接在指令后面
+IM_S, IM_E = &quot;&lt;|im_start|&gt;&quot;, &quot;&lt;|im_end|&gt;&quot;  # Qwen 的对话模板标记
+
+
+def encode(m):
+    ids, lab = [], []
+    for x in m:
+        head = tok(f&quot;{IM_S}{x[&#x27;role&#x27;]}\n&quot;, add_special_tokens=False).input_ids
+        body = tok(f&quot;{x[&#x27;content&#x27;]}{IM_E}\n&quot;, add_special_tokens=False).input_ids
+        ids += head + body
+        lab += [-100] * len(head) + (body if x[&quot;role&quot;] == &quot;assistant&quot; else [-100] * len(body))  # -100 表示这个位置不算 loss：只在助手回答上学习
+    return ids[: args.max_len], lab[: args.max_len]
+
+
+model = AutoModelForCausalLM.from_pretrained(E.BASE_MODEL, torch_dtype=torch.float32).to(dev)
+t0 = time.time()
+card = {}
+card_p = os.path.join(E.STEP[&quot;05_select&quot;], args.recipe, &quot;card.json&quot;)
+if os.path.isfile(card_p):
+    card = json.load(open(card_p, encoding=&quot;utf-8&quot;))  # 数据卡片：记录这次训练用的是哪一版数据
+if args.eval_only and os.path.isdir(os.path.join(run_dir, &quot;adapter&quot;)):
+    model = PeftModel.from_pretrained(model, os.path.join(run_dir, &quot;adapter&quot;))  # 加载已训练的 LoRA 权重
+    print(f&quot;加载 {run_dir}/adapter&quot;)
+if not args.eval_only:
+    d = os.path.join(E.STEP[&quot;05_select&quot;], args.recipe)
+    data = [encode(json.loads(l)[&quot;messages&quot;]) for l in open(os.path.join(d, &quot;train.jsonl&quot;), encoding=&quot;utf-8&quot;)]
+    data = [x for x in data if any(v != -100 for v in x[1])]  # 截断后没有回答的样本去掉
+    model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.05, target_modules=[&quot;q_proj&quot;, &quot;k_proj&quot;, &quot;v_proj&quot;, &quot;o_proj&quot;], task_type=&quot;CAUSAL_LM&quot;))
+    model.print_trainable_parameters()  # 打印可训练参数占比，LoRA 通常不到 1%
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr)
+    rng = np.random.default_rng(args.seed)
+    model.train()
+    curve = []
+    for step in range(args.steps):
+        lr = args.lr * min(1, (step + 1) / 20) * (0.1 + 0.9 * (1 - step / args.steps))  # 前 20 步预热，之后线性衰减到 10%
+        for g in opt.param_groups:
+            g[&quot;lr&quot;] = lr
+        tot = 0.0
+        for _ in range(args.accum):
+            b = [data[i] for i in rng.integers(0, len(data), args.batch)]  # 有放回随机取一批
+            L = max(len(x[0]) for x in b)
+            ids = torch.tensor([x[0] + [tok.pad_token_id] * (L - len(x[0])) for x in b], device=dev)  # 右侧补齐
+            lab = torch.tensor([x[1] + [-100] * (L - len(x[1])) for x in b], device=dev)
+            att = torch.tensor([[1] * len(x[0]) + [0] * (L - len(x[0])) for x in b], device=dev)
+            loss = model(input_ids=ids, attention_mask=att, labels=lab).loss / args.accum  # 除以 accum，累积后等于平均
+            loss.backward()
+            tot += loss.item()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # 梯度裁剪，防止偶尔的大梯度
+        opt.step()
+        opt.zero_grad()
+        curve.append({&quot;step&quot;: step + 1, &quot;loss&quot;: round(tot, 4)})
+        if (step + 1) % 25 == 0:
+            print(f&quot;  步 {step + 1}/{args.steps} · loss {np.mean([c[&#x27;loss&#x27;] for c in curve[-25:]]):.3f} · {time.time() - t0:.0f}s&quot;, flush=True)
+    model.save_pretrained(os.path.join(run_dir, &quot;adapter&quot;))
+    json.dump(curve, open(os.path.join(run_dir, &quot;curve.json&quot;), &quot;w&quot;))
+model.eval()
+
+ho = E.read(&quot;01_raw&quot;, &quot;heldout.parquet&quot;)
+test = ho[ho.split == args.split]  # 只取指定的那一半
+ev = E.read(&quot;01_raw&quot;, &quot;evals.parquet&quot;)
+SUPPORTED = (&quot;length_constraints:number_words&quot;, &quot;change_case:english_lowercase&quot;, &quot;punctuation:no_comma&quot;, &quot;detectable_format:json_format&quot;,
+             &quot;detectable_format:number_bullet_lists&quot;, &quot;keywords:existence&quot;, &quot;startend:end_checker&quot;, &quot;change_case:english_capital&quot;, &quot;detectable_format:title&quot;)
+ife = ev[ev.eval_name == &quot;ifeval&quot;].copy()
+ife[&quot;meta_d&quot;] = ife.meta.map(json.loads)
+ife = ife[ife.meta_d.map(lambda m: all(i in SUPPORTED for i in m[&quot;ids&quot;]))].head(args.n_ifeval)  # 只留本脚本能判分的题
+items = [(args.split, k, r.prompt, None) for k, r in test.reset_index(drop=True).iterrows()] + ([(&quot;ifeval&quot;, r.idx, r.prompt, r.meta_d) for _, r in ife.iterrows()] if args.split == &quot;test&quot; else [])  # 题号 k 在同一个 split 里固定，第 7 步按它配对；dev 不做 IFEval
+
+
+def check(resp, meta):
+    ok = []
+    for i, kw in zip(meta[&quot;ids&quot;], meta[&quot;kwargs&quot;]):
+        kw = {k: v for k, v in kw.items() if v is not None}
+        w = len(resp.split())
+        if i == &quot;length_constraints:number_words&quot;:
+            ok.append(w &gt;= kw[&quot;num_words&quot;] if kw.get(&quot;relation&quot;) == &quot;at least&quot; else w &lt; kw[&quot;num_words&quot;])
+        elif i == &quot;change_case:english_lowercase&quot;:
+            ok.append(resp == resp.lower())
+        elif i == &quot;change_case:english_capital&quot;:
+            ok.append(resp == resp.upper())
+        elif i == &quot;punctuation:no_comma&quot;:
+            ok.append(&quot;,&quot; not in resp)
+        elif i == &quot;detectable_format:json_format&quot;:
+            s = resp.strip().removeprefix(&quot;```json&quot;).removeprefix(&quot;```&quot;).removesuffix(&quot;```&quot;).strip()
+            try:
+                json.loads(s)
+                ok.append(True)
+            except ValueError:
+                ok.append(False)
+        elif i == &quot;detectable_format:number_bullet_lists&quot;:
+            ok.append(len(re.findall(r&quot;^\s*[*-]\s&quot;, resp, re.M)) == kw[&quot;num_bullets&quot;])  # re.M：^ 匹配每一行开头
+        elif i == &quot;keywords:existence&quot;:
+            ok.append(all(k.lower() in resp.lower() for k in kw[&quot;keywords&quot;]))
+        elif i == &quot;startend:end_checker&quot;:
+            ok.append(resp.strip().endswith(kw[&quot;end_phrase&quot;]))
+        elif i == &quot;detectable_format:title&quot;:
+            ok.append(bool(re.search(r&quot;&lt;&lt;[^\n]+&gt;&gt;&quot;, resp)))
+    return all(ok)  # 一道题的所有指令都满足才算对
+
+
+gens = []
+with torch.no_grad():
+    for s in range(0, len(items), 8):
+        b = items[s:s + 8]
+        prompts = [f&quot;{IM_S}user\n{p}{IM_E}\n{IM_S}assistant\n&quot; for _, _, p, _ in b]
+        enc = tok(prompts, return_tensors=&quot;pt&quot;, padding=True, add_special_tokens=False).to(dev)
+        o = model.generate(**enc, max_new_tokens=args.gen_tokens, do_sample=False, pad_token_id=tok.pad_token_id,
+                           eos_token_id=[tok.convert_tokens_to_ids(IM_E), tok.eos_token_id], repetition_penalty=1.1)  # do_sample=False：贪心解码，结果可复现
+        for (kind, idx, p, meta), seq in zip(b, o[:, enc.input_ids.shape[1]:]):
+            r = tok.decode(seq, skip_special_tokens=True).strip()
+            gens.append({&quot;kind&quot;: kind, &quot;idx&quot;: int(idx), &quot;prompt&quot;: p, &quot;response&quot;: r, &quot;resp_len&quot;: len(r), &quot;ifeval_ok&quot;: check(r, meta) if meta else None})
+        print(f&quot;  生成 {min(s + 8, len(items))}/{len(items)} · {time.time() - t0:.0f}s&quot;, flush=True)
+del model
+if dev == &quot;mps&quot;:
+    torch.mps.empty_cache()
+g = pd.DataFrame(gens)
+rt = AutoTokenizer.from_pretrained(E.RM_EVAL)
+rm = AutoModelForSequenceClassification.from_pretrained(E.RM_EVAL).to(dev).eval()
+sc = []
+with torch.no_grad():
+    for s in range(0, len(g), 8):
+        enc = rt(list(g.prompt[s:s + 8]), list(g.response[s:s + 8]), truncation=True, max_length=768, padding=True, return_tensors=&quot;pt&quot;).to(dev)
+        sc += rm(**enc).logits[:, 0].float().cpu().tolist()
+g[&quot;rm_eval&quot;] = np.round(sc, 4)
+g.to_parquet(os.path.join(out, &quot;gens.parquet&quot;), index=False)
+t = g[g.kind == args.split]
+res = {&quot;recipe&quot;: args.recipe, &quot;seed&quot;: args.seed, &quot;args&quot;: vars(args), &quot;data_card&quot;: card, &quot;base_model&quot;: E.BASE_MODEL, &quot;rm_eval_model&quot;: E.RM_EVAL,
+       &quot;rm_eval_mean&quot;: round(float(t.rm_eval.mean()), 4), &quot;split&quot;: args.split, &quot;ifeval_acc&quot;: round(float(g[g.kind == &quot;ifeval&quot;].ifeval_ok.mean()), 4) if args.split == &quot;test&quot; else None,
+       &quot;resp_len_median&quot;: int(t.resp_len.median()), &quot;n_test&quot;: len(t), &quot;n_ifeval&quot;: int((g.kind == &quot;ifeval&quot;).sum()), &quot;elapsed_s&quot;: round(time.time() - t0)}
+json.dump(res, open(os.path.join(out, &quot;result.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)
+print(f&quot;\n{args.recipe}：{args.split} 奖励分 {res[&#x27;rm_eval_mean&#x27;]:+.3f} · IFEval 准确率 {res[&#x27;ifeval_acc&#x27;] or 0:.1%}（{res[&#x27;n_ifeval&#x27;]} 题）· 回答中位长度 {res[&#x27;resp_len_median&#x27;]} 字符 · 耗时 {res[&#x27;elapsed_s&#x27;]}s&quot;)
+</code></pre></details><details class="src"><summary><code>labs/posttrain/t7_compare.py</code> · 完整代码（57 行）</summary><pre><code>&quot;&quot;&quot;第 7 步（续）：对比各方案——配对 bootstrap 置信区间 + 胜率 + 长度控制。
+
+  delta_rm      同一道 test 题上，方案的评测奖励分 − 基线的评测奖励分，取平均；bootstrap 重抽题目得 95% 置信区间
+  win_rate      同一道题上方案的分数比基线高的比例（平局算半个）
+  len_ratio     回答中位长度 ÷ 基线的回答中位长度
+  delta_rm_lc   长度控制后的分差：把奖励分对回答长度做线性回归，去掉长度能解释的部分再比（防止&quot;变长&quot;被当成&quot;变好&quot;）
+  delta_ifeval  IFEval 准确率差（规则判分，不受奖励模型偏好影响）
+结论：delta_rm 和 delta_rm_lc 的置信区间都在 0 以上才算&quot;显著更好&quot;；只有前者显著，记为&quot;可能只是变长&quot;。
+
+运行：python labs/posttrain/t7_compare.py
+      python labs/posttrain/t7_compare.py --baseline base
+&quot;&quot;&quot;
+import argparse
+import glob
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--baseline&quot;, default=&quot;random&quot;)
+ap.add_argument(&quot;--boot&quot;, type=int, default=2000)
+args = ap.parse_args()
+root = E.STEP[&quot;07_sft&quot;]
+runs = {os.path.basename(os.path.dirname(p)): p for p in glob.glob(os.path.join(root, &quot;*&quot;, &quot;result.json&quot;)) if not os.path.dirname(p).endswith(&quot;_dev&quot;)}  # dev 上的评测是第 8 步找坏例用的，不参与对比
+if args.baseline not in runs:
+    raise SystemExit(f&quot;没有基线 {args.baseline} 的结果，先运行 t7_sft.py --recipe {args.baseline}&quot;)
+G = {k: pd.read_parquet(os.path.join(root, k, &quot;gens.parquet&quot;)) for k in runs}
+allt = pd.concat([g[g.kind == &quot;test&quot;] for g in G.values()])
+slope = np.polyfit(np.log1p(allt.resp_len), allt.rm_eval, 1)[0]  # 所有方案合起来，奖励分对 log(长度) 的回归斜率
+print(f&quot;长度偏差：回答长度每翻一倍，评测奖励分平均变化 {slope * np.log(2):+.3f}&quot;)
+rng = np.random.default_rng(0)
+b = G[args.baseline]
+bt = b[b.kind == &quot;test&quot;].set_index(&quot;idx&quot;)
+rows = []
+for k, g in G.items():
+    t = g[g.kind == &quot;test&quot;].set_index(&quot;idx&quot;).loc[bt.index]  # 按题号对齐，配对比较
+    d = (t.rm_eval - bt.rm_eval).to_numpy()
+    dlc = d - slope * (np.log1p(t.resp_len) - np.log1p(bt.resp_len)).to_numpy()  # 去掉长度差能解释的分差
+    ci = lambda x: np.percentile([x[rng.integers(0, len(x), len(x))].mean() for _ in range(args.boot)], [2.5, 97.5])  # bootstrap 95% 置信区间
+    lo, hi = ci(d)
+    llo, lhi = ci(dlc)
+    win = float(((d &gt; 0) + 0.5 * (d == 0)).mean())
+    ife = float(g[g.kind == &quot;ifeval&quot;].ifeval_ok.astype(float).mean()) - float(b[b.kind == &quot;ifeval&quot;].ifeval_ok.astype(float).mean())  # astype(float)：True/False 转成 1/0
+    verdict = &quot;基线&quot; if k == args.baseline else (&quot;显著更好&quot; if lo &gt; 0 and llo &gt; 0 else &quot;可能只是变长&quot; if lo &gt; 0 else &quot;显著更差&quot; if hi &lt; 0 else &quot;无显著差异&quot;)
+    r = json.load(open(runs[k], encoding=&quot;utf-8&quot;))
+    rows.append({&quot;recipe&quot;: k, &quot;baseline&quot;: args.baseline, &quot;convs&quot;: r[&quot;data_card&quot;].get(&quot;convs&quot;), &quot;rm_eval&quot;: round(float(t.rm_eval.mean()), 4),
+                 &quot;delta_rm&quot;: round(float(d.mean()), 4), &quot;ci_lo&quot;: round(float(lo), 4), &quot;ci_hi&quot;: round(float(hi), 4),
+                 &quot;delta_rm_lc&quot;: round(float(dlc.mean()), 4), &quot;lc_ci_lo&quot;: round(float(llo), 4), &quot;lc_ci_hi&quot;: round(float(lhi), 4),
+                 &quot;win_rate&quot;: round(win, 4), &quot;ifeval_acc&quot;: r[&quot;ifeval_acc&quot;], &quot;delta_ifeval&quot;: round(ife, 4),
+                 &quot;len_ratio&quot;: round(float(t.resp_len.median() / max(1, bt.resp_len.median())), 3), &quot;verdict&quot;: verdict})
+rows.sort(key=lambda x: -x[&quot;delta_rm_lc&quot;])
+json.dump(rows, open(os.path.join(root, &quot;compare.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2)
+print(pd.DataFrame(rows)[[&quot;recipe&quot;, &quot;convs&quot;, &quot;rm_eval&quot;, &quot;delta_rm&quot;, &quot;ci_lo&quot;, &quot;ci_hi&quot;, &quot;delta_rm_lc&quot;, &quot;win_rate&quot;, &quot;ifeval_acc&quot;, &quot;len_ratio&quot;, &quot;verdict&quot;]].to_string(index=False))
+</code></pre></details>
+<div class="ext"><h4>扩展：多跑几个种子</h4><p>加 <code>--seed 1</code>、<code>--seed 2</code> 再训练 random 和 qd，看结论是否稳定。只有一个种子时，置信区间只反映了"题目的随机性"，没反映"训练的随机性"。</p></div>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>sft_runs</code></td><td>一次训练或评测（方案 × 种子 × 评测集）</td><td>run、recipe、seed、split、eval_only、config_key、data_fingerprint、rm_eval_mean、ifeval_acc、resp_len_median、n_test</td><td>实验记录：用了什么配置和数据、结果如何</td><td>第 7 步断言检查配置相同、指纹对得上、评测题数相同；sft_compare 的输入</td></tr><tr><td><code>sft_compare</code></td><td>一个方案（相对基线）</td><td>recipe、baseline、delta_rm、ci_lo、ci_hi、delta_rm_lc、lc_ci_lo、lc_ci_hi、win_rate、ifeval_acc、len_ratio、verdict</td><td><b>最终结论</b></td><td>第 7 步断言检查结论和置信区间自洽；报告、面试引用的数字都出自它</td></tr></tbody></table></div>
+<h3>dbt 断言：第 7 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_sft_same_config</code></td><td>所有训练过的方案配置指纹相同</td><td>只换数据的前提</td></tr><tr><td><code>assert_sft_fingerprint_matches</code></td><td>训练数据指纹等于当前卡片</td><td>第 5 步重跑过但没重训时会报出来</td></tr><tr><td><code>assert_sft_same_test_set</code></td><td>所有方案评测题数相同</td><td>配对比较的前提</td></tr><tr><td><code>assert_sft_verdict_consistent</code></td><td>结论和两个置信区间一致</td><td>防止结论规则改了一半</td></tr><tr><td><code>assert_sft_has_baseline</code></td><td>对比表里有且只有一行基线</td><td>—</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 7
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s7&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s7/assert_sft_fingerprint_matches.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 7 步：训练用的数据指纹必须等于当前数据卡片的指纹；第 5 步重跑过而没重新训练时会报出来
+select r.run, r.recipe, r.data_fingerprint, k.conv_ids_sha1
+from {{ source(&#x27;posttrain&#x27;, &#x27;sft_runs&#x27;) }} r
+join {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} k on k.recipe = r.recipe
+where not r.eval_only and r.data_fingerprint &lt;&gt; k.conv_ids_sha1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s7/assert_sft_has_baseline.sql</code> · 完整代码（3 行）</summary><pre><code>-- 第 7 步：对比表里必须有基线这一行
+select count(*) as baseline_rows from {{ source(&#x27;posttrain&#x27;, &#x27;sft_compare&#x27;) }}
+where recipe = baseline having count(*) &lt;&gt; 1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s7/assert_sft_same_config.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 7 步：所有训练过的方案（不含只评测的）配置指纹必须相同
+select config_key, count(*) as runs
+from {{ source(&#x27;posttrain&#x27;, &#x27;sft_runs&#x27;) }}
+where not eval_only and split = &#x27;test&#x27;
+group by config_key
+having (select count(distinct config_key) from {{ source(&#x27;posttrain&#x27;, &#x27;sft_runs&#x27;) }} where not eval_only and split = &#x27;test&#x27;) &gt; 1
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s7/assert_sft_same_test_set.sql</code> · 完整代码（3 行）</summary><pre><code>-- 第 7 步：所有方案都在同样多的 test 题上评测，配对比较才成立
+select run, n_test from {{ source(&#x27;posttrain&#x27;, &#x27;sft_runs&#x27;) }}
+where split = &#x27;test&#x27; and n_test &lt;&gt; (select max(n_test) from {{ source(&#x27;posttrain&#x27;, &#x27;sft_runs&#x27;) }} where split = &#x27;test&#x27;)
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s7/assert_sft_verdict_consistent.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 7 步：结论必须和置信区间一致：&quot;显著更好&quot;要求两个置信区间下限都大于 0
+select recipe, verdict, ci_lo, lc_ci_lo
+from {{ source(&#x27;posttrain&#x27;, &#x27;sft_compare&#x27;) }}
+where (verdict = &#x27;显著更好&#x27; and not (ci_lo &gt; 0 and lc_ci_lo &gt; 0))
+   or (verdict = &#x27;可能只是变长&#x27; and not (ci_lo &gt; 0 and lc_ci_lo &lt;= 0))
+   or (verdict = &#x27;显著更差&#x27; and not (ci_hi &lt; 0))
+</code></pre></details>
+</section>
+
+
+<section id="s8">
+<h2><span class="tag">第 8 步 · 约 1.5 小时</span>数据闭环：从坏例出发定向补数，再验证</h2>
+<div class="goal"><b>目标：</b>用 qd 模型在 dev 上找出坏例，归因到主题，定向补数，生成 qd_loop，在 test 上证明补数有效。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>闭环是后训练数据工程的核心</b>：数据不是一次做好的，而是"模型哪里差就补哪里"。这也是自动驾驶数据闭环的同一个思路：路测发现问题场景 → 挖相似数据 → 补进训练集 → 回归验证。</li>
+  <li><b>缺口分</b>：某个主题坏例率高、而它在训练集里占比低，说明这类数据补得不够。<code>gap_score = 坏例率 × (1 − 训练占比 / 最大训练占比)</code>。</li>
+  <li><b>定向补数</b>：从 qd 没选中、质量过线的候选里，找和坏例指令最相似的对话。</li>
+  <li><b>条数不变</b>：qd_loop 用补进来的 300 条替换 qd 里分数最低的 300 条。条数相同，提升才能归因到"补对了数据"，而不是"数据变多了"。</li>
+  <li><b>dev 找问题、test 验证</b>：坏例只在 dev 上找，提升只在 test 上报告，这就是第 1 步把评测集分成两半的原因。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t8_loop.py
+open labs/posttrain/out/08_loop/review.md
+python labs/posttrain/t5_select.py --extra labs/posttrain/out/08_loop/extra.parquet
+python labs/posttrain/t6_decontam.py
+python labs/posttrain/t7_sft.py --recipe qd_loop
+python labs/posttrain/t7_compare.py --baseline qd</code></pre>
+<p class="expect">预期：<code>t8_loop.py</code> 先在 dev 上生成一次（复用 qd 的 LoRA），然后打印坏例阈值和缺口分最高的 10 个主题，常见的是数学推理、代码、需要严格格式的题。之后 qd_loop 和 qd 对比：期望 <code>delta_rm_lc</code> 为正，并且坏例集中的那几个主题提升最多。如果没有显著提升，也是有价值的结论：说明缺口不在数据，而在基座能力（0.5B 模型做数学本来就难）。</p>
+<details class="src"><summary><code>labs/posttrain/t8_loop.py</code> · 完整代码（79 行）</summary><pre><code>&quot;&quot;&quot;第 8 步：数据闭环——从模型的坏例出发，定向补数据，再验证补得有没有用。
+
+这一步是后训练数据工程和预训练最大的不同：数据不是一次性做好的，而是&quot;模型哪里差就补哪里&quot;。
+  1) 用第 7 步最好的方案（默认 qd）的模型，在 dev 集上生成并打分（dev 专门用来找问题，test 只用来报告结论，二者不能混用）
+  2) 坏例：评测奖励分最低的 --bad-pct 比例
+  3) 归因：把 dev 指令归到第 4 步的主题簇（用句向量找最近的簇中心），算每个主题的&quot;坏例率&quot;，并和 qd 训练集里该主题的占比对照
+     坏例率高、训练占比低的主题 = 数据缺口
+  4) 定向补数：从候选池里（qd 没选中的）找和坏例指令最相似的对话，按质量分过滤，取 --add 条
+  5) 输出 extra.parquet，交给第 5 步生成新方案 qd_loop（总条数不变，替换掉 qd 里分数最低的同等条数），再回到第 6、7 步验证
+
+运行：python labs/posttrain/t8_loop.py                     （分析 + 补数）
+      python labs/posttrain/t5_select.py --extra labs/posttrain/out/08_loop/extra.parquet
+      python labs/posttrain/t6_decontam.py
+      python labs/posttrain/t7_sft.py --recipe qd_loop
+      python labs/posttrain/t7_compare.py --baseline qd
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+from sentence_transformers import SentenceTransformer
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--model&quot;, default=&quot;qd&quot;, help=&quot;用哪个方案的模型找坏例&quot;)
+ap.add_argument(&quot;--bad-pct&quot;, type=float, default=0.25)
+ap.add_argument(&quot;--add&quot;, type=int, default=300, help=&quot;定向补多少条&quot;)
+ap.add_argument(&quot;--min-rm-pct&quot;, type=float, default=0.5, help=&quot;补进来的对话奖励分分位数至少多少&quot;)
+args = ap.parse_args()
+out = E.STEP[&quot;08_loop&quot;]
+
+gp = os.path.join(E.STEP[&quot;07_sft&quot;], f&quot;{args.model}_dev&quot;, &quot;gens.parquet&quot;)
+if not os.path.isfile(gp):
+    print(&quot;dev 集上还没有生成结果，先跑一次（只评测、不训练，复用已训练的 LoRA）…&quot;, flush=True)
+    subprocess.run([sys.executable, os.path.join(E.HERE, &quot;t7_sft.py&quot;), &quot;--recipe&quot;, args.model, &quot;--eval-only&quot;, &quot;--split&quot;, &quot;dev&quot;], check=True)  # sys.executable：用当前这个 Python 运行子脚本
+g = pd.read_parquet(gp)
+g = g[g.kind == &quot;dev&quot;].reset_index(drop=True)
+cut = g.rm_eval.quantile(args.bad_pct)
+g[&quot;bad&quot;] = g.rm_eval &lt;= cut
+
+sc = E.read(&quot;04_scored&quot;)
+emb = np.load(E.path(&quot;04_scored&quot;, &quot;emb.npy&quot;)).astype(np.float32)
+cent = np.stack([emb[sc.topic.to_numpy() == t].mean(0) for t in range(sc.topic.max() + 1)])  # 每个主题簇的中心
+st = SentenceTransformer(E.EMB_MODEL, device=E.device())
+de = st.encode(list(g.prompt), normalize_embeddings=True)
+g[&quot;topic&quot;] = (de @ cent.T).argmax(1)  # 点积最大的簇中心 = 最近的主题
+names = sc.drop_duplicates(&quot;topic&quot;).set_index(&quot;topic&quot;).topic_name
+sel = set(pd.read_parquet(os.path.join(E.STEP[&quot;05_select&quot;], args.model, &quot;conv_ids.parquet&quot;)).conv_id)
+tr = sc[sc.conv_id.isin(sel)].topic.value_counts(normalize=True)
+gap = g.groupby(&quot;topic&quot;).agg(dev_n=(&quot;bad&quot;, &quot;size&quot;), bad_rate=(&quot;bad&quot;, &quot;mean&quot;)).reset_index()
+gap[&quot;train_share&quot;] = gap.topic.map(tr).fillna(0).round(4)
+gap[&quot;topic_name&quot;] = gap.topic.map(names)
+gap[&quot;gap_score&quot;] = (gap.bad_rate * (1 - gap.train_share / max(gap.train_share.max(), 1e-9))).round(4)  # 坏例率高、训练占比低，缺口分就高
+gap = gap.sort_values(&quot;gap_score&quot;, ascending=False)
+gap.to_csv(os.path.join(out, &quot;gaps.csv&quot;), index=False)
+print(f&quot;dev {len(g)} 题 · 坏例阈值 rm_eval ≤ {cut:.2f} · 坏例 {int(g.bad.sum())} 题&quot;)
+print(gap.head(10).to_string(index=False))
+
+held = set(E.read(&quot;01_raw&quot;, &quot;heldout.parquet&quot;).prompt_sha1)
+pool = sc[~sc.conv_id.isin(sel) &amp; (sc.rm_pct &gt;= args.min_rm_pct) &amp; ~sc.prompt_sha1.isin(held)].reset_index(drop=True)  # 候选：qd 没选中、质量过线、不是评测集指令
+pe = emb[(~sc.conv_id.isin(sel) &amp; (sc.rm_pct &gt;= args.min_rm_pct) &amp; ~sc.prompt_sha1.isin(held)).to_numpy()]  # 用同一个条件取句向量，行顺序和 pool 一致
+sim = (pe @ de[g.bad.to_numpy()].T).max(1)  # 每条候选和&quot;最像的那个坏例&quot;的相似度
+pool[&quot;sim_to_bad&quot;] = sim.round(4)
+add = pool.nlargest(args.add, &quot;sim_to_bad&quot;)
+add.to_parquet(os.path.join(out, &quot;extra.parquet&quot;), index=False)
+summary = {&quot;model&quot;: args.model, &quot;dev&quot;: len(g), &quot;bad&quot;: int(g.bad.sum()), &quot;bad_cut&quot;: round(float(cut), 4), &quot;added&quot;: len(add),
+           &quot;added_topics&quot;: add.topic.value_counts().head(10).to_dict(), &quot;sim_median&quot;: round(float(add.sim_to_bad.median()), 4)}
+json.dump(summary, open(os.path.join(out, &quot;summary.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;), ensure_ascii=False, indent=2, default=int)
+g.to_parquet(os.path.join(out, &quot;dev_cases.parquet&quot;), index=False)
+rv = [&quot;# 坏例抽检：dev 上分数最低的 10 题\n&quot;]
+for _, r in g.nsmallest(10, &quot;rm_eval&quot;).iterrows():
+    rv.append(f&quot;\n## {r.rm_eval:+.2f} · 主题 {names.get(r.topic, r.topic)}\n\n```\n用户：{r.prompt[:300]}\n模型：{r.response[:400]}\n```\n&quot;)
+open(os.path.join(out, &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(rv))
+print(f&quot;\n补数 {len(add)} 条（和坏例的相似度中位数 {summary[&#x27;sim_median&#x27;]}）→ {out}/extra.parquet · 缺口分析：{out}/gaps.csv · 坏例：{out}/review.md&quot;)
+</code></pre></details>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>loop_gaps</code></td><td>一个主题</td><td>topic、topic_name、dev_n、bad_rate、train_share、gap_score</td><td>每个主题在 dev 上的坏例率和训练占比</td><td>决定补哪些主题；报告里的"数据缺口"表出自它</td></tr><tr><td><code>loop_extra</code></td><td>一条定向补进来的对话</td><td>conv_id、topic、rm_score、rm_pct、sim_to_bad</td><td>补了什么、和坏例有多像</td><td>第 8 步断言检查不重复、质量过线；和 sft_compare 的 qd_loop 行一起，构成闭环的证据</td></tr></tbody></table></div>
+<h3>dbt 断言：第 8 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_loop_extra_not_in_qd</code></td><td>补进来的对话不是 qd 已经选过的</td><td>否则等于没补</td></tr><tr><td><code>assert_loop_same_size</code></td><td>qd_loop 和 qd 条数相同</td><td>提升才能归因到数据内容</td></tr><tr><td><code>assert_loop_extra_quality</code></td><td>补进来的对话质量分位数都 ≥ 0.5</td><td>防止为了相似度补进差数据</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 8
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s8&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s8/assert_loop_extra_not_in_qd.sql</code> · 完整代码（4 行）</summary><pre><code>-- 第 8 步：定向补进来的对话不能是 qd 已经选过的，否则等于没补
+select e.conv_id
+from {{ source(&#x27;posttrain&#x27;, &#x27;loop_extra&#x27;) }} e
+join {{ source(&#x27;posttrain&#x27;, &#x27;select_convs&#x27;) }} c on c.conv_id = e.conv_id and c.recipe = &#x27;qd&#x27;
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s8/assert_loop_extra_quality.sql</code> · 完整代码（2 行）</summary><pre><code>-- 第 8 步：补进来的对话奖励分分位数都不低于 0.5（脚本默认阈值）
+select conv_id, rm_pct from {{ source(&#x27;posttrain&#x27;, &#x27;loop_extra&#x27;) }} where rm_pct &lt; 0.5
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s8/assert_loop_same_size.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 8 步：qd_loop 和 qd 的条数必须相同，才能证明提升来自&quot;补对了数据&quot;而不是&quot;数据变多了&quot;
+select a.convs as qd, b.convs as qd_loop
+from {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} a
+join {{ source(&#x27;posttrain&#x27;, &#x27;select_cards&#x27;) }} b on a.recipe = &#x27;qd&#x27; and b.recipe = &#x27;qd_loop&#x27;
+where a.convs &lt;&gt; b.convs
+</code></pre></details>
+</section>
+
+
+<section id="s9">
+<h2><span class="tag">第 9 步 · 约 20 分钟</span>偏好数据质检：DPO 之前先查标签靠不靠谱</h2>
+<div class="goal"><b>目标：</b>对 2000 对偏好数据检查四类问题，统计长度偏差，输出质检后的 DPO 数据。</div>
+
+<h3>必学</h3>
+<ul>
+  <li><b>偏好数据</b>：同一个指令，一个好回答（chosen）、一个差回答（rejected）。DPO 直接用它训练模型"更倾向好回答"，RLHF 用它训练奖励模型。</li>
+  <li><b>四类问题</b>：<code>q_tie</code> 两边原始分差太小，标签接近随机；<code>q_identical</code> 两边几乎一样；<code>q_rm_flip</code> 独立奖励模型认为 rejected 更好（标注噪声的信号）；<code>q_len_only</code> chosen 长得多、奖励分却差不多，模型可能只学到"长的好"。</li>
+  <li><b>长度偏差</b>：如果 chosen 更长的比例远超 50%，DPO 训练出的模型会越来越啰嗦。这是偏好数据最常见、也最容易被忽视的问题。</li>
+</ul>
+<pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t9_pref.py
+open labs/posttrain/out/09_pref/review.md</code></pre>
+<p class="expect">预期：打印四类问题各多少对、chosen 更长的比例（通常 60–75%）、独立奖励模型同意标签的比例（通常 70–80%）、长度比和奖励分差的相关系数。质检后保留约 60–75%，写出 <code>dpo_clean.jsonl</code>。</p>
+<details class="src"><summary><code>labs/posttrain/t9_pref.py</code> · 完整代码（89 行）</summary><pre><code>&quot;&quot;&quot;第 9 步：偏好数据质检——为 DPO / RLHF 准备&quot;好回答 vs 差回答&quot;的成对数据，并检查它们靠不靠谱。
+
+数据：HuggingFaceH4/ultrafeedback_binarized（每条一个指令 + chosen 好回答 + rejected 差回答 + 两边的打分）。
+偏好数据的质量问题和 SFT 不同，常见的四类：
+  q_tie          两边原始打分差太小（&lt; --min-margin），标签接近随机，训练信号弱
+  q_identical    chosen 和 rejected 内容几乎一样
+  q_rm_flip      独立的奖励模型认为 rejected 更好，和标签相反（可能是标注噪声）
+  q_len_only     chosen 明显更长、但奖励模型分差很小：模型可能只学到&quot;长的好&quot;
+另外统计整体的长度偏差：chosen 比 rejected 长的比例，越接近 100% 说明数据越可能教模型&quot;写长&quot;。
+输出：pairs.parquet（逐对的标记与指标）、review.md（每类问题抽检）、summary.json。
+
+运行：python labs/posttrain/t9_pref.py
+      python labs/posttrain/t9_pref.py --n 3000 --min-margin 1.0
+&quot;&quot;&quot;
+import argparse
+import json
+import os
+
+import numpy as np
+import pandas as pd
+import torch
+from datasets import load_dataset
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--n&quot;, type=int, default=2000)
+ap.add_argument(&quot;--min-margin&quot;, type=float, default=0.5, help=&quot;原始打分差的下限&quot;)
+ap.add_argument(&quot;--batch&quot;, type=int, default=8)
+args = ap.parse_args()
+dev, out = E.device(), E.STEP[&quot;09_pref&quot;]
+
+ds = load_dataset(&quot;HuggingFaceH4/ultrafeedback_binarized&quot;, split=&quot;train_prefs&quot;, streaming=True)
+rows = []
+for i, r in enumerate(ds):
+    if i &gt;= args.n:
+        break
+    last = lambda m: next((x[&quot;content&quot;] for x in reversed(m) if x[&quot;role&quot;] == &quot;assistant&quot;), &quot;&quot;)  # 最后一个助手轮次
+    rows.append({&quot;pair_id&quot;: f&quot;uf-{i}&quot;, &quot;prompt&quot;: r[&quot;prompt&quot;], &quot;chosen&quot;: last(r[&quot;chosen&quot;]), &quot;rejected&quot;: last(r[&quot;rejected&quot;]),
+                 &quot;score_chosen&quot;: float(r[&quot;score_chosen&quot;]), &quot;score_rejected&quot;: float(r[&quot;score_rejected&quot;])})
+df = pd.DataFrame(rows)
+df[&quot;margin&quot;] = df.score_chosen - df.score_rejected
+df[&quot;len_chosen&quot;], df[&quot;len_rejected&quot;] = df.chosen.str.len(), df.rejected.str.len()
+df[&quot;len_ratio&quot;] = (df.len_chosen / df.len_rejected.clip(lower=1)).round(3)  # clip(lower=1) 防止除以 0
+
+tok = AutoTokenizer.from_pretrained(E.RM_EVAL)
+rm = AutoModelForSequenceClassification.from_pretrained(E.RM_EVAL).to(dev).eval()
+
+
+def score(resps):
+    s = []
+    with torch.no_grad():
+        for k in range(0, len(df), args.batch):
+            enc = tok(list(df.prompt[k:k + args.batch]), list(resps[k:k + args.batch]), truncation=True, max_length=768, padding=True, return_tensors=&quot;pt&quot;).to(dev)
+            s += rm(**enc).logits[:, 0].float().cpu().tolist()
+            if (k // args.batch) % 50 == 0:
+                print(f&quot;  奖励模型 {k}/{len(df)}&quot;, flush=True)
+    return np.round(s, 4)
+
+
+df[&quot;rm_chosen&quot;], df[&quot;rm_rejected&quot;] = score(df.chosen), score(df.rejected)
+df[&quot;rm_margin&quot;] = (df.rm_chosen - df.rm_rejected).round(4)
+jac = lambda a, b: len(set(E.norm(a).split()) &amp; set(E.norm(b).split())) / max(1, len(set(E.norm(a).split()) | set(E.norm(b).split())))  # 词集合的 Jaccard
+df[&quot;sim&quot;] = [round(jac(a, b), 4) for a, b in zip(df.chosen, df.rejected)]
+df[&quot;q_tie&quot;] = df.margin &lt; args.min_margin
+df[&quot;q_identical&quot;] = df.sim &gt; 0.9
+df[&quot;q_rm_flip&quot;] = df.rm_margin &lt; 0
+df[&quot;q_len_only&quot;] = (df.len_ratio &gt; 1.5) &amp; (df.rm_margin.abs() &lt; 0.5)
+Q = [&quot;q_tie&quot;, &quot;q_identical&quot;, &quot;q_rm_flip&quot;, &quot;q_len_only&quot;]
+df[&quot;kept&quot;] = ~df[Q].any(axis=1)  # 四类问题都没有才保留
+
+summ = {&quot;pairs&quot;: len(df), &quot;kept&quot;: int(df.kept.sum()), **{q: int(df[q].sum()) for q in Q},
+        &quot;chosen_longer_share&quot;: round(float((df.len_chosen &gt; df.len_rejected).mean()), 4),
+        &quot;rm_agree_share&quot;: round(float((df.rm_margin &gt; 0).mean()), 4),
+        &quot;len_rm_corr&quot;: round(float(np.corrcoef(np.log(df.len_ratio.clip(lower=0.01)), df.rm_margin)[0, 1]), 4)}  # 长度比和奖励分差的相关系数：越高说明奖励模型越看长度
+json.dump(summ, open(os.path.join(out, &quot;summary.json&quot;), &quot;w&quot;), indent=2)
+print(json.dumps(summ, ensure_ascii=False, indent=2))
+print(f&quot;\n解读：chosen 更长的占 {summ[&#x27;chosen_longer_share&#x27;]:.0%}；独立奖励模型同意标签的占 {summ[&#x27;rm_agree_share&#x27;]:.0%}；质检后保留 {summ[&#x27;kept&#x27;]}/{summ[&#x27;pairs&#x27;]}&quot;)
+rv = [&quot;# 偏好数据抽检：每类问题看 3 对\n&quot;]
+for q in Q:
+    s = df[df[q]]
+    rv.append(f&quot;\n## {q} · {len(s)} 对\n&quot;)
+    for _, r in s.head(3).iterrows():
+        rv.append(f&quot;\n**{r.pair_id}** · 原始分 {r.score_chosen}/{r.score_rejected} · 奖励模型 {r.rm_chosen:+.2f}/{r.rm_rejected:+.2f} · 长度 {r.len_chosen}/{r.len_rejected}\n\n```\n指令：{r.prompt[:200]}\nchosen：{r.chosen[:300]}\nrejected：{r.rejected[:300]}\n```\n&quot;)
+open(os.path.join(out, &quot;review.md&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;).write(&quot;&quot;.join(rv))
+df.drop(columns=[&quot;chosen&quot;, &quot;rejected&quot;]).to_parquet(os.path.join(out, &quot;pairs.parquet&quot;), index=False)  # 正文不存，只存指标
+df[df.kept][[&quot;pair_id&quot;, &quot;prompt&quot;, &quot;chosen&quot;, &quot;rejected&quot;]].to_json(os.path.join(out, &quot;dpo_clean.jsonl&quot;), orient=&quot;records&quot;, lines=True, force_ascii=False)  # 质检后的 DPO 训练数据
+print(f&quot;逐对指标：{out}/pairs.parquet · 抽检：{out}/review.md · 质检后的 DPO 数据：{out}/dpo_clean.jsonl&quot;)
+</code></pre></details>
+<div class="ext"><h4>扩展：用质检后的数据做 DPO</h4><p>用 <code>trl</code> 的 DPOTrainer 在 qd 的 LoRA 上继续训练，分别用原始数据和 <code>dpo_clean.jsonl</code>，再用第 7 步的评测比较：质检后的数据，长度控制后的提升是否更大、回答是否没有明显变长。</p></div>
+<h3>本步产出的表</h3>
+<p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>pref_pairs</code></td><td>一对偏好数据</td><td>pair_id、score_chosen、score_rejected、margin、rm_chosen、rm_rejected、rm_margin、len_ratio、sim、q_ 四个标记、kept</td><td>每对的原始标签、独立奖励模型的判断、长度和四类问题</td><td>第 9 步断言检查标记一致、标签方向、奖励模型一致率和长度偏差；报告里的偏好数据质检表出自它</td></tr></tbody></table></div>
+<h3>dbt 断言：第 9 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_pref_kept_consistent</code></td><td>kept 等于四类问题都没有</td><td>—</td></tr><tr><td><code>assert_pref_margin_positive</code></td><td>chosen 的原始分不低于 rejected</td><td>字段取反时会大面积报错</td></tr><tr><td><code>assert_pref_rm_agreement</code></td><td>（warn）独立奖励模型同意标签的比例 ≥ 60%</td><td>太低说明标签噪声大</td></tr><tr><td><code>assert_pref_length_bias</code></td><td>（warn）质检后 chosen 更长的比例 ≤ 75%</td><td>超过说明 DPO 很可能教模型写长</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+source .venv-nu/bin/activate
+python labs/posttrain/t_lake_sync.py --steps 9
+cd labs/posttrain/dbt
+dbt test --profiles-dir . --select &quot;path:tests/s9&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/tests/s9/assert_pref_kept_consistent.sql</code> · 完整代码（3 行）</summary><pre><code>-- 第 9 步：kept 必须等于&quot;四类问题都没有&quot;
+select pair_id from {{ source(&#x27;posttrain&#x27;, &#x27;pref_pairs&#x27;) }}
+where kept &lt;&gt; (not (q_tie or q_identical or q_rm_flip or q_len_only))
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s9/assert_pref_length_bias.sql</code> · 完整代码（6 行）</summary><pre><code>-- 第 9 步（warn）：质检后保留的数据里，chosen 更长的比例不超过 75%；超过说明 DPO 很可能教模型&quot;写长&quot;
+{{ config(severity=&#x27;warn&#x27;) }}
+select avg(case when len_chosen &gt; len_rejected then 1.0 else 0 end) as chosen_longer
+from {{ source(&#x27;posttrain&#x27;, &#x27;pref_pairs&#x27;) }}
+where kept
+having avg(case when len_chosen &gt; len_rejected then 1.0 else 0 end) &gt; 0.75
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s9/assert_pref_margin_positive.sql</code> · 完整代码（3 行）</summary><pre><code>-- 第 9 步：原始标签必须是 chosen 分数不低于 rejected；出现负数说明 chosen、rejected 取反了
+select pair_id, score_chosen, score_rejected from {{ source(&#x27;posttrain&#x27;, &#x27;pref_pairs&#x27;) }}
+where score_chosen &lt; score_rejected
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/tests/s9/assert_pref_rm_agreement.sql</code> · 完整代码（5 行）</summary><pre><code>-- 第 9 步（warn）：独立奖励模型同意标签的比例至少 60%；太低说明标签噪声大，或奖励模型和标注者的偏好不一致
+{{ config(severity=&#x27;warn&#x27;) }}
+select avg(case when rm_margin &gt; 0 then 1.0 else 0 end) as agree
+from {{ source(&#x27;posttrain&#x27;, &#x27;pref_pairs&#x27;) }}
+having avg(case when rm_margin &gt; 0 then 1.0 else 0 end) &lt; 0.6
+</code></pre></details>
+</section>
+
+
+<section id="tables">
+<h2><span class="tag">总结</span>各步产出的表，以及表和表之间的联系</h2>
+<div class="goal"><b>目标：</b>看清 16 张表的分层和连接方式。</div>
+
+<pre class="sh"><code>对话层（一条对话一行，主键 conv_id）
+  convs_raw ──1:1──▶ convs_filtered ──只取 kept──▶ convs_dedup ──只取 kept──▶ convs_scored
+  heldout（dev / test）、eval_prompts（IFEval、MT-Bench）：和对话层按 prompt_sha1 不能重叠
+                                                                              │ 按质量 / 主题 / 复杂度选
+方案层（主键 recipe）                                                           ▼
+  select_cards ──────────────────────────────── select_convs（recipe × conv_id，桥接）
+      │ conv_ids_sha1                                  │
+      ▼                                                ▼
+结果层                                          decontam_report ──1:N──▶ decontam_convs
+  sft_runs（run）──按 recipe 配对汇总──▶ sft_compare
+      │ qd 模型在 dev 上的坏例
+      ▼
+闭环层  loop_gaps（topic）──▶ loop_extra（conv_id）──▶ 回到 select_cards 的 qd_loop
+独立    pref_pairs（pair_id）</code></pre>
+<div class="tbl"><table><thead><tr><th>表</th><th>步骤</th><th>层</th><th>主键（粒度）</th><th>上游</th><th>怎么连</th><th>用途</th></tr></thead><tbody><tr><td><code>convs_raw</code></td><td>1</td><td>对话</td><td>conv_id</td><td>三个公开数据集</td><td>—</td><td>第 1 步断言；分析时补来源、轮数</td></tr><tr><td><code>heldout</code></td><td>1</td><td>对话</td><td>conv_id</td><td>convs_raw 抽样</td><td>prompt_sha1 不能出现在 convs_raw</td><td>第 1、5、6 步防泄漏；7、8 步评测</td></tr><tr><td><code>eval_prompts</code></td><td>1</td><td>对话</td><td>eval_name + idx</td><td>IFEval、MT-Bench</td><td>prompt_sha1 和训练指令比较</td><td>第 6 步去污染目标</td></tr><tr><td><code>convs_filtered</code></td><td>2</td><td>对话</td><td>conv_id</td><td>convs_raw</td><td>conv_id 一对一</td><td>第 2 步断言；漏斗</td></tr><tr><td><code>convs_dedup</code></td><td>3</td><td>对话</td><td>conv_id</td><td>convs_filtered</td><td>只含 kept；dup_of_conv 自关联</td><td>第 3 步断言；看模板化</td></tr><tr><td><code>convs_scored</code></td><td>4</td><td>对话</td><td>conv_id</td><td>convs_dedup</td><td>只含 kept</td><td>第 4 步断言；选数、归因的依据</td></tr><tr><td><code>select_cards</code></td><td>5</td><td>方案</td><td>recipe</td><td>convs_scored</td><td>—</td><td>第 5 步断言；第 7 步核对数据版本</td></tr><tr><td><code>select_convs</code></td><td>5</td><td>桥接</td><td>recipe + conv_id</td><td>select_cards、convs_scored</td><td>recipe 连卡片，conv_id 连对话层</td><td>第 5、6、8 步断言</td></tr><tr><td><code>decontam_report</code></td><td>6</td><td>结果</td><td>recipe + eval_name</td><td>select_convs、heldout、eval_prompts</td><td>recipe 连 select_cards</td><td>第 6 步门禁</td></tr><tr><td><code>decontam_convs</code></td><td>6</td><td>结果</td><td>recipe + conv_id</td><td>decontam_report</td><td>必须在 select_convs 里</td><td>排查污染来源</td></tr><tr><td><code>sft_runs</code></td><td>7</td><td>结果</td><td>run</td><td>select_cards、heldout</td><td>data_fingerprint = conv_ids_sha1</td><td>第 7 步断言；compare 的输入</td></tr><tr><td><code>sft_compare</code></td><td>7</td><td>结果</td><td>recipe</td><td>sft_runs</td><td>按 test 题号配对</td><td>最终结论</td></tr><tr><td><code>loop_gaps</code></td><td>8</td><td>闭环</td><td>topic</td><td>sft_runs（dev）、convs_scored</td><td>topic 连 convs_scored.topic</td><td>决定补什么</td></tr><tr><td><code>loop_extra</code></td><td>8</td><td>闭环</td><td>conv_id</td><td>convs_scored</td><td>conv_id 连对话层；进入 qd_loop</td><td>第 8 步断言；闭环证据</td></tr><tr><td><code>pref_pairs</code></td><td>9</td><td>独立</td><td>pair_id</td><td>ultrafeedback</td><td>—</td><td>偏好数据质检</td></tr></tbody></table></div>
+<h3>和项目 A 的对照</h3>
+<div class="tbl"><table><thead><tr><th>项目 A</th><th>项目 B</th><th>区别</th></tr></thead><tbody><tr><td>docs_raw → docs_scored</td><td>convs_raw → convs_scored</td><td>粒度从文档变成对话；去重按指令而不是全文</td></tr><tr><td>mix_cards / mix_docs</td><td>select_cards / select_convs</td><td>按 token 预算对齐 → 按条数对齐</td></tr><tr><td>ablation_runs：验证 loss</td><td>sft_runs：生成后打分</td><td>评测从 loss 变成生成质量，多了长度控制</td></tr><tr><td>—</td><td>loop_gaps / loop_extra</td><td>项目 B 多了闭环层</td></tr><tr><td>—</td><td>pref_pairs</td><td>偏好数据是后训练特有的</td></tr></tbody></table></div>
+<h3>常用的跨表查询</h3>
+<pre class="sh"><code>-- 一条对话的完整经历：过了哪些关、分数多少、进了哪些方案
+SELECT r.conv_id, r.source, f.removed_by, d.dup_exact, d.dup_near, s.rm_pct, s.topic_name, s.complexity,
+       array_join(array_agg(c.recipe), &#x27;,&#x27;) AS recipes
+FROM iceberg.posttrain.convs_raw r
+LEFT JOIN iceberg.posttrain.convs_filtered f ON f.conv_id = r.conv_id
+LEFT JOIN iceberg.posttrain.convs_dedup d ON d.conv_id = r.conv_id
+LEFT JOIN iceberg.posttrain.convs_scored s ON s.conv_id = r.conv_id
+LEFT JOIN iceberg.posttrain.select_convs c ON c.conv_id = r.conv_id
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+LIMIT 50;
+
+-- 每个方案：数据特征和最终效果放在一张表里
+SELECT k.recipe, k.convs, k.mean_rm, k.topics, k.resp_chars_median,
+       c.delta_rm, c.delta_rm_lc, c.win_rate, c.ifeval_acc, c.len_ratio, c.verdict
+FROM iceberg.posttrain.select_cards k
+LEFT JOIN iceberg.posttrain.sft_compare c ON c.recipe = k.recipe
+ORDER BY c.delta_rm_lc DESC;
+
+-- 闭环：补数最多的主题，在 qd_loop 上提升了多少（需要 gens 入湖后才能按主题拆，这里先看补了什么）
+SELECT g.topic_name, g.bad_rate, g.train_share, g.gap_score, count(e.conv_id) AS added
+FROM iceberg.posttrain.loop_gaps g
+LEFT JOIN iceberg.posttrain.loop_extra e ON e.topic = g.topic
+GROUP BY 1, 2, 3, 4
+ORDER BY g.gap_score DESC;</code></pre>
+</section>
+
+
+<section id="dbt">
+<h2><span class="tag">总结</span>dbt 断言总结：34 条自定义断言 + 列级测试</h2>
+<div class="goal"><b>目标：</b>一张表看清每一步的数据要满足什么才能被下一步使用。</div>
+<div class="tbl"><table><thead><tr><th>步骤</th><th>断言数</th><th>核心保证</th></tr></thead><tbody><tr><td>1 入库</td><td>3</td><td>评测集和训练池按指令指纹不重叠；评测集、来源都不为空</td></tr><tr><td>2 过滤</td><td>3</td><td>标记和 kept 一致；保留率合理；没有拒答</td></tr><tr><td>3 去重</td><td>4</td><td>输入血缘正确；两级互斥；簇代表被保留</td></tr><tr><td>4 打分</td><td>3</td><td>全覆盖；分数不是常数；主题不过度集中（warn）</td></tr><tr><td>5 选数</td><td>5</td><td>条数相同；不泄漏；卡片和明细一致；多样性生效</td></tr><tr><td>6 去污染</td><td>4</td><td>所有评测集污染为 0；每个方案都被检查</td></tr><tr><td>7 消融</td><td>5</td><td>配置相同；数据指纹一致；评测题相同；结论自洽</td></tr><tr><td>8 闭环</td><td>3</td><td>补数不重复、条数不变、质量过线</td></tr><tr><td>9 偏好</td><td>4</td><td>标记一致；标签方向；奖励模型一致率（warn）；长度偏差（warn）</td></tr></tbody></table></div><p>另外 <code>sources.yml</code> 里有 not_null、unique、accepted_values、value_between 列级测试。和项目 A 一样，<b>每条"返回 0 行就通过"的断言，都要有另一条断言保证它的输入不为空</b>，避免空通过。</p><pre class="sh"><code>cd &quot;./labs/posttrain/dbt&quot;
+source ../../../.venv-nu/bin/activate
+dbt test --profiles-dir .
+dbt test --profiles-dir . --exclude &quot;path:tests/s8&quot; &quot;path:tests/s9&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/models/sources.yml</code> · 完整代码（74 行）</summary><pre><code>version: 2
+sources:
+  - name: posttrain
+    database: iceberg
+    schema: posttrain
+    tables:
+      - name: convs_raw
+        description: &quot;第 1 步：训练候选池，一条对话一行（不含正文）&quot;
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: prompt_sha1
+            tests: [not_null]
+          - name: source
+            tests: [{accepted_values: {values: [&quot;ultrachat&quot;, &quot;dolly&quot;, &quot;alpaca&quot;]}}]
+      - name: heldout
+        description: &quot;第 1 步：固定评测集，dev 找坏例、test 报告结论&quot;
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: split
+            tests: [{accepted_values: {values: [&quot;dev&quot;, &quot;test&quot;]}}]
+      - name: eval_prompts
+        description: &quot;第 1 步：公开评测题（IFEval、MT-Bench）的指纹&quot;
+      - name: convs_filtered
+        description: &quot;第 2 步：规则过滤，带 9 条规则的命中标记&quot;
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: kept
+            tests: [not_null]
+      - name: convs_dedup
+        description: &quot;第 3 步：指令去重，只含第 2 步保留的&quot;
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+      - name: convs_scored
+        description: &quot;第 4 步：奖励模型分、主题簇、复杂度&quot;
+        columns:
+          - name: conv_id
+            tests: [not_null, unique]
+          - name: rm_pct
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: complexity
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+          - name: topic
+            tests: [not_null]
+      - name: select_cards
+        description: &quot;第 5 步：每个选数方案一张数据卡片&quot;
+        columns:
+          - name: recipe
+            tests: [not_null, unique]
+      - name: select_convs
+        description: &quot;第 5 步：方案 × 对话的桥接表&quot;
+      - name: decontam_report
+        description: &quot;第 6 步：方案 × 评测集的污染汇总&quot;
+      - name: decontam_convs
+        description: &quot;第 6 步：污染对话明细&quot;
+        columns:
+          - name: coverage
+            tests: [{value_between: {min_value: 0, max_value: 1}}]
+      - name: sft_runs
+        description: &quot;第 7 步：每次训练或评测一行&quot;
+      - name: sft_compare
+        description: &quot;第 7 步：各方案相对基线的对比结论&quot;
+      - name: loop_gaps
+        description: &quot;第 8 步：每个主题的坏例率与训练占比&quot;
+      - name: loop_extra
+        description: &quot;第 8 步：定向补进来的对话&quot;
+      - name: pref_pairs
+        description: &quot;第 9 步：偏好数据逐对质检&quot;
+        columns:
+          - name: pair_id
+            tests: [not_null, unique]
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/macros/test_value_between.sql</code> · 完整代码（7 行）</summary><pre><code>{% test value_between(model, column_name, min_value=none, max_value=none) %}
+-- 通用列级断言：数值必须落在 [min_value, max_value] 内（不给的一边不检查）
+select {{ column_name }} from {{ model }}
+where {{ column_name }} is null
+{% if min_value is not none %} or {{ column_name }} &lt; {{ min_value }}{% endif %}
+{% if max_value is not none %} or {{ column_name }} &gt; {{ max_value }}{% endif %}
+{% endtest %}
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/dbt_project.yml</code> · 完整代码（12 行）</summary><pre><code># 项目 B（后训练数据）练习用的独立 dbt 项目，用法和 labs/pretrain/dbt 相同
+# 用法：cd labs/posttrain/dbt &amp;&amp; dbt test --profiles-dir .               全部断言
+#       dbt test --profiles-dir . --select &quot;path:tests/s3&quot;               只跑第 3 步
+name: posttrain_lab
+version: &quot;1.0&quot;
+config-version: 2
+profile: posttrain_lab
+model-paths: [&quot;models&quot;]
+test-paths: [&quot;tests&quot;]
+macro-paths: [&quot;macros&quot;]
+target-path: &quot;target&quot;
+log-path: &quot;logs&quot;
+</code></pre></details><details class="src"><summary><code>labs/posttrain/dbt/profiles.yml</code> · 完整代码（13 行）</summary><pre><code>posttrain_lab:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      method: none
+      user: &quot;{{ env_var(&#x27;TRINO_USER&#x27;, &#x27;admin&#x27;) }}&quot;
+      host: &quot;{{ env_var(&#x27;TRINO_HOST&#x27;, &#x27;127.0.0.1&#x27;) }}&quot;
+      port: &quot;{{ env_var(&#x27;TRINO_PORT&#x27;, &#x27;8090&#x27;) | int }}&quot;
+      database: iceberg
+      schema: posttrain
+      threads: 4
+      http_scheme: http
+</code></pre></details><details class="src"><summary><code>labs/posttrain/t_lake_sync.py</code> · 完整代码（87 行）</summary><pre><code>&quot;&quot;&quot;把后训练练习各步的产物同步到 Iceberg（Trino 里是 iceberg.posttrain.*），给 dbt 断言、DBeaver 分析和报告用。
+
+  1  convs_raw、heldout、eval_prompts           2  convs_filtered          3  convs_dedup
+  4  convs_scored                                5  select_cards、select_convs
+  6  decontam_report、decontam_convs             7  sft_runs、sft_compare    8  loop_gaps、loop_extra
+  9  pref_pairs
+正文（messages、prompt、response）不入湖，只同步元数据和指标；需要看正文时回本地 parquet 按 conv_id 查。
+
+运行：python labs/posttrain/t_lake_sync.py --steps 1,2,3
+&quot;&quot;&quot;
+import argparse
+import glob
+import json
+import os
+
+import pandas as pd
+
+import t_env as E
+
+ap = argparse.ArgumentParser()
+ap.add_argument(&quot;--steps&quot;, default=&quot;1,2,3,4,5,6,7,8,9&quot;)
+args = ap.parse_args()
+want = {int(s) for s in args.steps.split(&quot;,&quot;)}
+items = []
+TEXT = [&quot;messages&quot;, &quot;prompt&quot;, &quot;response&quot;]
+meta = lambda df: df.drop(columns=[c for c in TEXT if c in df.columns])  # 去掉正文列
+empty = lambda **cols: pd.DataFrame({k: pd.Series(dtype=v) for k, v in cols.items()})  # 带类型的空表
+ok = lambda step, name=&quot;convs.parquet&quot;: os.path.isfile(E.path(step, name))
+
+if 1 in want and ok(&quot;01_raw&quot;):
+    items += [(meta(E.read(&quot;01_raw&quot;)), &quot;posttrain.convs_raw&quot;, None),
+              (meta(E.read(&quot;01_raw&quot;, &quot;heldout.parquet&quot;)), &quot;posttrain.heldout&quot;, None),
+              (E.read(&quot;01_raw&quot;, &quot;evals.parquet&quot;).drop(columns=[&quot;prompt&quot;, &quot;meta&quot;]).assign(prompt_sha1=[E.sha1(E.norm(p)) for p in E.read(&quot;01_raw&quot;, &quot;evals.parquet&quot;).prompt]), &quot;posttrain.eval_prompts&quot;, None)]
+for n, step, table in ((2, &quot;02_filtered&quot;, &quot;convs_filtered&quot;), (3, &quot;03_dedup&quot;, &quot;convs_dedup&quot;), (4, &quot;04_scored&quot;, &quot;convs_scored&quot;)):
+    if n in want and ok(step):
+        items.append((meta(E.read(step)), f&quot;posttrain.{table}&quot;, None))
+
+if 5 in want:
+    cards, convs = [], []
+    for p in sorted(glob.glob(os.path.join(E.STEP[&quot;05_select&quot;], &quot;*&quot;, &quot;card.json&quot;))):
+        c = json.load(open(p, encoding=&quot;utf-8&quot;))
+        cards.append({k: c[k] for k in (&quot;recipe&quot;, &quot;description&quot;, &quot;convs&quot;, &quot;seed&quot;, &quot;conv_ids_sha1&quot;, &quot;mean_rm&quot;, &quot;mean_complexity&quot;, &quot;topics&quot;, &quot;resp_chars_median&quot;)} | {&quot;source_share&quot;: json.dumps(c[&quot;source_share&quot;])})  # | 合并两个字典
+        convs.append(pd.read_parquet(os.path.join(os.path.dirname(p), &quot;conv_ids.parquet&quot;)).assign(recipe=c[&quot;recipe&quot;]))
+    if cards:
+        items += [(pd.DataFrame(cards), &quot;posttrain.select_cards&quot;, None),
+                  (pd.concat(convs, ignore_index=True)[[&quot;recipe&quot;, &quot;conv_id&quot;]], &quot;posttrain.select_convs&quot;, [&quot;recipe&quot;])]
+
+if 6 in want:
+    reps, hits = [], []
+    for p in sorted(glob.glob(os.path.join(E.STEP[&quot;06_decontam&quot;], &quot;*_report.json&quot;))):
+        r = json.load(open(p, encoding=&quot;utf-8&quot;))
+        reps += [{&quot;recipe&quot;: r[&quot;recipe&quot;], &quot;ngram&quot;: r[&quot;ngram&quot;], &quot;criterion&quot;: r[&quot;criterion&quot;], &quot;threshold&quot;: float(r[&quot;threshold&quot;]), &quot;convs&quot;: r[&quot;convs&quot;], &quot;eval_name&quot;: k, &quot;contaminated&quot;: int(v)} for k, v in r[&quot;by_eval&quot;].items()]
+        h = pd.read_csv(p.replace(&quot;_report.json&quot;, &quot;_contaminated.csv&quot;))
+        if len(h):  # 只有表头的空文件读出来列类型不对，跳过
+            hits.append(h.assign(recipe=r[&quot;recipe&quot;]).astype({&quot;conv_id&quot;: &quot;string&quot;, &quot;eval_name&quot;: &quot;string&quot;, &quot;target_idx&quot;: &quot;int64&quot;, &quot;shared&quot;: &quot;int64&quot;, &quot;coverage&quot;: &quot;float64&quot;, &quot;exact&quot;: &quot;bool&quot;}))
+    if reps:
+        items += [(pd.DataFrame(reps), &quot;posttrain.decontam_report&quot;, None),
+                  (pd.concat(hits, ignore_index=True)[[&quot;recipe&quot;, &quot;conv_id&quot;, &quot;eval_name&quot;, &quot;target_idx&quot;, &quot;shared&quot;, &quot;coverage&quot;, &quot;exact&quot;]] if hits else
+                   empty(recipe=&quot;string&quot;, conv_id=&quot;string&quot;, eval_name=&quot;string&quot;, target_idx=&quot;int64&quot;, shared=&quot;int64&quot;, coverage=&quot;float64&quot;, exact=&quot;bool&quot;), &quot;posttrain.decontam_convs&quot;, None)]
+
+if 7 in want:
+    runs = []
+    for p in sorted(glob.glob(os.path.join(E.STEP[&quot;07_sft&quot;], &quot;*&quot;, &quot;result.json&quot;))):
+        r = json.load(open(p, encoding=&quot;utf-8&quot;))
+        a = r[&quot;args&quot;]
+        runs.append({&quot;run&quot;: os.path.basename(os.path.dirname(p)), &quot;recipe&quot;: r[&quot;recipe&quot;], &quot;seed&quot;: r[&quot;seed&quot;], &quot;split&quot;: r.get(&quot;split&quot;, &quot;test&quot;), &quot;eval_only&quot;: bool(a.get(&quot;eval_only&quot;)),
+                     &quot;steps&quot;: a[&quot;steps&quot;], &quot;batch&quot;: a[&quot;batch&quot;], &quot;accum&quot;: a[&quot;accum&quot;], &quot;lr&quot;: a[&quot;lr&quot;], &quot;rank&quot;: a[&quot;rank&quot;], &quot;max_len&quot;: a[&quot;max_len&quot;],
+                     &quot;config_key&quot;: f&#x27;{a[&quot;steps&quot;]}-{a[&quot;batch&quot;]}-{a[&quot;accum&quot;]}-{a[&quot;lr&quot;]}-{a[&quot;rank&quot;]}-{a[&quot;max_len&quot;]}&#x27;,  # 训练配置指纹：所有方案必须相同
+                     &quot;data_fingerprint&quot;: (r.get(&quot;data_card&quot;) or {}).get(&quot;conv_ids_sha1&quot;), &quot;base_model&quot;: r[&quot;base_model&quot;], &quot;rm_eval_model&quot;: r[&quot;rm_eval_model&quot;],
+                     &quot;rm_eval_mean&quot;: r[&quot;rm_eval_mean&quot;], &quot;ifeval_acc&quot;: r[&quot;ifeval_acc&quot;], &quot;resp_len_median&quot;: r[&quot;resp_len_median&quot;], &quot;n_test&quot;: r[&quot;n_test&quot;], &quot;elapsed_s&quot;: r[&quot;elapsed_s&quot;]})
+    if runs:
+        items.append((pd.DataFrame(runs).astype({&quot;data_fingerprint&quot;: &quot;string&quot;, &quot;ifeval_acc&quot;: &quot;float64&quot;}), &quot;posttrain.sft_runs&quot;, None))
+    cmp = os.path.join(E.STEP[&quot;07_sft&quot;], &quot;compare.json&quot;)
+    if os.path.isfile(cmp):
+        items.append((pd.DataFrame(json.load(open(cmp, encoding=&quot;utf-8&quot;))).astype({&quot;convs&quot;: &quot;float64&quot;}), &quot;posttrain.sft_compare&quot;, None))
+
+if 8 in want and os.path.isfile(os.path.join(E.STEP[&quot;08_loop&quot;], &quot;gaps.csv&quot;)):
+    items += [(pd.read_csv(os.path.join(E.STEP[&quot;08_loop&quot;], &quot;gaps.csv&quot;)), &quot;posttrain.loop_gaps&quot;, None),
+              (meta(pd.read_parquet(os.path.join(E.STEP[&quot;08_loop&quot;], &quot;extra.parquet&quot;)))[[&quot;conv_id&quot;, &quot;topic&quot;, &quot;rm_score&quot;, &quot;rm_pct&quot;, &quot;sim_to_bad&quot;]], &quot;posttrain.loop_extra&quot;, None)]
+
+if 9 in want and os.path.isfile(os.path.join(E.STEP[&quot;09_pref&quot;], &quot;pairs.parquet&quot;)):
+    items.append((pd.read_parquet(os.path.join(E.STEP[&quot;09_pref&quot;], &quot;pairs.parquet&quot;)).drop(columns=[&quot;prompt&quot;]), &quot;posttrain.pref_pairs&quot;, None))
+
+if not items:
+    raise SystemExit(&quot;没有可同步的产物：先运行对应步骤&quot;)
+print(&quot;将写入：&quot; + &quot;、&quot;.join(t for _, t, _ in items), flush=True)
+E.to_iceberg_many(items)
+</code></pre></details>
+</section>
+
+
+<section id="trouble">
+<h2><span class="tag">附录 A</span>常见报错</h2>
+<div class="goal"><b>目标：</b>遇到问题先查这里。</div>
+<div class="tbl"><table><thead><tr><th>现象</th><th>原因</th><th>解决</th></tr></thead><tbody><tr><td>下载模型或数据很慢、超时</td><td>网络</td><td><code>export HF_ENDPOINT=https://hf-mirror.com</code>，或设置 <code>HTTPS_PROXY</code></td></tr><tr><td>MPS 报 <code>out of memory</code></td><td>批太大或序列太长</td><td><code>--batch 2 --accum 8</code>（等效批大小不变），或 <code>--max-len 768</code></td></tr><tr><td>MPS 上某个算子不支持</td><td>PyTorch 版本</td><td><code>export PYTORCH_ENABLE_MPS_FALLBACK=1</code>，不支持的算子回退到 CPU</td></tr><tr><td>生成的回答全是重复或空</td><td>LoRA 没训好或模板拼错</td><td>看 curve.json 的 loss 是否下降；检查 <code>encode()</code> 里的 <code>&lt;|im_start|&gt;</code> 模板</td></tr><tr><td>dbt 报 <code>TABLE_NOT_FOUND</code></td><td>那一步还没同步</td><td>先跑对应步骤和 <code>t_lake_sync.py --steps N</code>，或用 <code>--exclude</code> 排除</td></tr><tr><td>dbt 报 <code>varchar &lt; double</code></td><td>空 csv 被推断成字符串</td><td>同步脚本已显式指定类型；重新同步即可</td></tr><tr><td>第 7 步指纹断言失败</td><td>第 5 步重跑过，但没重新训练</td><td>重新训练受影响的方案，或确认只是重跑、数据没变</td></tr></tbody></table></div>
+</section>
+
+
+<section id="interview">
+<h2><span class="tag">附录 B</span>面试时这样讲</h2>
+<div class="goal"><b>目标：</b>用一个故事讲清楚你做了什么、证明了什么。</div>
+<ol class="steps">
+<li><b>背景</b>：同样 3000 条 SFT 数据，怎么选效果最好？选完怎么证明效果是真的？</li>
+<li><b>数据链路</b>：三个公开指令集统一格式，先按指令指纹隔离 dev/test；9 条规则过滤（拒答、截断、模板残留等），漏斗按顺序归因；按指令两级去重，发现 alpaca 的模板化程度最高。</li>
+<li><b>选数</b>：奖励模型分、主题簇、复杂度三类信号，设计五种策略，条数对齐。</li>
+<li><b>评测可信</b>：去污染门禁；选数和评测用不同的奖励模型；配对 bootstrap 置信区间；长度控制；IFEval 规则判分交叉验证。发现 quality 方案的提升有一部分只是回答变长。</li>
+<li><b>闭环</b>：dev 上坏例归因到主题，算缺口分，定向补 300 条，条数不变，在 test 上验证提升。</li>
+<li><b>偏好数据</b>：发现 chosen 更长的比例偏高、约两成标签和独立奖励模型不一致，质检后再做 DPO。</li>
+<li><b>工程化</b>：16 张湖表、34 条 dbt 断言，每一步的数据要证明自己合格才能被下一步使用，任何一步重跑，下游断言都能发现版本不一致。</li>
+</ol>
+</section>
+
+
+<section id="reading">
+<h2><span class="tag">附录 C</span>必读资料</h2>
+<div class="goal"><b>目标：</b>每篇都和某一步直接相关。</div>
+<div class="tbl"><table><thead><tr><th>资料</th><th>对应步骤</th><th>读什么</th></tr></thead><tbody><tr><td>LIMA: Less Is More for Alignment</td><td>5</td><td>1000 条精选数据就能对齐：质量和多样性比数量重要</td></tr><tr><td>What Makes Good Data for Alignment?（Deita）</td><td>4、5</td><td>质量、复杂度、多样性三个维度的选数方法</td></tr><tr><td>AlpaGasus</td><td>4、5</td><td>用模型打分筛掉低质量指令数据</td></tr><tr><td>Instruction-Following Evaluation（IFEval）</td><td>7</td><td>可验证指令的设计和判分方式</td></tr><tr><td>Length-Controlled AlpacaEval</td><td>7</td><td>长度偏差有多严重，以及怎么做长度控制</td></tr><tr><td>UltraFeedback</td><td>9</td><td>偏好数据怎么构建、打分维度有哪些</td></tr><tr><td>Direct Preference Optimization（DPO）</td><td>9</td><td>偏好数据是怎么被用来训练的</td></tr><tr><td>Tülu 3 技术报告</td><td>全部</td><td>一个完整的开源后训练数据配方：去污染、选数、偏好数据</td></tr></tbody></table></div>
+</section>
+
+<footer>项目 B · 后训练数据工程 · 脚本在 labs/posttrain/，dbt 在 labs/posttrain/dbt/</footer>
+</main>
+</div>
+</body>
+</html>

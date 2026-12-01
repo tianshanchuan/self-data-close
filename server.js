@@ -1655,6 +1655,11 @@ async function finishRun(live, status, code, note) {
   }
   live.concluded = true;
   saveState();
+  // 站点上分开跑完的 Grokking 没有调度器实例，报告节点不会被调用。扫描是闭环最后一步，这里补一份总报告。
+  if (live.run.status === "success" && live.run.jobId === "grok.sweep" && !(live.run.orch && live.run.orch.instance)) {
+    const pid = live.run.projectId || "default";
+    launchPipelineReport(pid, "chain", "Grokking 扫描结束后自动汇总总报告").catch((e) => console.error(`[pipeline] Grokking 总报告失败：${e.message}`));
+  }
   for (const sub of live.subs) {
     try {
       sub(null, { end: true, status: live.run.status });
@@ -3240,7 +3245,9 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
   // 当前工作流：显式选择 > 最近一次实例所属的工作流 > 节点最多的工作流
   const byNodes = workflows.slice().sort((a, b) => b.tasks.length - a.tasks.length)[0];
   const instWf = instanceId && instanceId !== "none" ? (instList.find((x) => String(x.id) === String(instanceId)) || {}).workflow : null;
-  const curWf = workflows.find((w) => w.code === String(workflowCode || "")) || workflows.find((w) => w.code === instWf) || workflows.find((w) => instList[0] && w.code === instList[0].workflow) || byNodes;
+  const reportsNow = pipelineReports(projectId);
+  const reportedWf = workflows.find((w) => reportsNow.some((r) => r.workflow === w.name || String(r.workflowCode) === w.code));
+  const curWf = workflows.find((w) => w.code === String(workflowCode || "")) || workflows.find((w) => w.code === instWf) || workflows.find((w) => instList[0] && w.code === instList[0].workflow) || reportedWf || byNodes;
   const mine = curWf ? instList.filter((x) => x.workflow === curWf.code) : [];
   // 默认实例：正在运行的 > 最近一次完整跑完的 > 最近一个（被中断 / 失败的实例只在显式选择时展示）
   const pick = instanceId === "none" ? null : instanceId ? mine.find((x) => String(x.id) === String(instanceId))
@@ -3398,22 +3405,90 @@ async function buildPipelineManifest(projectId, instanceId) {
     });
   return { projectId, root: ROOT, workflow: { code: wf.code, name: wf.name }, instance: o.instance, terminal, tasks, previous, history, caseRuns, builtAt: new Date().toISOString() };
 }
-// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底都走这里
+
+function latestGrokChain(projectId) {
+  const mine = (jobId) => state.runs.filter((r) => r.jobId === jobId && r.status === "success" && (r.projectId || "default") === projectId)
+    .slice().sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || "")));
+  const uses = (run, runId) => effectiveInputs(run.inputs).some((i) => i.runId === runId);
+  for (const gen of mine("grok.gen-algo")) {
+    const train = mine("grok.train").find((r) => uses(r, gen.runId));
+    if (!train) continue;
+    const curve = mine("grok.curve").find((r) => uses(r, train.runId));
+    const sweep = mine("grok.sweep").find((r) => uses(r, gen.runId));
+    if (curve && sweep) return { gen, train, curve, sweep };
+  }
+  return null;
+}
+
+function manifestTaskFromRun(name, level, run) {
+  let c = null;
+  if (run && run.status !== "running") {
+    try { c = ensureConclusion(run, { llm: false }); } catch { c = run.conclusion || null; }
+  }
+  const assets = run ? readAssets(run.projectId || "default").filter((a) => a.runId === run.runId).map((a) => ({ node: a.node, version: a.version, name: a.name, path: a.path })) : [];
+  return {
+    name, code: name, jobId: run ? run.jobId : "", level,
+    state: run && run.status === "success" ? "SUCCESS" : run ? "FAILURE" : null,
+    startTime: run ? run.startedAt : null, endTime: run ? run.endedAt : null, retries: 0,
+    runId: run ? run.runId : null, runStatus: run ? run.status : null,
+    runStartedAt: run ? run.startedAt : null, runEndedAt: run ? run.endedAt : null,
+    orchInstance: run && run.orch ? run.orch.instance : null,
+    verdict: c ? c.verdict : null, headline: c && c.headline ? c.headline.zh : null, metrics: c ? c.metrics || [] : [],
+    jobTitle: c ? c.jobTitle : (run ? (JOB_MAP.get(run.jobId) || {}).title : ""),
+    charts: c ? c.charts || [] : [],
+    critical: Boolean(run && (JOB_MAP.get(run.jobId) || {}).critical),
+    params: run ? run.params || {} : {},
+    interpretation: c && c.interpretation ? c.interpretation.zh || "" : "",
+    caveats: c ? (c.caveats || []).map((x) => (x && x.zh) || x) : [],
+    trustLevel: c && c.trust ? c.trust.level : null,
+    trust: c && c.trust ? { level: c.trust.level, checks: c.trust.checks || [] } : null,
+    grade: c && c.trust && c.trust.grade ? c.trust.grade : null,
+    codeVersion: run ? run.code || null : null,
+    inputs: run ? effectiveInputs(run.inputs).map((i) => ({ key: i.key, node: i.node, role: i.role || null, version: i.version, runId: i.runId || null, producedBy: (runById(i.runId) || {}).jobId || null })) : [],
+    assets,
+  };
+}
+
+async function buildGrokChainManifest(projectId) {
+  const chain = latestGrokChain(projectId);
+  if (!chain) throw new Error("还没有一套串得起来的 Grokking 闭环（生成 → 训练 → 曲线 → 扫描，且后面三步钉的是同一次生成）");
+  let wf = { code: "grok-local", name: `sdc-grok-${projectId}` };
+  try {
+    const o = await orchestrationOf(projectId, "none");
+    const hit = (o.workflows || []).find((w) => w.name === wf.name);
+    if (hit) wf = { code: hit.code, name: hit.name };
+  } catch {
+    /* 调度器不可达时仍按工作流名归到这条 Grokking 流水线 */
+  }
+  const tasks = [["grok-gen", chain.gen], ["grok-train", chain.train], ["grok-curve", chain.curve], ["grok-sweep", chain.sweep]]
+    .map(([name, run], i) => manifestTaskFromRun(name, i, run));
+  return {
+    projectId, root: ROOT, workflow: wf, terminal: true, tasks, previous: null, history: [], caseRuns: [], builtAt: new Date().toISOString(),
+    instance: {
+      id: "g" + chain.gen.runId.slice(0, 8), state: "SUCCESS", startTime: chain.gen.startedAt, endTime: chain.sweep.endedAt,
+      note: "这四步是在站点上分别运行的，不是调度器实例。总报告按输入版本把它们串成一次闭环。",
+    },
+  };
+}
+
+// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底 / 站点上的 Grokking 闭环都走这里
 async function launchPipelineReport(projectId, instanceId, source) {
   const job = JOB_MAP.get(PIPE_JOB);
   if (!job) throw new Error("作业 pipeline.report 不存在");
-  if (!/^\d+$/.test(String(instanceId || ""))) throw new Error("需要工作流实例号");
+  const chain = String(instanceId) === "chain";
+  if (!chain && !/^\d+$/.test(String(instanceId || ""))) throw new Error("需要工作流实例号");
   if (isBusy(job, projectId)) throw Object.assign(new Error("流水线总报告正在生成，等它结束再试"), { status: 409 });
-  const man = await buildPipelineManifest(projectId, instanceId);
+  const man = chain ? await buildGrokChainManifest(projectId) : await buildPipelineManifest(projectId, instanceId);
+  const fileKey = chain ? man.instance.id : String(instanceId);
   // 清单写到项目目录下按实例号命名（命令按 ${INSTANCE} 取），每次生成前覆盖为最新
   const dir = path.join(projectDir(projectId), "pipeline_manifests");
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `instance-${instanceId}.json`);
+  const file = path.join(dir, `instance-${fileKey}.json`);
   fs.writeFileSync(file + ".tmp", JSON.stringify(man, null, 1));
   fs.renameSync(file + ".tmp", file);
   const resolved = resolveRunInputs(job, projectId, {}, projectArtifacts(projectId));
-  const run = startJob(job, { projectId, INSTANCE: String(instanceId), ...resolved.env }, { instance: String(instanceId) }, resolved.list, [`报告对象：${man.workflow.name} 实例 #${instanceId}（${source}）`], []);
-  run.orch = Object.assign(run.orch || {}, { instance: String(instanceId), workflow: man.workflow.code, source });
+  const run = startJob(job, { projectId, INSTANCE: String(fileKey), ...resolved.env }, { instance: String(fileKey) }, resolved.list, [`报告对象：${man.workflow.name} 实例 #${fileKey}（${source}）`], []);
+  run.orch = Object.assign(run.orch || {}, { instance: String(fileKey), workflow: man.workflow.code, source });
   saveState();
   return run;
 }
@@ -3767,8 +3842,9 @@ async function route(req, res) {
         if (!target) {
           const o = await orchestrationOf(extraEnv.projectId);
           const done = (o.instances || []).find((x) => x.workflow === o.workflow && ORCH_TERMINAL.test(String(x.state)));
-          if (!done) return sendError(res, 400, "没有已结束的工作流实例可出报告");
-          target = String(done.id);
+          if (done) target = String(done.id);
+          else if (latestGrokChain(extraEnv.projectId)) target = "chain"; // 站点上跑完的 Grokking 闭环，没有调度器实例
+          else return sendError(res, 400, "没有已结束的工作流实例可出报告");
         }
         const run = await launchPipelineReport(extraEnv.projectId, target, orchTag ? "调度器报告节点" : "控制台手动");
         if (orchTag && orchTag.task) run.orch.task = orchTag.task;
