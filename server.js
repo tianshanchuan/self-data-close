@@ -52,6 +52,8 @@ const ARTIFACTS = path.join(DATA, "artifacts");
 const INPUTS = path.join(DATA, "inputs");
 const PROJECTS_DIR = path.join(DATA, "projects");
 const PROJECTS_FILE = path.join(DATA, "projects.json");
+// 「同步主线到 DolphinScheduler」可选的流水线，与 jobs.js 里 orchestrate.ds-sync 的 pipeline 选项、scripts/ds_sync.py 保持一致
+const SYNC_PIPELINES = ["mainline", "recipe", "smoke", "surround", "grok", "arith"];
 const VENV_PY = path.join(WORK, ".venv", "bin", "python");
 const STATE_FILE = path.join(DATA, "state.json");
 const DS_API = process.env.DS_API || "http://127.0.0.1:12345";
@@ -1659,6 +1661,11 @@ async function finishRun(live, status, code, note) {
   if (live.run.status === "success" && live.run.jobId === "grok.sweep" && !(live.run.orch && live.run.orch.instance)) {
     const pid = live.run.projectId || "default";
     launchPipelineReport(pid, "chain", "Grokking 扫描结束后自动汇总总报告").catch((e) => console.error(`[pipeline] Grokking 总报告失败：${e.message}`));
+  }
+  // 算术涌现的闭环最后一步是曲线。同理，站点上分开跑完时自动出一份总报告。
+  if (live.run.status === "success" && live.run.jobId === "arith.curve" && !(live.run.orch && live.run.orch.instance)) {
+    const pid = live.run.projectId || "default";
+    launchPipelineReport(pid, "chain-arith", "算术涌现曲线结束后自动汇总总报告").catch((e) => console.error(`[pipeline] 算术涌现总报告失败：${e.message}`));
   }
   for (const sub of live.subs) {
     try {
@@ -3471,14 +3478,50 @@ async function buildGrokChainManifest(projectId) {
   };
 }
 
-// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底 / 站点上的 Grokking 闭环都走这里
+// 算术涌现同构：语料 → 训练 → 曲线。同一次语料派生的训练、曲线才算一套闭环。
+function latestArithChain(projectId) {
+  const mine = (jobId) => state.runs.filter((r) => r.jobId === jobId && r.status === "success" && (r.projectId || "default") === projectId)
+    .slice().sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || "")));
+  const uses = (run, runId) => effectiveInputs(run.inputs).some((i) => i.runId === runId);
+  for (const gen of mine("arith.gen")) {
+    const train = mine("arith.train").find((r) => uses(r, gen.runId));
+    if (!train) continue;
+    const curve = mine("arith.curve").find((r) => uses(r, train.runId));
+    if (curve) return { gen, train, curve };
+  }
+  return null;
+}
+async function buildArithChainManifest(projectId) {
+  const chain = latestArithChain(projectId);
+  if (!chain) throw new Error("还没有一套串得起来的算术涌现闭环（语料 → 训练 → 曲线，且后两步钉的是同一次语料）");
+  let wf = { code: "arith-local", name: `sdc-arith-${projectId}` };
+  try {
+    const o = await orchestrationOf(projectId, "none");
+    const hit = (o.workflows || []).find((w) => w.name === wf.name);
+    if (hit) wf = { code: hit.code, name: hit.name };
+  } catch {
+    /* 调度器不可达时仍按工作流名归到这条算术涌现流水线 */
+  }
+  const tasks = [["arith-gen", chain.gen], ["arith-train", chain.train], ["arith-curve", chain.curve]]
+    .map(([name, run], i) => manifestTaskFromRun(name, i, run));
+  return {
+    projectId, root: ROOT, workflow: wf, terminal: true, tasks, previous: null, history: [], caseRuns: [], builtAt: new Date().toISOString(),
+    instance: {
+      id: "a" + chain.gen.runId.slice(0, 8), state: "SUCCESS", startTime: chain.gen.startedAt, endTime: chain.curve.endedAt,
+      note: "这三步是在站点上分别运行的，不是调度器实例。总报告按输入版本把它们串成一次闭环。",
+    },
+  };
+}
+// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底 / 站点上的 Grokking、算术涌现闭环都走这里
+// instanceId: 调度器实例号；"chain" = 站点上的 Grokking 闭环；"chain-arith" = 站点上的算术涌现闭环
 async function launchPipelineReport(projectId, instanceId, source) {
   const job = JOB_MAP.get(PIPE_JOB);
   if (!job) throw new Error("作业 pipeline.report 不存在");
-  const chain = String(instanceId) === "chain";
+  const chainKind = String(instanceId) === "chain" ? "grok" : String(instanceId) === "chain-arith" ? "arith" : null;
+  const chain = chainKind !== null;
   if (!chain && !/^\d+$/.test(String(instanceId || ""))) throw new Error("需要工作流实例号");
   if (isBusy(job, projectId)) throw Object.assign(new Error("流水线总报告正在生成，等它结束再试"), { status: 409 });
-  const man = chain ? await buildGrokChainManifest(projectId) : await buildPipelineManifest(projectId, instanceId);
+  const man = chainKind === "arith" ? await buildArithChainManifest(projectId) : chain ? await buildGrokChainManifest(projectId) : await buildPipelineManifest(projectId, instanceId);
   const fileKey = chain ? man.instance.id : String(instanceId);
   // 清单写到项目目录下按实例号命名（命令按 ${INSTANCE} 取），每次生成前覆盖为最新
   const dir = path.join(projectDir(projectId), "pipeline_manifests");
@@ -3795,6 +3838,12 @@ async function route(req, res) {
       if (v === undefined || v === null || String(v).trim() === "") continue;
       given[k] = v;
     }
+    // 同步编排：项目绑定了自己的流水线就以绑定为准。卡片下拉的默认值是 mainline（COCO 主线），
+    // 不能让它把别的项目的流水线同步出去，所以这里覆盖下拉的值，run.params 里能看到实际生效的是哪条。
+    if (job.id === "orchestrate.ds-sync") {
+      const bound = (getProject(extraEnv.projectId) || {}).pipeline;
+      if (bound) given.pipeline = bound;
+    }
     for (const d of job.params || []) {
       const k = d.key;
       const has = Object.prototype.hasOwnProperty.call(given, k);
@@ -3844,6 +3893,7 @@ async function route(req, res) {
           const done = (o.instances || []).find((x) => x.workflow === o.workflow && ORCH_TERMINAL.test(String(x.state)));
           if (done) target = String(done.id);
           else if (latestGrokChain(extraEnv.projectId)) target = "chain"; // 站点上跑完的 Grokking 闭环，没有调度器实例
+          else if (latestArithChain(extraEnv.projectId)) target = "chain-arith"; // 站点上跑完的算术涌现闭环
           else return sendError(res, 400, "没有已结束的工作流实例可出报告");
         }
         const run = await launchPipelineReport(extraEnv.projectId, target, orchTag ? "调度器报告节点" : "控制台手动");
@@ -4333,8 +4383,14 @@ async function route(req, res) {
         update[key] = val;
       }
     }
+    // 项目绑定的编排流水线：同步主线时只会同步这一条（空字符串 = 解绑）
+    if ("pipeline" in body) {
+      const v = String(body.pipeline || "").trim();
+      if (v && !SYNC_PIPELINES.includes(v)) return sendError(res, 400, `流水线必须是 ${SYNC_PIPELINES.join("、")} 之一`);
+      update.pipeline = v || null;
+    }
     if (Object.keys(update).length === 0) {
-      return sendError(res, 400, "没有提供可更新的字段（允许：description, background, goal, features）");
+      return sendError(res, 400, "没有提供可更新的字段（允许：description, background, goal, features, pipeline）");
     }
     
     // 更新项目

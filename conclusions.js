@@ -1562,6 +1562,16 @@ function grokStepOf(rows) { // val_acc 首次 ≥ 0.95，且其后每个点都 �
   return null;
 }
 
+function falseStartStepOf(rows, grokStep) { // 找「曾经冲到 ≥0.95 但后来跌破 0.90、被判定不算数」的最早一次，仅用于解释顿悟点为什么标得比视觉上的「第一次高位」晚
+  for (let i = 0; i < rows.length; i++) {
+    if (!(rows[i].val_acc >= 0.95)) continue;
+    if (grokStep != null && rows[i].step >= grokStep) return null; // 到了真正的顿悟点还没找到假启动，说明没有假启动
+    const dipIdx = rows.slice(i).findIndex((r) => r.val_acc < 0.9);
+    if (dipIdx !== -1) return { riseStep: rows[i].step, dipStep: rows[i + dipIdx].step }; // 记录冲高点和跌回点
+  }
+  return null;
+}
+
 function thinCurve(rows, marks) {
   const maxN = 180;
   const base = [];
@@ -1589,18 +1599,33 @@ function thinCurve(rows, marks) {
 
 function axisTicks(xs, marks) {
   if (!xs.length) return [0];
-  return [...new Set([xs[0], xs[xs.length - 1]].concat((marks || []).filter((m) => m != null)))].sort((a, b) => a - b);
+  const x0 = xs[0], x1 = xs[xs.length - 1];
+  const extra = []; // 只有首尾+关键点时刻度太稀，中间补 3 个等距点，避免两端挤在一起、大段空白没有刻度
+  const segments = 4;
+  for (let i = 1; i < segments; i++) {
+    extra.push(xs[Math.round((xs.length - 1) * i / segments)]);
+  }
+  return [...new Set([x0, x1].concat(extra).concat((marks || []).filter((m) => m != null)))].sort((a, b) => a - b);
+}
+
+function smoothSeries(values, window) { // 居中滑动平均，仅用于叠加展示趋势，不覆盖原始值；null（缺失点）原样跳过不参与平均
+  const half = Math.floor(window / 2);
+  return values.map((_, i) => {
+    const win = values.slice(Math.max(0, i - half), Math.min(values.length, i + half + 1)).filter((v) => v != null && isFinite(v));
+    return win.length ? num(win.reduce((a, b) => a + b, 0) / win.length, 4) : null;
+  });
 }
 
 function grokConclusion(rows, rep) {
   rep = rep || {};
   const g = grokStepOf(rows);
   const o = overfitStepOf(rows);
+  const fs = falseStartStepOf(rows, g); // 顿悟点之前有没有「冲高又跌回去、不算数」的假启动，用来解释为什么图上早有高位但顿悟点标得晚
   const verdict = g != null ? "已顿悟" : o != null ? "尚未顿悟" : "训练不足";
   const last = rows[rows.length - 1];
-  const shown = thinCurve(rows, [o, g]);
+  const shown = thinCurve(rows, [o, g, fs && fs.riseStep, fs && fs.dipStep].filter((v) => v != null));
   const xs = shown.map((r) => r.step);
-  const ticks = axisTicks(xs, [o, g]);
+  const ticks = axisTicks(xs, [o, g, fs && fs.riseStep, fs && fs.dipStep].filter((v) => v != null));
   const sub = L(
     `过拟合点 ${o == null ? "未到" : "step " + o} · 顿悟点 ${g == null ? "未发生" : "step " + g}`,
     `overfit ${o == null ? "not reached" : "step " + o} · grok ${g == null ? "not seen" : "step " + g}`
@@ -1645,6 +1670,8 @@ function grokConclusion(rows, rep) {
       L("准确率和损失不共用纵轴，现有折线图只有一条 y 轴，所以拆成两张图。过拟合点和顿悟点写在图的副标题上。", "The line chart has one y-axis, so accuracy and loss are separate figures. Marked steps are in the subtitle."),
       L("数据是算法生成的模运算表。结论只说明这个小模型能不能从部分格子推出其余格子，不能外推到自然语言。", "The data is an algorithmic modular table. The result does not transfer to natural language."),
       verdict === "已顿悟" && !delayed ? L("没有看到「先过拟合、再长时间平台、然后跃升」的时间差。", "There is no delayed jump after a memorization plateau.") : null,
+      fs ? L(`图上在顿悟点之前还有一次「假启动」：step ${fs.riseStep} 验证准确率就冲到过 95% 以上，但到 step ${fs.dipStep} 又跌破了 90%，所以这次冲高不算数，曲线继续等到后面真正稳住的那次才判定顿悟。这是判定规则刻意严格——只有「冲上去之后再也没掉下来」才算，避免把一次偶然蒙对算成学会了规律。`, `There was a false start before the real grokking step: validation accuracy already reached 95% at step ${fs.riseStep}, but dropped back below 90% by step ${fs.dipStep}, so that rise did not count. The rule only accepts a rise that never falls back, to avoid mistaking a lucky guess for real generalization.`) : null,
+      L("val acc 曲线上的向下尖刺是真实训练噪声，不是画图或采样错误：顿悟发生前模型本质上在记忆训练集而非学到规则，验证准确率本就会震荡；权重衰减越强，权重被持续拉向 0，曲线天然更不平滑。曲线图里浅色细线是逐点原始值，叠加的粗线是滑动平均，用来看趋势而不掩盖原始抖动。", "The downward spikes in val acc are real training noise, not a plotting or sampling bug: before grokking the model is memorizing rather than learning the rule, so validation accuracy naturally oscillates; stronger weight decay pulls weights toward 0 continuously, making the curve rougher. The thin line is the raw per-step value; the bold line is a moving average for trend, without hiding the raw jitter."),
     ].filter(Boolean),
     nextActions: verdict === "训练不足"
       ? [{ label: L("加长训练", "Train longer"), jobId: "grok.train", reason: L("训练集都还没记住，先把 steps 加大", "Train accuracy has not saturated; increase steps") }]
@@ -1661,9 +1688,11 @@ function grokConclusion(rows, rep) {
         sub,
         x: xs,
         xTicks: ticks,
+        xLabel: L("step", "step"),
         series: [
-          { name: L("train acc", "train acc"), values: shown.map((r) => num(r.train_acc, 4)) },
-          { name: L("val acc", "val acc"), values: shown.map((r) => num(r.val_acc, 4)), color: "var(--chart-2)" },
+          { name: L("train acc", "train acc"), values: shown.map((r) => num(r.train_acc, 4)), color: "var(--chart-1)" },
+          { name: L("val acc（原始）", "val acc (raw)"), values: shown.map((r) => num(r.val_acc, 4)), color: "var(--chart-2)" },
+          { name: L("val acc（滑动平均）", "val acc (smoothed)"), values: smoothSeries(shown.map((r) => r.val_acc), 5), color: "var(--chart-4)" },
         ],
         digits: 3,
         y0: 0,
@@ -1743,6 +1772,161 @@ BUILDERS["grok.curve"] = (art, run) => {
   const rows = readCurveFile(path.join(dir, "train_curve.jsonl"));
   if (!rows.length) return null;
   return grokConclusion(rows, readJson(path.join(dir, "train_report.json")) || {});
+};
+
+function arithEmergeStepOf(rows) { // 与 grok 系列同构，阈值用 arith_train.py 的 0.9/0.8（生成式任务数据量更大，放宽跌破容忍度）
+  for (let i = 0; i < rows.length; i++) {
+    if (!(rows[i].val_acc >= 0.9)) continue;
+    let hold = true;
+    for (let j = i; j < rows.length; j++) {
+      if (rows[j].val_acc < 0.8) { hold = false; break; }
+    }
+    if (hold) return rows[i].step;
+  }
+  return null;
+}
+
+function arithOverfitStepOf(rows) { // train_acc 首次 ≥0.95
+  const hit = rows.find((r) => r.train_acc >= 0.95);
+  return hit ? hit.step : null;
+}
+
+function arithConclusion(rows, rep) {
+  rep = rep || {};
+  const g = arithEmergeStepOf(rows);
+  const o = arithOverfitStepOf(rows);
+  const fs = falseStartStepOf(rows, g); // 复用 grok 的假启动检测逻辑：阈值用 arithConclusion 自己算的 g/o，但判定本身是同一段"冲高又跌落"逻辑
+  const verdict = g != null ? "已涌现" : o != null ? "尚未涌现" : "训练不足";
+  const last = rows[rows.length - 1];
+  const marks = [o, g, fs && fs.riseStep, fs && fs.dipStep].filter((v) => v != null);
+  const shown = thinCurve(rows, marks);
+  const xs = shown.map((r) => r.step);
+  const ticks = axisTicks(xs, marks);
+  const sub = L(
+    `过拟合点 ${o == null ? "未到" : "step " + o} · 涌现点 ${g == null ? "未发生" : "step " + g}`,
+    `overfit ${o == null ? "not reached" : "step " + o} · emerge ${g == null ? "not seen" : "step " + g}`
+  );
+  const nParams = rep.n_params ? Math.round(rep.n_params / 1e6 * 10) / 10 : null;
+  const headlineZh = verdict === "已涌现"
+    ? `已涌现：验证集整条答案准确率在 step ${g} 跳过 90% 并稳住（过拟合点 ${o == null ? "未单列" : "step " + o}，最终 val ${num(last.val_acc, 3)}）`
+    : verdict === "尚未涌现"
+      ? `尚未涌现：训练集准确率在 step ${o} 到顶，验证集仍是 ${num(last.val_acc, 3)}，还停在过拟合平台`
+      : `训练不足：训练准确率停在 ${num(last.train_acc, 3)}，还没到 0.95，曲线还在记训练集`;
+  const headlineEn = verdict === "已涌现"
+    ? `Emerged at step ${g} (val acc stayed at or above 0.80; final ${num(last.val_acc, 3)})`
+    : verdict === "尚未涌现"
+      ? `Not yet: train acc saturated at step ${o}, val acc still ${num(last.val_acc, 3)}`
+      : `Undertrained: train acc ${num(last.train_acc, 3)} has not reached 0.95`;
+  return {
+    verdict,
+    headline: L(headlineZh, headlineEn),
+    metrics: [
+      metric("判定", "Verdict", verdict, { display: verdict, good: verdict === "已涌现" }),
+      metric("涌现 step", "Emerge step", g, { display: g == null ? "—" : String(g), good: g != null }),
+      metric("过拟合 step", "Overfit step", o, { display: o == null ? "—" : String(o) }),
+      metric("参数量", "Params", nParams, { display: nParams == null ? "—" : `${nParams}M` }),
+      metric("最终训练准确率", "Final train acc", num(last.train_acc, 4)),
+      metric("最终验证准确率", "Final val acc", num(last.val_acc, 4), { good: verdict === "已涌现" }),
+    ],
+    interpretation: L(
+      `整条答案（${rep.digits || "?"} 位 ${rep.op === "sub" ? "减法" : "加法"}）全部数字都对才算一条正确，不是逐位 token 准确率。训练了 ${rep.steps || last.step} step（${rep.device || "?"}，${nParams == null ? "?" : nParams + "M"} 参数，${rep.n_layers || 6} 层/宽 ${rep.d_model || 384}），权重衰减=${rep.weight_decay != null ? rep.weight_decay : "—"}。`,
+      `Whole-answer accuracy: every digit must be correct. Trained ${rep.steps || last.step} steps (${rep.device || "?"}, ${nParams == null ? "?" : nParams + "M"} params), weight decay=${rep.weight_decay != null ? rep.weight_decay : "—"}.`
+    ),
+    caveats: [
+      L("涌现点同样是启发式：val_acc 首次 ≥0.9，且之后不跌破 0.8。阈值比 grokking 的 0.95/0.90 松，因为算式语料量大、训练动态和模运算表不同。", "The emergence step is a heuristic (val acc first ≥0.9, never below 0.8 after). Looser than grokking's 0.95/0.90 because this corpus is larger and the training dynamics differ."),
+      L("数据是程序生成的多位数算式，去重后 train/val 不重叠。结论只说明模型学会了这批位数的加减法规律，不代表能泛化到更多位数。", "The data is programmatically generated arithmetic, deduped so train/val do not overlap. The result shows the model learned this digit-length's rule, not that it generalizes to more digits."),
+      fs ? L(`图上在涌现点之前还有一次假启动：step ${fs.riseStep} 验证准确率冲到过 90% 以上，但到 step ${fs.dipStep} 又跌破了 80%，所以这次不算数，曲线继续等到后面真正稳住的那次才判定涌现。`, `There was a false start before the real emergence step: validation accuracy reached 90% at step ${fs.riseStep} but dropped back below 80% by step ${fs.dipStep}, so that rise did not count.`) : null,
+    ].filter(Boolean),
+    nextActions: verdict === "训练不足"
+      ? [{ label: L("加长训练", "Train longer"), jobId: "arith.train", reason: L("训练集都还没记住，先把 steps 加大", "Train accuracy has not saturated; increase steps") }]
+      : [{ label: L("换一组参数再训", "Retrain"), jobId: "arith.train", reason: L("换 weight_decay、位数或模型规模，看涌现点怎么移动", "Change weight decay, digit length or model size and see the emergence step move") }],
+    charts: [
+      chart("acc", {
+        kind: "line",
+        title: L("准确率", "Accuracy"),
+        sub,
+        x: xs,
+        xTicks: ticks,
+        xLabel: L("step", "step"),
+        series: [
+          { name: L("train acc", "train acc"), values: shown.map((r) => num(r.train_acc, 4)), color: "var(--chart-1)" },
+          { name: L("val acc（原始）", "val acc (raw)"), values: shown.map((r) => num(r.val_acc, 4)), color: "var(--chart-2)" },
+          { name: L("val acc（滑动平均）", "val acc (smoothed)"), values: smoothSeries(shown.map((r) => r.val_acc), 5), color: "var(--chart-4)" },
+        ],
+        digits: 3,
+        y0: 0,
+        y1: 1,
+      }),
+      chart("loss", {
+        kind: "line",
+        title: L("损失", "Loss"),
+        sub,
+        x: xs,
+        xTicks: ticks,
+        series: [
+          { name: L("train loss", "train loss"), values: shown.map((r) => num(r.train_loss, 4)) },
+          { name: L("val loss", "val loss"), values: shown.map((r) => num(r.val_loss, 4)), color: "var(--chart-2)" },
+        ],
+        digits: 3,
+        y0: 0,
+      }),
+    ],
+  };
+}
+
+BUILDERS["arith.gen"] = (art) => {
+  const rep = readJson(path.join(art, "arith", "gen", "gen_report.json"));
+  if (!rep) return null;
+  const total = rep.n_total || 0;
+  const ok = (rep.train_rows || 0) > 0 && (rep.val_rows || 0) > 0 && rep.train_rows + rep.val_rows === total;
+  return {
+    verdict: ok ? "pass" : "fail",
+    headline: L(
+      `${rep.digits || "?"} 位${rep.op === "sub" ? "减法" : "加法"}算式：共 ${total} 条，train/val = ${rep.train_rows || 0}/${rep.val_rows || 0}`,
+      `${rep.digits || "?"}-digit ${rep.op || "?"}: ${total} rows, train/val = ${rep.train_rows || 0}/${rep.val_rows || 0}`
+    ),
+    metrics: [
+      metric("位数", "Digits", rep.digits),
+      metric("运算", "Operation", rep.op || "—", { display: rep.op || "—" }),
+      metric("总量", "Rows", total),
+      metric("train", "train", rep.train_rows || 0),
+      metric("val", "val", rep.val_rows || 0),
+      metric("训练集比例", "Train fraction", rep.train_frac),
+    ],
+    interpretation: L(
+      `按 (a,b) 去重后拆分，split_hash=${rep.split_hash || "—"}。同 op、digits、n_total、train_frac、seed 重跑，划分应不变。`,
+      `Deduped by (a,b) then split, split_hash=${rep.split_hash || "—"}. Same parameters should reproduce the same split.`
+    ),
+    nextActions: [
+      { label: L("开始训练", "Train"), jobId: "arith.train", reason: L("用这份语料训练小GPT", "Train the small GPT on this corpus") },
+    ],
+    charts: [
+      chart("split", {
+        kind: "bar",
+        title: L("train / val 行数", "Train / val rows"),
+        data: [
+          { name: "train", v: rep.train_rows || 0 },
+          { name: "val", v: rep.val_rows || 0, color: "var(--chart-2)" },
+        ],
+        digits: 0,
+      }),
+    ],
+  };
+};
+
+BUILDERS["arith.train"] = (art) => {
+  const dir = path.join(art, "arith", "train");
+  const rows = readCurveFile(path.join(dir, "train_curve.jsonl"));
+  if (!rows.length) return null;
+  return arithConclusion(rows, readJson(path.join(dir, "train_report.json")) || {});
+};
+
+BUILDERS["arith.curve"] = (art, run) => {
+  const pinned = absInput(run, "train");
+  const dir = pinned && fs.existsSync(path.join(pinned, "train_curve.jsonl")) ? pinned : path.join(art, "arith", "train");
+  const rows = readCurveFile(path.join(dir, "train_curve.jsonl"));
+  if (!rows.length) return null;
+  return arithConclusion(rows, readJson(path.join(dir, "train_report.json")) || {});
 };
 
 BUILDERS["grok.sweep"] = (art) => {

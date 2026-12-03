@@ -203,6 +203,24 @@ const JOBS = [
     produces: ["${ARTIFACTS}/grok/gen-algo/"],
     note: "全表 JSONL + gen_report.json；permute 与模加法同构，不是一张无结构的随机表。",
   },
+  {
+    id: "arith.gen",
+    stage: "collect",
+    title: "算式语料（多位数加减法）",
+    blurb: "生成固定位数的加法/减法算式，按 (a,b) 去重后拆 train/val，供算术涌现复现。",
+    cmd: 'python3 "${PROJ}/scripts/arith_gen.py" --out "${ARTIFACTS}/arith/gen" --op "${OP:-add}" --digits "${DIGITS:-4}" --n-total "${N_TOTAL:-200000}" --train-frac "${TRAIN_FRAC:-0.9}" --seed "${SEED:-42}"',
+    cwd: "project",
+    timeout: 300,
+    params: [
+      { key: "op", label: "运算", default: "add", type: "choice", options: ["add", "sub"], hint: "sub 约束结果非负，避免负数token" },
+      { key: "digits", label: "位数", default: 4, min: 1, max: 9, hint: "多位数加减法的位数，9位已接近int精度边界", type: null },
+      { key: "n_total", label: "总条数", default: 200000, min: 1000, max: 2000000, hint: "去重后的算式总量", type: null },
+      { key: "train_frac", label: "训练集比例", default: 0.9, min: 0.1, max: 0.99, hint: "生成式任务数据量大，比grokking的穷举表能用更高比例", type: null },
+      { key: "seed", label: "划分种子", default: 42, min: 0, max: 999999, hint: "同种子同参数，划分不变", type: null },
+    ],
+    produces: ["${ARTIFACTS}/arith/gen/"],
+    note: "全量JSONL + gen_report.json；按(a,b)去重，train/val不重叠，不是随机抽样可能重复的生成。",
+  },
 
   // ── 02 存储与湖仓 ─────────────────────────────────────────────
   {
@@ -643,6 +661,29 @@ const JOBS = [
     produces: ["${ARTIFACTS}/grok/train/"],
     note: "MPS 优先，没有则用 CPU。权重衰减是复现顿悟的关键超参。",
   },
+  {
+    id: "arith.train",
+    stage: "train",
+    title: "算术涌现 GPT（10M~30M）",
+    blurb: "字符级 decoder-only GPT 在多位数加减法上训练，逐 step 记录整体序列准确率，观察从乱猜到学会进位的涌现过程。",
+    cmd: 'python3 "${PROJ}/scripts/arith_train.py" --dataset "${IN_DATASET}" --out "${ARTIFACTS}/arith/train" --steps "${STEPS:-20000}" --d-model "${D_MODEL:-384}" --n-layers "${N_LAYERS:-6}" --n-heads "${N_HEADS:-6}" --weight-decay "${WEIGHT_DECAY:-0.1}" --lr "${LR:-0.0003}" --batch "${BATCH:-256}" --log-every "${LOG_EVERY:-200}"',
+    cwd: "project",
+    needs: ["arith.gen"],
+    inputs: [{ key: "dataset", label: "算式语料版本", node: "arith.gen", fallback: "arith/gen" }],
+    timeout: 14400,
+    params: [
+      { key: "steps", label: "训练步数", default: 20000, min: 1000, max: 300000, hint: "生成式任务通常比grokking需要更多步数才稳定", type: null },
+      { key: "d_model", label: "隐藏维度", default: 384, min: 128, max: 768, hint: "配合6层6头，默认约10.7M参数", type: null },
+      { key: "n_layers", label: "层数", default: 6, min: 1, max: 12, hint: "配合宽度384，默认约10.7M参数", type: null },
+      { key: "n_heads", label: "注意力头数", default: 6, min: 1, max: 16, hint: "必须能整除隐藏维度", type: null },
+      { key: "weight_decay", label: "权重衰减", default: 0.1, min: 0, max: 2, int: false, hint: "比grokking小很多，这个任务数据量大不需要强衰减", type: null },
+      { key: "lr", label: "学习率", default: 0.0003, min: 0.00001, max: 0.01, int: false, hint: "AdamW学习率", type: null },
+      { key: "batch", label: "批大小", default: 256, min: 16, max: 2048, hint: "字符级GPT单样本序列短，批可以开大一些", type: null },
+      { key: "log_every", label: "记录间隔", default: 200, min: 1, max: 5000, hint: "每N step记一次train/val", type: null },
+    ],
+    produces: ["${ARTIFACTS}/arith/train/"],
+    note: "MPS优先，没有则CPU/CUDA。整条答案全对才算正确，不是逐位token准确率。",
+  },
 
   // ── 07 评测与仿真 ─────────────────────────────────────────────
   {
@@ -657,6 +698,19 @@ const JOBS = [
     timeout: 180,
     produces: ["${ARTIFACTS}/grok/curve/"],
     note: "不复制整条曲线。结论图直接读所选 grok.train 版本的 train_curve.jsonl。",
+  },
+  {
+    id: "arith.curve",
+    stage: "eval",
+    title: "算术涌现曲线",
+    blurb: "读训练曲线，标出过拟合点与涌现点，判定已涌现 / 尚未涌现 / 训练不足。",
+    cmd: 'python3 "${PROJ}/scripts/arith_curve.py" --train "${IN_TRAIN}" --out "${ARTIFACTS}/arith/curve"',
+    cwd: "project",
+    needs: ["arith.train"],
+    inputs: [{ key: "train", label: "训练曲线版本", node: "arith.train", fallback: "arith/train" }],
+    timeout: 180,
+    produces: ["${ARTIFACTS}/arith/curve/"],
+    note: "不复制整条曲线。结论图直接读所选 arith.train 版本的 train_curve.jsonl。",
   },
   {
     id: "grok.sweep",
@@ -969,7 +1023,7 @@ const JOBS = [
     title: "同步主线到 DolphinScheduler",
     blurb: "把选定链路生成为 DolphinScheduler 工作流并上线。可选 COCO 主线、配方对照、冒烟、环视，或 Grokking（生成表 → 训练 → 曲线 → 扫描 → 总报告）。每个节点调用控制台作业接口。",
     cmd: 'python3 "${PROJ}/scripts/ds_sync.py" --pipeline "${PIPELINE}" --out "${ARTIFACTS}/orchestrate/ds_sync_${PIPELINE}.json"',
-    params: [{ key: "pipeline", label: "工作流", default: "mainline", type: "choice", options: ["mainline", "recipe", "smoke", "surround", "grok"], hint: "mainline=COCO 闭环主线；recipe=配方对照；smoke=冒烟；surround=环视闭环；grok=Grokking（生成表→训练→曲线→扫描→总报告）" }],
+    params: [{ key: "pipeline", label: "工作流", default: "mainline", type: "choice", options: ["mainline", "recipe", "smoke", "surround", "grok", "arith"], hint: "mainline=COCO 闭环主线；recipe=配方对照；smoke=冒烟；surround=环视闭环；grok=Grokking（生成表→训练→曲线→扫描→总报告）；arith=算术涌现（语料→训练→曲线→总报告）" }],
     cwd: "project",
     needs: [],
     timeout: 300,
@@ -1129,6 +1183,8 @@ const NEXT_OF = {
   "grok.gen-algo": [{ id: "grok.train", why: "用这份模运算表训练小 Transformer" }, { id: "grok.sweep", why: "换训练集比例或权重衰减做对照扫描" }],
   "grok.train": [{ id: "grok.curve", why: "读训练曲线，标出过拟合点与顿悟点" }, { id: "grok.sweep", why: "看数据量和权重衰减怎样改变顿悟步数" }],
   "grok.curve": [{ id: "grok.sweep", why: "单条曲线还不能说明超参方向，跑一组对照" }],
+  "arith.gen": [{ id: "arith.train", why: "用这份算式语料训练10M~30M的小GPT" }],
+  "arith.train": [{ id: "arith.curve", why: "读训练曲线，标出过拟合点与涌现点" }],
 };
 for (const j of JOBS) j.next = NEXT_OF[j.id] || [];
 module.exports = JOBS;

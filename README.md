@@ -49,8 +49,9 @@ cd ../../dataclose
 | B · COCO 检测数据闭环 | COCO 子集 → 去重建集 → 预标注 → 标注质检 → mAP 方法 | [docs/labs/project-b-detection.md](docs/labs/project-b-detection.md) |
 | C · 流式增量 + 编排 + 回归门禁 | Kafka → Structured Streaming → 湖仓 → dbt 门禁 → DS 编排 → 回归门禁 | [docs/labs/project-c-streaming.md](docs/labs/project-c-streaming.md) |
 | D · Grokking 顿悟复现 | 模运算表 → 小 Transformer 长训练 → 顿悟曲线 → 权重衰减/训练集比例扫描 | [docs/labs/project-d-grokking.md](docs/labs/project-d-grokking.md) |
+| E · 微缩版"涌现"实验（算术） | 多位数算式语料 → 10M~30M小GPT训练 → 涌现曲线 | [docs/labs/project-e-arith.md](docs/labs/project-e-arith.md) |
 
-建议顺序：A（2 天）→ B（2–3 天）→ C（2–3 天）→ D（半天到 1 天，完整顿悟视步数而定）；每个项目都在独立项目里做，产物按节点与版本入账。
+建议顺序：A（2 天）→ B（2–3 天）→ C（2–3 天）→ D（半天到 1 天，完整顿悟视步数而定）→ E（1~2小时，10M~30M参数训练比D的40万参数慢得多）；每个项目都在独立项目里做，产物按节点与版本入账。
 
 ## 评测工作台（数据改动 → 指标变化）
 

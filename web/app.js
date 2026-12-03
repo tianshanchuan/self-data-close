@@ -2183,6 +2183,7 @@ const ORCH_STAGES = [
   ["闭环决策", ["loop.badcase-ledger", "loop.requirement", "eval.regression", "loop.rounds", "release.promote"]],
   ["入湖与报告", ["lakehouse.loop", "pipeline.report"]],
   ["Grokking", ["grok.gen-algo", "grok.train", "grok.curve", "grok.sweep"]],
+  ["算术涌现", ["arith.gen", "arith.train", "arith.curve"]],
 ];
 function orchStageNavHTML(wf) {
   const byLevel = wf.tasks.slice().sort((a, b) => a.level - b.level);

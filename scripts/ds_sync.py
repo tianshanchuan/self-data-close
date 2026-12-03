@@ -110,6 +110,14 @@ GROK = [
     ("report", "pipeline.report", {}, ["grok-sweep"], True),
 ]
 
+# 算术涌现：算式语料 → 小GPT训练 → 涌现曲线 → 总报告。训练是单条长任务，不并行扫描（项目E没有扫描节点）。
+ARITH_OK = ["已涌现", "尚未涌现", "训练不足"]  # 同 GROK_OK：三态是实验结果，故障仍是 verdict=fail
+ARITH = [
+    ("arith-gen", "arith.gen", {}, [], False, {"op": "add", "digits": 4, "n_total": 200000, "train_frac": 0.9, "seed": 42}),
+    ("arith-train", "arith.train", {"dataset": I}, ["arith-gen"], False, {"steps": 20000, "d_model": 384, "n_layers": 6, "n_heads": 6, "weight_decay": 0.1, "lr": 0.0003, "batch": 256, "log_every": 200}, ARITH_OK),
+    ("arith-curve", "arith.curve", {"train": I}, ["arith-train"], False, None, ARITH_OK),
+    ("report", "pipeline.report", {}, ["arith-curve"], True),
+]
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
     ("dbt-dataset", "quality.dbt", {"dataset": "latest"}, [], False),
@@ -189,7 +197,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--project-id", default=os.environ.get("projectId", "default"))
-    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround", "grok"], default="mainline")
+    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround", "grok", "arith"], default="mainline")
     args = ap.parse_args()
     global PIPELINE, WF_NAME
     if args.pipeline == "smoke":
@@ -200,6 +208,8 @@ def main():
         PIPELINE, WF_NAME = SURROUND, "sdc-surround"
     elif args.pipeline == "grok":
         PIPELINE, WF_NAME = GROK, "sdc-grok"
+    elif args.pipeline == "arith":
+        PIPELINE, WF_NAME = ARITH, "sdc-arith"
     # 工作流名按控制台项目隔离：同名会让后同步的项目覆盖先同步的项目（节点里的 projectId 被改写，原项目看不到这条工作流）
     LEGACY_NAME = WF_NAME
     WF_NAME = f"{LEGACY_NAME}-{args.project_id}"

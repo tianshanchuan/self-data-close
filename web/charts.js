@@ -18,6 +18,7 @@
 
   function pick(label, lang) {
     if (label == null) return "";
+    if (typeof label === "number") return String(label); // xTicks 等数值刻度直接转字符串，不走双语对象分支，否则 .zh/.en 都是 undefined 导致空标签
     if (typeof label === "string") return label;
     if (lang && label[lang] != null) return label[lang];
     return label.zh != null ? label.zh : label.en != null ? label.en : "";
@@ -117,6 +118,35 @@
   function mount(container, spec, lang) {
     if (!container) return;
     container.innerHTML = renderSVG(spec, lang || "zh");
+    if (!container.__sdcTipBound) { bindTooltip(container); container.__sdcTipBound = true; } // 同一容器可能被重复 mount（刷新/轮询），只绑一次事件，避免监听器累加
+  }
+
+  var tipEl = null; // 全站只用一个浮层，省得每张图都新建一个节点
+  function ensureTipEl() {
+    if (tipEl && document.body.contains(tipEl)) return tipEl;
+    tipEl = document.createElement("div");
+    tipEl.className = "sdc-tooltip";
+    tipEl.style.cssText = "position:fixed;z-index:9999;pointer-events:none;display:none;" +
+      "background:var(--ink);color:var(--paper);font-family:var(--font-mono);font-size:11px;" +
+      "padding:4px 8px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.18);";
+    document.body.appendChild(tipEl);
+    return tipEl;
+  }
+
+  function bindTooltip(container) {
+    var el = ensureTipEl();
+    container.addEventListener("mousemove", function (ev) {
+      var t = ev.target.closest && ev.target.closest(".sdc-pt, .sdc-hit");
+      if (!t || !t.hasAttribute("data-x")) { el.style.display = "none"; return; }
+      var xl = t.getAttribute("data-xl") || "x";
+      el.textContent = xl + "=" + t.getAttribute("data-x") + " · " + t.getAttribute("data-s") + "：" + t.getAttribute("data-y");
+      el.style.left = (ev.clientX + 12) + "px";
+      el.style.top = (ev.clientY - 10) + "px";
+      el.style.display = "block";
+    });
+    container.addEventListener("mouseleave", function () {
+      el.style.display = "none";
+    });
   }
 
   function svgClose(f) {
@@ -353,10 +383,14 @@
         out.push('<path d="' + area + '" fill="' + color + '" fill-opacity="0.10" stroke="none"/>');
       }
       out.push('<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>');
+      out.push('<path class="sdc-hit" d="' + d + '" fill="none" stroke="transparent" stroke-width="14" stroke-linejoin="round" stroke-linecap="round" style="pointer-events:stroke"/>'); // 加宽的透明命中带，鼠标落在线段附近也能触发提示，不止是精确落在圆点上
       (s.values || []).forEach(function (v, i) {
         var p = pts[i];
         if (!p) return;
-        out.push('<circle cx="' + p[0] + '" cy="' + p[1] + '" r="2.6" fill="' + SURFACE + '" stroke="' + color + '" stroke-width="1.6">' + tip("", pick(s.name, lang) + " · x=" + fmtNum(spec.x && spec.x[i] != null ? spec.x[i] : xs[i], 0) + "：" + fmtNum(v, spec.digits)) + "</circle>");
+        var xVal = spec.x && spec.x[i] != null ? spec.x[i] : xs[i];
+        var xLabel = pick(spec.xLabel, lang) || "x";
+        out.push('<circle class="sdc-pt" cx="' + p[0] + '" cy="' + p[1] + '" r="2.6" fill="' + SURFACE + '" stroke="' + color + '" stroke-width="1.6" data-x="' + esc(fmtNum(xVal, 0)) + '" data-y="' + esc(fmtNum(v, spec.digits)) + '" data-s="' + esc(pick(s.name, lang)) + '" data-xl="' + esc(xLabel) + '">' + tip("", xLabel + "=" + fmtNum(xVal, 0) + " · " + pick(s.name, lang) + "：" + fmtNum(v, spec.digits)) + "</circle>");
+        out.push('<circle class="sdc-hit" cx="' + p[0] + '" cy="' + p[1] + '" r="9" fill="transparent" data-x="' + esc(fmtNum(xVal, 0)) + '" data-y="' + esc(fmtNum(v, spec.digits)) + '" data-s="' + esc(pick(s.name, lang)) + '" data-xl="' + esc(xLabel) + '">' + tip("", xLabel + "=" + fmtNum(xVal, 0) + " · " + pick(s.name, lang) + "：" + fmtNum(v, spec.digits)) + "</circle>"); // 扩大命中半径到9px，原来2.6px太小难悬停到
       });
     });
     legend(f, series.map(function (s, j) { return { name: s.name, color: s.color || PALETTE[j % PALETTE.length] }; }), f.pad.l, 50);
