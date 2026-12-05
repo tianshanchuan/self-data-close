@@ -41,7 +41,7 @@
 ### 步骤 4 · 精确 + MinHash 去重
 在哪：筛选站 → 「文本 MinHash 去重」；处理 FineWeb 时用终端把输入换掉：
 ```bash
-cd "."
+cd "<repo>"
 python3 projects/stage2-training-data/minhash_dedup.py \
   --input data/projects/<项目ID>/inputs/fineweb.jsonl --threshold 0.85
 ```

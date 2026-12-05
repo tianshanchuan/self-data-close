@@ -1,0 +1,5 @@
+# 云上（NVIDIA 24G / AMD 192G）额外需要的依赖，与本机 requirements-core.txt 一起装。
+# 实测通过后再冻结版本。
+bitsandbytes>=0.43        # QLoRA 4bit，仅 NVIDIA 需要；ROCm 上先跑 0.6B 冒烟确认可用
+flash-attn>=2.6           # 可选：序列 4096 + 全参 CPT 建议开；ROCm 兼容性未验证，装不上就退回 eager
+deepspeed>=0.15           # 可选：多卡全参 CPT 的 ZeRO-2/3

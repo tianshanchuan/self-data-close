@@ -1,0 +1,14 @@
+# 项目C（小说长程状态追踪）的独立 dbt 项目：与平台主 dbt（dbt/）、项目A（labs/pretrain/dbt）分开，
+# 小说表还没入湖时不影响其它项目的质量门禁。
+# 用法：cd labs/novel/dbt && dbt test --profiles-dir .                     全部断言
+#       dbt test --profiles-dir . --select "path:tests/s2"                 只跑某一组
+# 前置：python labs/novel/n_lake_sync.py 把 parquet/jsonl 同步进 iceberg.novel.*
+name: novel_lab
+version: "1.0"
+config-version: 2
+profile: novel_lab
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+log-path: "logs"

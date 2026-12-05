@@ -43,11 +43,11 @@
 检查点：窗口聚合有数、查询能正常停止。
 
 ### 步骤 7 · 编排调度
-打开 DolphinScheduler（`http://localhost:25333`，admin/dolphinscheduler123）：
+打开 DolphinScheduler（`http://localhost:25333`，账号见 `.env` 的 `DS_USER` / `DS_PASS`）：
 1. 新建项目；
 2. 建工作流，加 Shell 任务调用：
    ```bash
-   cd "."
+   cd "<repo>"
    python3 scripts/stream_produce.py --count 200
    ```
 3. 保存并上线，手动跑一次，在「编排调度」页查看实例状态。

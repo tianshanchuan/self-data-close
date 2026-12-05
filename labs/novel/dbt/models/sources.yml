@@ -1,0 +1,81 @@
+version: 2
+
+# 小说闭环的 Iceberg 表（labs/novel/n_lake_sync.py 写入）。
+# 这里放"列级"断言：非空、唯一、取值范围、枚举值；跨表、带业务口径的断言放 tests/s1 到 s3。
+sources:
+  - name: novel
+    database: iceberg
+    schema: novel
+    tables:
+      - name: books
+        description: "n2 的角色冻结清单：一本书一行，恰有一个 group"
+        columns:
+          - name: book_id
+            tests: [not_null, unique]
+          - name: book_group
+            tests:
+              - not_null
+              - accepted_values: {values: [A, B_train, B_dev, C_test, C_ood]}
+      - name: chapters
+        description: "n1~n4 的章节表（含 role / dup_flag / keep）"
+        columns:
+          - name: book_id
+            tests: [not_null]
+          - name: chapter_idx
+            tests: [not_null]
+          - name: role
+            tests:
+              - not_null
+              - accepted_values: {values: [train, val_block, buffer, dev, test, ood]}
+          - name: dup_flag
+            tests:
+              - accepted_values: {values: [none, book_dup, chapter_dup, leak_to_holdout]}
+      - name: segments
+        description: "n5 的事件段"
+        columns:
+          - name: seg_idx
+            tests: [not_null]
+          - name: n_tokens
+            tests: [{value_between: {min_value: 1}}]
+      - name: ledger
+        description: "n5 的因果状态账本：每条事实都带原文出处"
+        columns:
+          - name: fact_id
+            tests: [not_null, unique]
+          - name: entity_id
+            tests: [not_null]
+          - name: field
+            tests:
+              - accepted_values: {values: ["位置", "伤势生死", "持有", "关系"]}
+          - name: evidence_quote
+            tests: [not_null]
+      - name: entities
+        description: "n5 的实体表（含别名与未消解提及）"
+        columns:
+          - name: entity_id
+            tests: [not_null]
+          - name: type
+            tests:
+              - accepted_values: {values: [person, item, place]}
+      - name: events
+        description: "n5 的状态变化事件"
+      - name: sft_samples
+        description: "n7 的 SFT 样本（含陷阱题的格位）"
+        columns:
+          - name: sample_id
+            tests: [not_null, unique]
+          - name: split
+            tests:
+              - accepted_values: {values: [train, dev, test, ood]}
+          - name: kind
+            tests:
+              - accepted_values: {values: [change, noop, trap, general]}
+      - name: cells
+        description: "n7 的陷阱题格数（4 类状态 × 3 档距离）"
+      - name: cpt_mix
+        description: "n6 的打包清单（每个 .bin 一行）"
+        columns:
+          - name: name
+            tests: [not_null]
+          - name: n_tokens
+            tests: [{value_between: {min_value: 1}}]

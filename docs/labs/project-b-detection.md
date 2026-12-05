@@ -45,7 +45,7 @@ GROUP BY split;
 ### 步骤 5 · 预标注（YOLO 冒烟）
 清洗站 → 「YOLO 预标注」；对 COCO 图像用终端：
 ```bash
-cd "."
+cd "<repo>"
 python3 projects/pyspark-special/yolo_prelabel.py \
   --images data/projects/<项目ID>/artifacts/coco_dataset/images \
   --out data/projects/<项目ID>/artifacts/coco_prelabels.jsonl --smoke
