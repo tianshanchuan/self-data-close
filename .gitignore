@@ -15,11 +15,22 @@ streaming/flink/jobs/fl_test.sql
 # 模型权重与训练/评测产物
 *.pt
 runs/
-# Python 缓存
+# Python 缓存与测试缓存
 __pycache__/
 *.pyc
+.pytest_cache/
 # 脚本本地临时产物（ds 同步报告等）
 tmp/
+# 运行日志
+logs/
+# lab 运行产物：含小说原文（有版权）与训练权重，绝不上传
+labs/*/out/
+labs/*/out-*/
+*.bin
+*.parquet
+*.safetensors
+*.ckpt
+*.log
 # dbt 编译产物与日志
 dbt/target/
 dbt/logs/

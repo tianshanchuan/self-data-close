@@ -8,9 +8,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const L = (zh, en) => ({ zh, en });
+// 关键事项：事实 + 好坏判断 + 下一步，报告里逐条渲染。
+const KP = (point, meaning, suggestion) => ({ point, meaning, suggestion });
 
 // 结论规则一改就要升版本：已存的结论会按版本自动重建（server.js isStaleGeneric）
-const ENGINE = { fact: "rule", version: "2026-11j" };
+const ENGINE = { fact: "rule", version: "2026-12c" };
 const STAGE_TITLES = { collect: "01 采集与摄取", storage: "02 存储与湖仓", quality: "03 挖掘筛选", clean: "04 清洗与标注", dataset: "05 训练集构建", train: "06 训练", eval: "07 评测", sim: "08 仿真", loop: "09 监控回流" };
 
 function readJson(file) {
@@ -1971,6 +1973,888 @@ BUILDERS["grok.sweep"] = (art) => {
       y0: 0,
       y1: 1,
     })] : [],
+  };
+};
+
+// ── 小说长程状态追踪（CPT+SFT+DPO）────────────────────────────────
+// 三态命名（需用户确认）：CPT 已注入/尚未注入/训练不足；SFT 已学会/部分学会/训练不足；
+// DPO 已对齐/部分对齐/未改善；对比 闭环成立/部分成立/不成立。
+function novelRunName(run, fallback) {
+  return String((run && run.params && run.params.run_name) || fallback || "");
+}
+
+function novelCurve(art, ...rel) {
+  return readLines(path.join(art, ...rel), 100000).map((l) => {
+    try {
+      return JSON.parse(l);
+    } catch {
+      return null;
+    }
+  }).filter(Boolean);
+}
+
+// 曲线抽稀：点多时等距取样，保留首尾，避免 SVG 里几千个点
+function thinPoints(rows, maxPoints = 200) {
+  if (rows.length <= maxPoints) return rows;
+  const step = Math.ceil(rows.length / maxPoints);
+  const out = rows.filter((_, i) => i % step === 0);
+  if (out[out.length - 1] !== rows[rows.length - 1]) out.push(rows[rows.length - 1]);
+  return out;
+}
+
+BUILDERS["novel.cpt-train"] = (art, run) => {
+  const name = novelRunName(run, "r1");
+  const dir = path.join(art, "novel", "09_cpt", name);
+  const rows = novelCurve(dir, "train_curve.jsonl");
+  if (!rows.length) return null;
+  const cfg = readJson(path.join(dir, "config.json")) || {};
+  const probe = readJson(path.join(dir, "probe.json")) || {};
+  const evals = rows.filter((r) => r.val_novel_loss != null);
+  const first = evals[0], last = evals[evals.length - 1];
+  const tail = evals.slice(-3).map((r) => r.val_novel_loss);
+  const noRebound = tail.every((v, i) => i === 0 || v <= tail[i - 1]);
+  const down = last && first ? last.val_novel_loss < first.val_novel_loss : null;
+  const verdict = down === true && noRebound ? "已注入" : down === true ? "尚未注入" : "训练不足";
+  const shown = thinPoints(rows);
+  const xs = shown.map((r) => r.step);
+  const probeGain = evals.length >= 2 && evals[0].probe_acc != null && last.probe_acc != null
+    ? num(last.probe_acc - evals[0].probe_acc, 4) : null;
+  return {
+    verdict,
+    headline: L(
+      verdict === "已注入"
+        ? `CPT 已注入：留出块 val loss 从 ${num(first.val_novel_loss, 4)} 降到 ${num(last.val_novel_loss, 4)}，最后 3 次评估没有回升`
+        : verdict === "尚未注入"
+          ? `CPT 尚未注入：val loss 降到 ${num(last.val_novel_loss, 4)} 但最后几次评估仍在回升，像是过拟合或学习率过高`
+          : `训练不足：val loss 停在 ${num(last.val_novel_loss, 4)}，还没看到下降`,
+      verdict === "已注入"
+        ? `CPT injected: held-out val loss ${num(first.val_novel_loss, 4)} → ${num(last.val_novel_loss, 4)}, no rebound in the last 3 evals`
+        : verdict === "尚未注入"
+          ? `Not settled: val loss reached ${num(last.val_novel_loss, 4)} but rebounded in the last evals`
+          : `Undertrained: val loss stuck at ${num(last.val_novel_loss, 4)}`
+    ),
+    metrics: [
+      metric("判定", "Verdict", verdict, { display: verdict, good: verdict === "已注入" }),
+      metric("步数", "Steps", cfg.total_steps || null),
+      metric("首/末 val loss", "First/last val loss",
+        null, { display: `${num(first.val_novel_loss, 4)} → ${num(last.val_novel_loss, 4)}`, good: down === true }),
+      metric("best step", "Best step", probe.best_step),
+      metric("探针提升", "Probe gain", probeGain, { good: probeGain != null && probeGain >= 0.1 }),
+      metric("方式", "Mode", cfg.mode || "—", { display: cfg.mode || "—" }),
+    ],
+    interpretation: L(
+      `基座 ${cfg.model || "?"}，${cfg.mode === "lora" ? "LoRA" : "全参"}，窗口 ${cfg.ctx || "?"} token，每批 ${cfg.global_batch_seqs || "?"} 个窗口，共 ${cfg.total_steps || "?"} 步（${cfg.device || "?"}）。` +
+        "val_novel 是 A 组留出块，val_replay 是通用语料：前者降、后者不明显退化，才说明知识注入了而没有把通用能力冲掉。",
+      `Base ${cfg.model || "?"}, ${cfg.mode === "lora" ? "LoRA" : "full"}, ctx ${cfg.ctx || "?"}, ${cfg.total_steps || "?"} steps on ${cfg.device || "?"}. val_novel is the A-group held-out block; val_replay guards general ability.`
+    ),
+    caveats: [
+      L("val loss 下降不等于学会了状态追踪：CPT 的目标只是预测下一个字，可能只是熟悉了这个世界观的语言模式。真正的判断在 SFT 之后（B2 对 B1）。",
+        "Lower val loss does not mean state tracking was learned; the real test is B2 vs B1 after SFT."),
+      L("1 本书的 CPT 只有几十到一百多步，收不到可测的知识注入收益，这是实验结论的一部分，不算失败。",
+        "A single book gives only tens to ~100 steps; small gains are expected and are part of the result."),
+    ],
+    nextActions: verdict === "已注入"
+      ? [{ label: L("做 SFT（init=cpt）", "SFT on CPT"), jobId: "novel.sft", reason: L("在 CPT 权重上做 SFT，得到 B2", "Train B2 on the CPT weights") }]
+      : [{ label: L("调小每批窗口数", "Smaller batch"), jobId: "novel.cpt-train", reason: L("总步数少于 100 时学习率调度没有意义，把 global_batch_seqs 调小", "Fewer than 100 steps makes the LR schedule meaningless") }],
+    charts: xs.length ? [chart("loss", {
+      kind: "line",
+      title: L("CPT 损失", "CPT loss"),
+      sub: L(`val_novel ${num(first.val_novel_loss, 4)} → ${num(last.val_novel_loss, 4)}`, `val_novel ${num(first.val_novel_loss, 4)} → ${num(last.val_novel_loss, 4)}`),
+      x: xs,
+      xTicks: axisTicks(xs, []),
+      xLabel: L("step", "step"),
+      series: [
+        { name: L("train loss", "train loss"), values: shown.map((r) => num(r.train_loss, 4)) },
+        { name: L("val_novel", "val_novel"), values: shown.map((r) => num(r.val_novel_loss, 4)), color: "var(--chart-2)" },
+        { name: L("val_replay", "val_replay"), values: shown.map((r) => num(r.val_replay_loss, 4)), color: "var(--chart-4)" },
+      ],
+      digits: 3,
+      y0: 0,
+    })] : [],
+  };
+};
+
+BUILDERS["novel.sft"] = (art, run) => {
+  const name = novelRunName(run, "b1");
+  const dir = path.join(art, "novel", "10_sft", name);
+  const rows = novelCurve(dir, "train_curve.jsonl");
+  const cfg = readJson(path.join(dir, "config.json"));
+  if (!rows.length || !cfg) return null;
+  const devRows = rows.filter((r) => r.dev_field_acc != null);
+  const best = devRows.length ? Math.max(...devRows.map((r) => r.dev_field_acc)) : null;
+  const fmt = devRows.length && devRows[devRows.length - 1].dev_format_rate != null
+    ? devRows[devRows.length - 1].dev_format_rate : null;
+  const verdict = best == null ? "训练不足" : best >= 0.6 ? "已学会" : best >= 0.2 ? "部分学会" : "训练不足";
+  const shown = thinPoints(rows.filter((r) => r.loss != null));
+  const xs = shown.map((r) => r.step);
+  return {
+    verdict,
+    headline: L(
+      `${cfg.group || "?"} 的 SFT：开发集字段准确率最高 ${num(best, 3)}，格式合规率 ${fmt == null ? "—" : num(fmt, 2)}`,
+      `${cfg.group || "?"} SFT: best dev field accuracy ${num(best, 3)}, format rate ${fmt == null ? "—" : num(fmt, 2)}`
+    ),
+    metrics: [
+      metric("判定", "Verdict", verdict, { display: verdict, good: verdict === "已学会" }),
+      metric("组", "Group", cfg.group || "—", { display: cfg.group || "—" }),
+      metric("初始化", "Init", cfg.init || "—", { display: cfg.init === "cpt" ? "base→CPT" : "base" }),
+      metric("开发集字段准确率", "Dev field acc", num(best, 3), { good: best != null && best >= 0.6 }),
+      metric("格式合规率", "Format rate", num(fmt, 2)),
+      metric("步数", "Steps", cfg.steps || null),
+    ],
+    interpretation: L(
+      `只对补全部分算 loss（prompt 全部 -100），损失显式移位（logits[:, :-1] 对 labels[:, 1:]），开训前用真实批次检查 x[t]==y[t] 的比例低于 0.2。` +
+        `init=${cfg.init || "?"}，${cfg.epochs || "?"} 轮，LoRA r=${cfg.lora_r || "?"}，最大长度 ${cfg.max_len || "?"}。`,
+      `Loss only on the completion, explicitly shifted, with a leak check on real batches before training. init=${cfg.init || "?"}, ${cfg.epochs || "?"} epochs, LoRA r=${cfg.lora_r || "?"}.`
+    ),
+    caveats: [
+      L("开发集字段准确率的 0.6 / 0.2 两档是启发式分档，用来在卡片上给一个三态标签，不是论文阈值；正式结论要看 novel.compare 的配对区间。",
+        "The 0.6/0.2 cuts are heuristics for the three-state label, not thresholds from the spec; use novel.compare for the real conclusion."),
+      cfg.final ? L("这次跑了测试集（--final）。测试集只应在配置冻结后跑一次，跑过之后不能再改配方。",
+        "This run touched the test set (--final). It should only be run once after the config is frozen.")
+        : L("没跑测试集（不带 --final）：开发集数字只用于早停与选模型。",
+          "Test set untouched (no --final): dev numbers are only for early stopping."),
+    ],
+    nextActions: [{ label: L("做 on-policy DPO", "Run DPO"), jobId: "novel.dpo", reason: L("用 SFT 模型自己的错误样本配对", "Pair the model's own failures") }],
+    charts: xs.length ? [chart("loss", {
+      kind: "line",
+      title: L("SFT 训练损失", "SFT training loss"),
+      x: xs,
+      xTicks: axisTicks(xs, []),
+      xLabel: L("step", "step"),
+      series: [{ name: L("train loss", "train loss"), values: shown.map((r) => num(r.loss, 4)) }],
+      digits: 3,
+      y0: 0,
+    })] : [],
+  };
+};
+
+BUILDERS["novel.dpo"] = (art, run) => {
+  const name = novelRunName(run, "b3");
+  const dir = path.join(art, "novel", "11_dpo", name);
+  const rows = novelCurve(dir, "train_curve.jsonl");
+  const cfg = readJson(path.join(dir, "config.json"));
+  const qc = readJson(path.join(dir, "pair_qc.json"));
+  if (!cfg) return null;
+  const accs = rows.map((r) => r.acc).filter((v) => v != null);
+  const acc = accs.length ? accs[accs.length - 1] : null;
+  const margins = rows.map((r) => r.margin).filter((v) => v != null);
+  const rising = margins.length >= 2 && margins[margins.length - 1] > margins[0];
+  const verdict = !rows.length ? "训练不足" : rising && acc != null && acc >= 0.5 ? "已对齐" : "部分对齐";
+  const shown = thinPoints(rows);
+  const xs = shown.map((r) => r.step);
+  const pairs = cfg.pairs || 0;
+  const bad = qc && pairs ? Math.max(...["q_tie", "q_identical", "q_rm_flip", "q_len_only"].map((k) => (qc[k] || 0) / pairs)) : null;
+  return {
+    verdict: pairs === 0 ? "训练不足" : verdict,
+    headline: L(
+      pairs === 0
+        ? "没有生成任何偏好对：通过率区间内没有题，DPO 无数据可训"
+        : `DPO：${pairs} 对偏好对，margin ${margins.length ? num(margins[0], 3) + " → " + num(margins[margins.length - 1], 3) : "—"}，chosen 优于 rejected 的比例 ${num(acc, 3)}`,
+      pairs === 0
+        ? "No preference pairs were produced; DPO had nothing to train on"
+        : `DPO: ${pairs} pairs, margin ${margins.length ? num(margins[0], 3) + " → " + num(margins[margins.length - 1], 3) : "—"}, pairwise acc ${num(acc, 3)}`
+    ),
+    metrics: [
+      metric("判定", "Verdict", pairs === 0 ? "训练不足" : verdict, { display: pairs === 0 ? "训练不足" : verdict, good: verdict === "已对齐" && pairs > 0 }),
+      metric("偏好对", "Pairs", pairs),
+      metric("采样题数", "Prompts", cfg.prompts || null),
+      metric("chosen 优于 rejected", "Pairwise acc", num(acc, 3), { good: acc != null && acc >= 0.6 }),
+      metric("最大质检占比", "Max QC share", num(bad, 3), { good: bad == null || bad <= 0.1 }),
+      metric("步数", "Steps", cfg.steps || null),
+    ],
+    interpretation: L(
+      `每题采样 k=${cfg.k || "?"} 条（温度 ${cfg.temperature || "?"}、top_p ${cfg.top_p || "?"}），只保留通过率在 [${cfg.pass_lo || "?"}, ${cfg.pass_hi || "?"}] 的题；` +
+        `chosen 与 rejected 的长度差不超过 ${cfg.len_diff_max || "?"}，beta=${cfg.beta || "?"}，SFT 正则项 α=${cfg.pref_ftx || "?"}。` +
+        `reference 用关闭 adapter 的同一模型，所以学到的差别就是「状态对不对」，不是「像不像原著」。`,
+      `k=${cfg.k || "?"} samples per prompt, keep pass rate in [${cfg.pass_lo || "?"}, ${cfg.pass_hi || "?"}], length gap ≤ ${cfg.len_diff_max || "?"}. Reference is the same model with the adapter disabled.`
+    ),
+    caveats: [
+      L("chosen 优于 rejected 的比例只是训练集内的 pairwise 准确率，不等于对 B2 的胜率；胜率要看 novel.compare。",
+        "Pairwise accuracy here is on the training pairs, not the win rate against B2; see novel.compare."),
+      bad != null && bad > 0.1 ? L(`质检里有一类占比 ${num(bad, 2)} 超过 10%（q_tie/q_identical/q_rm_flip/q_len_only），配对质量有问题，先看 pair_qc.json。`,
+        `One QC category is above 10%; check pair_qc.json before trusting these pairs.`) : null,
+      L("训练裁判 J_train 与评测裁判 J_eval 必须是不同的模型，否则模型会针对检查器优化，评测分数虚高。",
+        "J_train and J_eval must be different models, otherwise the model optimizes against the checker."),
+    ].filter(Boolean),
+    nextActions: [{ label: L("做 B0~B3 对比", "Compare B0-B3"), jobId: "novel.compare", reason: L("分层报告 + 配对区间 + 通过门槛", "Layered report with paired CIs") }],
+    charts: xs.length ? [chart("margin", {
+      kind: "line",
+      title: L("DPO 奖励边际", "DPO reward margin"),
+      sub: L(`chosen 优于 rejected ${num(acc, 3)}`, `pairwise acc ${num(acc, 3)}`),
+      x: xs,
+      xTicks: axisTicks(xs, []),
+      xLabel: L("step", "step"),
+      series: [
+        { name: L("reward chosen", "reward chosen"), values: shown.map((r) => num(r.reward_chosen, 3)), color: "var(--chart-2)" },
+        { name: L("reward rejected", "reward rejected"), values: shown.map((r) => num(r.reward_rejected, 3)), color: "var(--chart-3)" },
+        { name: L("margin", "margin"), values: shown.map((r) => num(r.margin, 3)) },
+      ],
+      digits: 3,
+    })] : [],
+  };
+};
+
+BUILDERS["novel.compare"] = (art) => {
+  const rep = readJson(path.join(art, "novel", "12_eval", "report.json"));
+  if (!rep) return null;
+  const checks = rep.checks || [];
+  const judged = checks.filter((c) => c.passed !== null);
+  const passed = judged.filter((c) => c.passed).length;
+  const verdict = !judged.length ? "不成立" : passed === judged.length ? "闭环成立" : passed > 0 ? "部分成立" : "不成立";
+  const acc = rep.field_acc || {};
+  const groups = Object.keys(acc).sort();
+  // 分层热力图：4 类状态 × 3 档距离，取 B3（没有 B3 时取准确率最高的组）
+  const cells = (() => {
+    try {
+      const txt = fs.readFileSync(path.join(art, "novel", "12_eval", "cells.csv"), "utf8");
+      const lines = txt.trim().split("\n");
+      const head = lines[0].split(",");
+      return lines.slice(1).map((l) => {
+        const v = l.split(",");
+        const o = {};
+        head.forEach((h, i) => (o[h] = v[i]));
+        return o;
+      });
+    } catch {
+      return [];
+    }
+  })();
+  const pickGroup = groups.includes("B3") ? "B3" : groups[groups.length - 1];
+  const types = ["位置", "伤势", "持有", "关系"];
+  const dists = ["近", "中", "远"];
+  const hm = types.map((t) => dists.map((d) => {
+    const hit = cells.filter((c) => c.group === pickGroup && c.mode === "with_state" && c.cell_type === t && c.cell_dist === d);
+    return hit.length ? num(parseFloat(hit[0].field_acc), 3) : null;
+  }));
+  return {
+    verdict,
+    headline: L(
+      `通过门槛 ${passed}/${judged.length} 项达成；字段准确率 ${groups.map((g) => g + " " + num(acc[g], 3)).join("、")}`,
+      `${passed}/${judged.length} thresholds met; field accuracy ${groups.map((g) => g + " " + num(acc[g], 3)).join(", ")}`
+    ),
+    metrics: [
+      metric("判定", "Verdict", verdict, { display: verdict, good: verdict === "闭环成立" }),
+      ...groups.map((g) => metric(g + " 字段准确率", g + " field acc", num(acc[g], 3), { good: false })),
+      metric("题量不足的格子", "Thin cells", rep.thin_cells || 0, { good: (rep.thin_cells || 0) === 0 }),
+    ],
+    interpretation: L(
+      `配对 bootstrap ${rep.bootstrap || "?"} 次（种子 ${rep.seed || 0}），只统计 C 组测试书与跨体裁书。` +
+        `B2−B1 是 CPT 的净贡献，B3−B2 是 DPO 的净贡献；差值用同一道题配对重抽样，所以只反映方法差异，不含题目难度。`,
+      `Paired bootstrap (${rep.bootstrap || "?"} resamples, seed ${rep.seed || 0}) on the C test book only. B2−B1 is CPT's net effect, B3−B2 is DPO's.`
+    ),
+    caveats: [
+      rep.thin_cells ? L(`${rep.thin_cells} 个格子题量不足 ${rep.trap_per_cell || 30} 题，统计力不足，这些格子不能据此下结论。`,
+        `${rep.thin_cells} cells are under-powered; do not draw conclusions from them.`) : null,
+      L("字段准确率是程序判定的主指标；叙事一致率依赖裁判模型，裁判与人工的一致率不足 85% 时不进入结论。",
+        "Field accuracy is the primary, program-judged metric; narrative consistency only counts if the judge agrees with humans ≥85%."),
+      (rep.missing_groups || []).length ? L(`缺少对照组：${rep.missing_groups.join("、")}，相关门槛未判定。`,
+        `Missing groups: ${rep.missing_groups.join(", ")}.`) : null,
+    ].filter(Boolean),
+    nextActions: [{ label: L("按失败格子补数", "Refill weak cells"), jobId: "novel.loop", reason: L("回流只用开发书调参，测试书保持冻结", "Tune on dev only; keep the test book frozen") }],
+    charts: [
+      chart("acc", {
+        kind: "bar",
+        title: L("各组字段准确率", "Field accuracy by group"),
+        data: groups.map((g) => ({ label: L(g, g), v: num(acc[g], 3) })),
+        digits: 3,
+        max: 1,
+      }),
+      chart("cells", {
+        kind: "heatmap",
+        title: L(`${pickGroup} 的分层准确率（类型 × 距离）`, `${pickGroup} accuracy by type × distance`),
+        rows: types.map((t) => L(t, t)),
+        cols: dists.map((d) => L(d, d)),
+        values: hm,
+        max: 1,
+        digits: 2,
+      }),
+    ],
+  };
+};
+
+BUILDERS["novel.gate"] = (art) => {
+  const rep = readJson(path.join(art, "novel", "08_gate", "gate_report.json"));
+  if (!rep) return null;
+  const gates = rep.gates || [];
+  const failed = gates.filter((g) => !g.ok);
+  const thin = (gates.find((g) => g.id === "G6") || {}).detail || {};
+  return {
+    verdict: rep.ok ? "pass" : "fail",
+    headline: L(
+      rep.ok ? `七道门禁全部通过${thin.thin_count ? `（${thin.thin_count} 个格子题量不足，已标注统计力不足）` : ""}` : `门禁未通过：${failed.map((g) => g.id).join("、")}`,
+      rep.ok ? `All seven gates passed${thin.thin_count ? ` (${thin.thin_count} thin cells flagged)` : ""}` : `Gates failed: ${failed.map((g) => g.id).join(", ")}`
+    ),
+    metrics: gates.map((g) => metric(g.id, g.id, g.ok ? "通过" : "失败", { display: g.ok ? "通过" : "失败", good: g.ok })),
+    interpretation: L(
+      "G1 去污染、G2 因果性、G3 可答性、G4 书级隔离、G5 抽取质量、G6 题量、G7 指纹。任何一项失败，下游不能继续（硬门禁，退出码 1）。",
+      "G1 decontamination, G2 causality, G3 answerability, G4 book isolation, G5 extraction quality, G6 cell counts, G7 fingerprints. Any failure blocks downstream."
+    ),
+    caveats: [L("去污染的 n-gram 与阈值是起始值，必须在真实书上标定后冻结；模板化的测试书在 n=8 时正常书的覆盖率就有 0.6。",
+      "The decontamination n-gram and threshold are starting values and must be calibrated on real books.")],
+    nextActions: rep.ok
+      ? [{ label: L("开始 CPT", "Start CPT"), jobId: "novel.cpt-train", reason: L("门禁通过，先做持续预训练", "Gates passed; start CPT") }]
+      : [{ label: L("回到样本构建", "Back to SFT build"), jobId: "novel.sft-build", reason: L("门禁失败先修数据，不要绕过", "Fix the data; do not bypass the gate") }],
+    charts: [],
+  };
+};
+
+BUILDERS["novel.check"] = (art) => {
+  const dir = ["novel", "00_baseline"];
+  const base = readJson(pick(art, dir.concat("baseline.json"), ["00_baseline", "baseline.json"]));
+  if (!base) return null;
+  const sum = readJson(pick(art, dir.concat("summary.json"), ["00_baseline", "summary.json"]));
+  const books = base.books || [];
+  const env = base.env || {};
+  const cpt = base.tokenizer && base.tokenizer.chars_per_token;
+  const accs = books.map((b) => b.probe_acc).filter((x) => typeof x === "number" && isFinite(x));
+  const ppls = books.map((b) => b.base_ppl).filter((x) => typeof x === "number" && isFinite(x));
+  const maxAcc = accs.length ? Math.max.apply(null, accs) : null;
+  const avgPpl = ppls.length ? ppls.reduce((a, b) => a + b, 0) / ppls.length : null;
+  const memorized = accs.filter((a) => a > 0.9).length;
+  const ratioOk = typeof cpt === "number" && cpt >= 1.3 && cpt <= 1.6;
+  const loads = env.qwen3_loads === true;
+  const probes = readLines(pick(art, dir.concat("probes.jsonl"), ["00_baseline", "probes.jsonl"]), 100000).length;
+  const cmmlu = base.general && base.general.cmmlu_acc;
+  const warnings = (sum && sum.warnings) || [];
+  const expected = ((sum && sum.params && sum.params.probe_n) || 0) * books.length;
+  // --no-model 是显式「只验流程」：不能记成加载失败（那会让整条链误停），但也不能算通过
+  const noModel = !base.model && !loads && !accs.length && cmmlu == null;
+  const verdict = noModel ? "warn" : loads ? (ratioOk && !memorized ? "pass" : "warn") : "fail";
+  const accText = maxAcc == null ? "—" : String(num(maxAcc, 3));
+  const cptText = cpt == null ? "—" : String(num(cpt, 4));
+  const cmmluText = cmmlu == null ? "—" : String(num(cmmlu, 3));
+  const pplText = avgPpl == null ? "—" : String(num(avgPpl, 1));
+  const reason = noModel ? "未加载模型（--no-model），只校验了流程与分词器"
+    : !loads ? "基座加载失败" : !ratioOk ? "字/token 比超出 1.3~1.6" : memorized ? `${memorized} 本书探针答对率超过 0.9` : "门槛通过";
+  const sumEst = books.reduce((a, b) => a + (Number(b.est_tokens) || 0), 0);
+  const estText = sumEst ? Math.round(sumEst).toLocaleString("en-US") : "—";
+
+  const keyPoints = [
+    KP(
+      L(`动手前：只有 ${books.length} 本书和书单，字/token 比、token 预算、基座对每本书的熟悉度全是未知。动手后：字/token ${cptText}、合计约 ${estText} token、${ppls.length}/${books.length} 本有困惑度、${probes} 道探针、CMMLU ${cmmluText}。`,
+        `Before: ${books.length} books and a manifest, with chars/token, token budget and base familiarity all unknown. After: ${cptText} chars/token, about ${estText} tokens, perplexity on ${ppls.length}/${books.length} books, ${probes} probes, CMMLU ${cmmluText}.`),
+      L("这张卡片不产出训练数据，只产出「判断依据」：用本书正文实测字/token 比，逐本算基座困惑度，用 P9 提示词出探针并统计答对率，抽 CMMLU 子集做通用能力基线。它要解决的问题是——在动数据之前先知道这台机器跑不跑得动、这批书值不值得训。",
+        "This card produces no training data, only judgement inputs: a measured chars/token ratio, per-book base perplexity, P9 probes with accuracy, and a CMMLU subset as the general-ability reference. It answers whether the machine can run and whether these books are worth training on."),
+      L("目标是给后面每一张卡片一个可比的零点：没有它，CPT 的 val_novel_loss 降了不知道降得对不对，SFT 的字段准确率涨了也说不清涨的是不是基座本来就会。",
+        "The goal is a comparable zero point for every later card. Without it, a falling val_novel_loss has no reference and a rising field accuracy cannot be attributed.")
+    ),
+    KP(
+      L(`实测 ${books.length} 本书、${probes} 道探针；探针答案由 API 生成，只做格式校验。`, `Measured ${books.length} books and ${probes} probes; probe answers came from an API and passed format checks only.`),
+      L("这是样本规模与出题口径：数量够用；答案没有人工逐题核对，不能当金标。", "This is scale and provenance: the count is usable, but answers were not human-verified and are not gold labels."),
+      L("抽查探针的引文与答案；换书或改清洗规则后重跑卡片0。", "Spot-check quotes and answers; rerun card 0 after changing books or cleaning rules.")
+    ),
+    KP(
+      L(`字/token 比 ${cptText}，${ratioOk ? "在" : "不在"} 1.3~1.6 区间。`, `Chars per token ${cptText}, ${ratioOk ? "inside" : "outside"} the 1.3–1.6 range.`),
+      ratioOk ? L("好：在经验区间内，后面的 token 估算和窗口长度可信。", "Good: inside the empirical range, so token estimates and context sizing are trustworthy.")
+        : L("不好：超出区间，token 预算和窗口长度会偏，后续配比不可靠。", "Bad: outside the range, so token budgets and context sizing will be off."),
+      ratioOk ? L("沿用当前分词器和 ctx 设置。", "Keep the current tokenizer and context size.")
+        : L("换分词器或重测字/token 比，再定 ctx。", "Change tokenizer or remeasure chars/token before fixing ctx.")
+    ),
+    KP(
+      L(`最高探针答对率 ${accText}；${memorized ? `${memorized} 本书超过 0.9` : "没有书超过 0.9"}。`, `Highest probe accuracy ${accText}; ${memorized ? `${memorized} books above 0.9` : "no book above 0.9"}.`),
+      memorized ? L("不好：超过 0.9 说明基座很可能已背过这本书，CPT 学不到新东西。", "Bad: above 0.9 suggests the base already memorized the book, leaving little for CPT to learn.")
+        : maxAcc != null && maxAcc < 0.2 ? L("好：基座基本没命中，说明书里有可注入的新知识；低分不是做错。", "Good: the base rarely matched, so the book contains new knowledge; a low score is not a failure.")
+          : L("可接受：没有触发换书门槛，继续观察训练后的提升。", "Acceptable: no replace-the-book trigger; watch the improvement after training."),
+      memorized ? L("换掉这些书或调整书单，重跑卡片0后再继续。", "Replace these books or revise the book list, then rerun card 0.")
+        : L("保留这批书，继续卡片1；训练后用同一批探针测提升。", "Keep these books and continue to card 1; reuse the same probes after training.")
+    ),
+    KP(
+      L(`CMMLU 抽样答对率 ${cmmluText}，设备 ${env.device || "—"}，平均困惑度 ${pplText}。`, `CMMLU accuracy ${cmmluText}, device ${env.device || "—"}, mean perplexity ${pplText}.`),
+      cmmlu == null ? L("没有通用能力基线，无法判断训练后是否退化。", "No general-ability baseline, so later degradation cannot be judged.")
+        : L("这是对照基线：训练后 CMMLU 相对下降超过 2 个点才算问题；困惑度只在同一口径下可比。", "This is the reference: a post-training CMMLU drop over 2 points is a problem; perplexity is comparable only under the same setup."),
+      L("保留这份基线，CPT 后读同一份 CMMLU 子集与同一批探针做对照。", "Keep this baseline and compare against the same CMMLU subset and probes after CPT.")
+    ),
+  ];
+  if (expected > probes) keyPoints.push(
+    KP(
+      L(`原计划 ${expected} 道，程序校验保留 ${probes} 道，其余被丢弃。`, `Planned ${expected} probes; ${probes} survived validation and the rest were discarded.`),
+      L("这是程序校验丢弃不合格题，不是运行失败；但保留数偏少会削弱统计力。", "Invalid probes were rejected by validation, not a run failure; too few survivors weaken statistical power."),
+      L("换出题模型或升级提示词版本后重跑卡片0，提高合格率。", "Switch the probe model or bump the prompt version, then rerun card 0.")
+    )
+  );
+
+  return {
+    verdict,
+    headline: L(
+      `基座基线：${reason}；${probes} 道探针，最高答对率 ${accText}，CMMLU ${cmmluText}`,
+      `Base baseline: ${reason}; ${probes} probes, highest accuracy ${accText}, CMMLU ${cmmluText}`
+    ),
+    keyPoints,
+    metrics: [
+      metric("书数", "Books", books.length, { good: books.length > 0 }),
+      metric("探针数", "Probes", probes, { good: probes > 0 }),
+      metric("字/token", "Chars/token", cpt == null ? null : num(cpt, 4), { good: ratioOk }),
+      metric("最高探针答对率", "Max probe accuracy", maxAcc == null ? null : num(maxAcc, 3), { good: memorized === 0 }),
+      metric("CMMLU 答对率", "CMMLU accuracy", cmmlu == null ? null : num(cmmlu, 3)),
+      metric("平均困惑度", "Mean perplexity", avgPpl == null ? null : num(avgPpl, 1)),
+    ],
+    interpretation: L(
+      `卡片0在内存里复用卡片1的切章与清洗逻辑，再从清洗后的章节出题让基座作答，是训练前的门槛。${probes} 道探针覆盖 ${books.length} 本书，最高答对率 ${accText}；答对率按「答案是否出现在模型输出里」计算，0 分只说明没有命中，不等于模型完全不知道。CMMLU ${cmmluText} 是通用能力对照。${warnings.length ? `本轮有 ${warnings.length} 条告警，主要是原题没通过程序校验。` : ""}`,
+      `Card 0 reuses card 1's chapter split and cleaning in memory, generates probes from cleaned chapters, and asks the base model before any training. ${probes} probes cover ${books.length} books; highest accuracy ${accText}. Accuracy uses answer containment in the output, so 0 means no match, not zero knowledge. CMMLU ${cmmluText} is the general-ability reference. ${warnings.length ? `There are ${warnings.length} warnings, mainly probes rejected by validation.` : ""}`
+    ),
+    caveats: [
+      L("探针的问题与答案由探针模型 API 生成；程序只校验答案是原文子串、引文是章节子串、答案不在问题里，没有人工语义复核。", "Probe questions and answers come from an API; only substring/format checks were applied, with no human semantic review."),
+      L("换书、改书单或改清洗规则后必须重跑卡片0；旧探针不能和新语料直接比较。", "Rerun card 0 after changing books, the book list, or cleaning rules; old probes are not comparable."),
+    ],
+    nextActions: [{ label: L("采集与清洗", "Ingest and clean"), jobId: "novel.ingest", reason: memorized
+      ? L("有书已被背过，换书或调整书单后再清洗", "Some books are memorized; replace them before cleaning")
+      : L("基线合格，把同样的清洗结果写成 parquet", "Baseline is acceptable; materialize the same cleaning to parquet") }],
+    charts: [chart("probe-acc", {
+      kind: "bar",
+      title: L("各书探针答对率", "Probe accuracy by book"),
+      data: books.map((b) => ({ name: b.book_id, v: typeof b.probe_acc === "number" ? b.probe_acc : 0,
+        color: typeof b.probe_acc === "number" && b.probe_acc > 0.9 ? "var(--err)" : "var(--ok)" })),
+      digits: 3,
+      sub: L("超过 0.9 视为基座已背过", "Above 0.9 means the base may have memorized the book"),
+    })],
+  };
+};
+
+BUILDERS["novel.ingest"] = (art) => {
+  const sum = readJson(pick(art, ["novel", "01_raw", "summary.json"], ["01_raw", "summary.json"]));
+  if (!sum) return null;
+  const c = sum.counts || {};
+  const p = sum.params || {};
+  const warns = sum.warnings || [];
+  const changes = [];
+  warns.forEach((w) => {
+    const m = /^(\S+) 编码 .*?(\d+)→(\d+) 章$/.exec(w);
+    if (m) changes.push({ book: m[1], before: Number(m[2]), after: Number(m[3]) });
+  });
+  const minCh = typeof p.min_chapters === "number" ? p.min_chapters : 10;
+  const tooFew = changes.filter((x) => x.after < minCh);
+  const changed = changes.filter((x) => x.before !== x.after);
+  const kind = c.removed_by_kind || {};
+  const ad = kind.ad_line || 0;
+  const boiler = kind.boilerplate_line || 0;
+  const author = kind.author_note_chapter || 0;
+  const removed = c.removed || 0;
+  const chapters = c.chapters || 0;
+  const books = c.books || 0;
+  const before = changes.reduce((a, x) => a + x.before, 0);
+  const after = changes.reduce((a, x) => a + x.after, 0);
+  const changeText = changed.length ? changed.map((x) => `${x.book} ${x.before}→${x.after}`).join("、") : "各书章数未变";
+  const verdict = tooFew.length || !books || !chapters ? "fail" : "pass";
+
+  const keyPoints = [
+    KP(
+      L(`动手前：${books} 个 txt/epub 原文件，编码混杂，广告行、跨章样板行、作者的话都还夹在正文里，章号按原文件标题走。动手后：${chapters} 章统一成 parquet，删除 ${removed} 条记录（广告 ${ad}、样板 ${boiler}、作者话整章 ${author}），章号按清洗后重排并保留 orig_idx 回溯。`,
+        `Before: ${books} raw txt/epub files with mixed encodings, ads, cross-chapter boilerplate and author notes still inside the text. After: ${chapters} chapters in one parquet, ${removed} removals (${ad} ads, ${boiler} boilerplate, ${author} author-note chapters), renumbered with orig_idx kept.`),
+      L("这张卡片的策略是五步流水：编码自动探测解码 → 目录与正则双重判定切章 → 繁转简 → 三类规则删除（广告行按关键词加长度上限、样板行按跨章重复次数、作者话按关键词整章删）→ 章号重排。它解决的是「原始文件不能直接当训练语料」：不处理的话，模型会把广告当正文、把求票当情节。",
+        "The strategy is a five-step pipeline: detect and decode, split chapters by both table of contents and regex, convert traditional to simplified, delete three classes of noise (ads by keyword plus length, boilerplate by cross-chapter repetition, whole author-note chapters), then renumber. It fixes the fact that raw files cannot serve as training text: otherwise the model learns ads as prose."),
+      L("目标是产出一章一正文、章号连续、可直接切 token 的底稿，并让每一条删除都能复核——删错了能回滚，删多了能定位到哪本书哪一章。",
+        "The goal is a clean one-chapter-one-body draft with continuous numbering that can be tokenized directly, with every removal auditable so a bad rule can be rolled back or localized.")
+    ),
+    KP(
+      L(`读取 ${books} 本书，清洗后 ${chapters} 章；每本都达到最低章数 ${minCh}。`, `Read ${books} books and kept ${chapters} chapters; every book meets the minimum of ${minCh} chapters.`),
+      tooFew.length ? L("不好：有书低于章数门槛，留出块会挤到开头或结尾。", "Bad: some books are below the chapter minimum, so holdout blocks would be squeezed.")
+        : L("好：每本章数够切留出块，可以进入下一步。", "Good: every book has enough chapters for holdout blocks."),
+      L("继续卡片3做角色分配与留出；如果章数异常先回原书检查切章规则。", "Continue to card 3 for role assignment; if chapter counts look wrong, revisit the split rules.")
+    ),
+    KP(
+      L(`删除 ${removed} 条记录：广告行 ${ad}、样板行 ${boiler}、作者话整章 ${author}。`, `Removed ${removed} records: ${ad} ad lines, ${boiler} boilerplate lines, ${author} author-note chapters.`),
+      L("数量本身不是质量分：行级删除和整章删除口径不同，要看删掉的内容是否真是广告/样板。", "Counts are not a quality score: line and chapter deletions differ; check what was actually removed."),
+      L("抽样看 removed.jsonl；若误删正文，调卡片1的关键词或长度参数后重跑。", "Sample removed.jsonl; if real text was removed, tune card 1 keywords/lengths and rerun.")
+    ),
+    KP(
+      L(`${changeText}。被删内容逐条记在 removed.jsonl。`, `${changeText}. Every deletion is recorded in removed.jsonl.`),
+      L("章数减少通常来自作者话整章被删；章号按清洗后重排，与卡片0探针的 chapter_idx 同口径。", "Chapter drops usually mean an author-note chapter was removed; indices are renumbered, matching card 0 probes."),
+      L("冻结这版清洗产物；改规则后卡片0~3都要重跑，旧版本不能混着比。", "Freeze this cleaned version; rerun cards 0–3 after rule changes and never mix versions.")
+    ),
+    KP(
+      L(`繁简转换 ${p.skip_s2t ? "已跳过" : "t2s"}；本次清洗规则已写入 summary.json，可复现。`, `Simplified-Chinese conversion ${p.skip_s2t ? "skipped" : "t2s"}; the rules are recorded in summary.json and reproducible.`),
+      p.skip_s2t ? L("注意：跳过繁简转换会让繁体书与简体书混用，影响后续去重和分词。", "Note: skipping t2s mixes traditional and simplified text, affecting dedupe and tokenization.")
+        : L("好：繁简统一，规则可复现，便于后续对照实验。", "Good: text is normalized and rules are reproducible for controlled comparisons."),
+      L("保持这组参数不变，直到本轮实验结束。", "Keep these parameters fixed until this experiment cycle ends.")
+    ),
+  ];
+
+  return {
+    verdict,
+    headline: L(
+      `${books} 本书清洗出 ${chapters} 章，删除 ${removed} 条（作者话整章 ${author}）`,
+      `${books} books cleaned into ${chapters} chapters, ${removed} removals (${author} author-note chapters)`
+    ),
+    keyPoints,
+    metrics: [
+      metric("书数", "Books", books, { good: books > 0 }),
+      metric("章数", "Chapters", chapters, { good: chapters > 0 }),
+      metric("删除记录", "Removals", removed),
+      metric("广告行", "Ad lines", ad),
+      metric("样板行", "Boilerplate lines", boiler),
+      metric("作者话整章", "Author-note chapters", author),
+      metric("章数变化前", "Chapters before", before || null),
+      metric("章数变化后", "Chapters after", after || null),
+    ],
+    interpretation: L(
+      `卡片1把原书切成 ${chapters} 章，写出 chapters.parquet 与 removed.jsonl。删除 ${removed} 条记录中，广告行 ${ad}、样板行 ${boiler}、作者话整章 ${author}；${changeText}。这些章节是后续留出块、去重、账本抽取和卡片0探针的共同底稿，所以清洗规则改动会影响全流程，必须冻结版本。`,
+      `Card 1 split the books into ${chapters} chapters and wrote chapters.parquet plus removed.jsonl. Of ${removed} removals, ${ad} were ad lines, ${boiler} boilerplate lines and ${author} author-note chapters; ${changeText}. These chapters feed holdout, dedupe, ledger extraction and card 0 probes, so changing the rules changes the whole pipeline and requires a frozen version.`
+    ),
+    caveats: [
+      L("删除记录数不是质量分：广告行与样板行按行删，作者话按整章删，口径不同；要看 removed.jsonl 抽样。", "Removal counts are not a quality score: lines and whole chapters are different units; inspect removed.jsonl samples."),
+      L("与历史版本比较前先确认清洗规则一致；参数不同时章数和 sha256 会变，不能直接对比。", "Confirm the rules match before comparing with older versions; different parameters change chapter counts and sha256."),
+    ],
+    nextActions: [{ label: L("角色分配与留出块", "Assign roles and holdout"), jobId: "novel.holdout", reason: L("冻结清洗版本后，按 group 分配章角色并切 CPT 留出块", "Freeze the cleaned version, assign chapter roles and cut CPT holdout blocks") }],
+    charts: [chart("removed", {
+      kind: "bar",
+      title: L("删除记录构成", "Removals by kind"),
+      data: [
+        { name: "广告行", v: ad, color: "var(--muted)" },
+        { name: "样板行", v: boiler, color: "var(--muted)" },
+        { name: "作者话整章", v: author, color: "var(--muted)" },
+      ],
+    })],
+  };
+};
+
+BUILDERS["novel.replay"] = (art) => {
+  const dir = ["novel", "00_replay"];
+  const sum = readJson(pick(art, dir.concat("summary.json"), ["00_replay", "summary.json"]));
+  if (!sum) return null;
+  const rep = readJson(pick(art, dir.concat("report.json"), ["00_replay", "report.json"])) || {};
+  const c = sum.counts || {};
+  const p = sum.params || {};
+  const warns = sum.warnings || [];
+  const fz = (v) => (typeof v === "number" && isFinite(v) ? v.toLocaleString("en-US") : "—");
+
+  const lines = c.lines || 0;
+  const chars = c.chars || 0;
+  const estTokens = c.est_tokens || 0;
+  const wikiChars = rep.wiki_chars || 0;
+  const skyChars = rep.skypile_chars || 0;
+  const wantRatio = typeof rep.requested_skypile_ratio === "number" ? rep.requested_skypile_ratio : (typeof p.skypile_ratio === "number" ? p.skypile_ratio : 0);
+  const gotRatio = typeof rep.achieved_skypile_ratio === "number" ? rep.achieved_skypile_ratio : (typeof c.achieved_skypile_ratio === "number" ? c.achieved_skypile_ratio : 0);
+  const targetChars = rep.target_chars || p.target_chars || 0;
+  const need = rep.need || {};
+  const needTokens = need.need_replay_tokens || 0;
+  const gap = needTokens ? needTokens - estTokens : 0;
+  const hasSky = skyChars > 0;   // 传了文件但一个字都没取到，仍按纯维基打底说
+  const ratioDrift = Math.abs(gotRatio - wantRatio);
+  const shortTokens = needTokens > 0 && estTokens < needTokens;
+  const verdict = shortTokens || ratioDrift > 0.01 ? "warn" : "pass";
+
+  const keyPoints = [
+    KP(
+      L(`${lines} 行、${fz(chars)} 字，约 ${fz(estTokens)} token；来源是${hasSky ? "维基打底 + SkyPile" : "维基打底"}。`, `${lines} lines, ${fz(chars)} chars, about ${fz(estTokens)} tokens; source: ${hasSky ? "Wikipedia base + SkyPile" : "Wikipedia base only"}.`),
+      L("replay 只负责「别把通用中文忘掉」，不负责教新知识，所以来源要通用、干净、非小说。", "Replay only prevents forgetting general Chinese; it does not teach new knowledge, so sources must be general, clean and non-fiction."),
+      L("不要用模型自己生成 replay：那等于拿模型的输出再喂回去（自我蒸馏），防遗忘效果反而更差。", "Never let a model generate replay text: feeding its own output back is self-distillation and weakens the anti-forgetting effect.")
+    ),
+    KP(
+      L(`SkyPile 实际占比 ${(gotRatio * 100).toFixed(1)}%，请求 ${(wantRatio * 100).toFixed(0)}%。`, `SkyPile actual share ${(gotRatio * 100).toFixed(1)}% vs requested ${(wantRatio * 100).toFixed(0)}%.`),
+      L(`推荐 10%~20%：纯维基文体单一（百科腔），掺一部分网页文本更接近预训练时的语料分布。偏差超过 1 个点说明 SkyPile 被截断或不足。`, "10–20% is the recommended band: Wikipedia alone is one register (encyclopedic), while a web-text share is closer to the pretraining mix. A drift over 1 point means SkyPile was truncated or insufficient."),
+      L("偏差大就把 SkyPile 文件补全，或把占比调回 0 走纯维基打底，不要留着名义 15% 实际 6%。", "If the drift is large, complete the SkyPile file or set the ratio back to 0 for a pure Wikipedia base; do not keep a nominal 15% that is actually 6%.")
+    ),
+    KP(
+      needTokens
+        ? L(`8:2 不循环需要 ${fz(needTokens)} token，当前 ${fz(estTokens)} token${shortTokens ? `，缺 ${fz(gap)}` : "，够用"}。`, `Non-cycling 8:2 needs ${fz(needTokens)} tokens; current ${fz(estTokens)}${shortTokens ? `, short by ${fz(gap)}` : ", sufficient"}.`)
+        : L("没传 --chapters/--manifest，未估算 8:2 需要多少 token。", "No --chapters/--manifest passed, so the 8:2 token requirement was not estimated."),
+      shortTokens
+        ? L("不够时 n6 会循环复用同一批 replay，replay_cycles>0，等于给 replay 变相加权，防遗忘的样本会重复出现。", "When short, n6 cycles the same replay lines (replay_cycles>0), effectively up-weighting them and repeating the same anti-forgetting samples.")
+        : L("够用时每个 batch 的 replay 都不重复，配比才和名义值一致。", "When sufficient, every batch gets fresh replay text, so the actual mix matches the nominal ratio."),
+      L("不够就把目标字数调大后重跑（3.8M 字 ≈ 280 万 token），不要靠调低 --target-chars 硬过。", "If short, raise the target chars and rerun (3.8M chars ≈ 2.8M tokens); do not lower --target-chars just to pass.")
+    ),
+    KP(
+      L(`写出 replay.txt 并复制到 inputs/novel/replay.txt${rep.published_to ? "（已发布）" : ""}；行序已打散。`, `Wrote replay.txt and copied it to inputs/novel/replay.txt${rep.published_to ? " (published)" : ""}; lines were shuffled.`),
+      L("必须打散：n6 取最后 5% 行做 val_replay，按来源堆叠会让验证集只剩一种文体。", "Shuffling is mandatory: n6 takes the last 5% of lines as val_replay, and stacked sources would leave the validation set with a single register."),
+      L("下一步「CPT 配比与打包」默认读 inputs/novel/replay.txt，不用再改路径。", "The next card (CPT mixing) reads inputs/novel/replay.txt by default; no path change needed.")
+    ),
+  ];
+
+  return {
+    verdict,
+    headline: L(
+      `replay 语料 ${fz(chars)} 字 ≈ ${fz(estTokens)} token，SkyPile 占 ${(gotRatio * 100).toFixed(1)}%`,
+      `Replay corpus ${fz(chars)} chars ≈ ${fz(estTokens)} tokens, SkyPile share ${(gotRatio * 100).toFixed(1)}%`
+    ),
+    keyPoints,
+    metrics: [
+      metric("行数", "Lines", lines, { display: fz(lines), good: lines > 0 }),
+      metric("字数", "Chars", chars, { display: fz(chars), good: chars > 0 }),
+      metric("估算 token", "Est. tokens", estTokens, { display: fz(estTokens), good: estTokens > 0 }),
+      metric("维基字数", "Wikipedia chars", wikiChars, { display: fz(wikiChars) }),
+      metric("SkyPile 字数", "SkyPile chars", skyChars, { display: fz(skyChars) }),
+      metric("SkyPile 实际占比", "SkyPile share", num(gotRatio * 100, 1), { unit: "%", display: `${(gotRatio * 100).toFixed(1)}%（请求 ${(wantRatio * 100).toFixed(0)}%）`, good: ratioDrift <= 0.01 }),
+      metric("目标字数", "Target chars", targetChars, { display: fz(targetChars) }),
+      metric("8:2 需要 token", "Tokens for 8:2", needTokens || null, { display: needTokens ? fz(needTokens) : "未估算", good: needTokens ? !shortTokens : undefined }),
+    ],
+    interpretation: L(
+      `这张卡片把通用中文语料准备好，供 CPT 在每个 batch 内按 8:2 混入。本次来源${hasSky ? `是维基打底 + SkyPile（请求 ${(wantRatio * 100).toFixed(0)}%）` : "是纯维基打底"}，清洗掉空行、过短片段、参考/外部链接等维基结构行与重复段落后，得到 ${lines} 行 / ${fz(chars)} 字 / 约 ${fz(estTokens)} token，SkyPile 实际占 ${(gotRatio * 100).toFixed(1)}%。${needTokens ? (shortTokens ? `按 A 组训练窗口算，8:2 不循环需要 ${fz(needTokens)} token，当前缺 ${fz(gap)}，n6 会循环复用，replay_cycles 会大于 0。` : `按 A 组训练窗口算，8:2 不循环需要 ${fz(needTokens)} token，当前够用。`) : "本次没有传章节表，无法估算 8:2 的 token 需求。"}`,
+      `This card prepares general Chinese text that CPT mixes in at 8:2 per batch. The source here was ${hasSky ? `a Wikipedia base plus SkyPile (requested ${(wantRatio * 100).toFixed(0)}%)` : "a Wikipedia base only"}. After dropping empty lines, very short fragments, wiki structural lines and duplicates, the corpus holds ${lines} lines / ${fz(chars)} chars / about ${fz(estTokens)} tokens, with SkyPile at ${(gotRatio * 100).toFixed(1)}%. ${needTokens ? (shortTokens ? `Based on A-group training windows, a non-cycling 8:2 mix needs ${fz(needTokens)} tokens; ${fz(gap)} are missing, so n6 will cycle replay and replay_cycles will exceed 0.` : `Based on A-group training windows, a non-cycling 8:2 mix needs ${fz(needTokens)} tokens, which is satisfied.`) : "No chapter table was passed, so the 8:2 token requirement could not be estimated."}`
+    ),
+    caveats: [
+      L("字数换算成 token 用的是实测字/token 比（默认 1.3593）；换基座或换语言时这个比会变，token 数只是估算。", "Chars-to-token uses a measured ratio (1.3593 by default); a different base model or language changes it, so token counts are estimates."),
+      L("SkyPile 是网页文本，清洗只做了长度与去重，没做质量分；如果它混进低质内容，CPT 的通用能力反而会掉，CMMLU 掉幅要盯住。", "SkyPile is web text and was only length-filtered and deduplicated, not quality-scored; low-quality content can hurt general ability, so watch the CMMLU drop."),
+      warns.length ? L(`本次有 ${warns.length} 条告警，逐条看 review.md 的告警段。`, `${warns.length} warning(s) were raised; see the warnings section of review.md.`) : L("本次没有告警。", "No warnings this run."),
+    ],
+    nextActions: [{ label: L("CPT 配比与打包", "CPT mixing and packing"), jobId: "novel.cpt-mix", reason: L("replay 就位后按 8:2 混进 CPT 窗口打包", "With replay ready, mix it into CPT windows at 8:2") }],
+    charts: [chart("replay", {
+      kind: "bar",
+      title: L("语料构成与需求", "Corpus composition and demand"),
+      data: [
+        { name: "维基字数", v: wikiChars, color: "var(--accent)" },
+        { name: "SkyPile 字数", v: skyChars, color: "var(--muted)" },
+      ],
+    })],
+  };
+};
+
+BUILDERS["novel.holdout"] = (art) => {
+  const dir = ["novel", "02_holdout"];
+  const sum = readJson(pick(art, dir.concat("summary.json"), ["02_holdout", "summary.json"]));
+  if (!sum) return null;
+  const man = readJson(pick(art, dir.concat("split_manifest.json"), ["02_holdout", "split_manifest.json"]));
+  const c = sum.counts || {};
+  const roles = c.roles || {};
+  const p = sum.params || {};
+  const books = c.books || 0;
+  const total = Object.keys(roles).reduce((a, k) => a + (Number(roles[k]) || 0), 0);
+  const aBooks = man && Array.isArray(man.books) ? man.books.filter((b) => b.group === "A") : [];
+  const expectVal = aBooks.length * (p.val_blocks || 0) * (p.block_chapters || 0);
+  const expectBuf = aBooks.length * (p.val_blocks || 0) * (p.buffer || 0) * 2;
+  const val = roles.val_block || 0;
+  const buf = roles.buffer || 0;
+  const ok = books > 0 && total > 0 && (!expectVal || val === expectVal) && (!expectBuf || buf === expectBuf)
+    && roles.train > 0 && roles.dev > 0 && roles.test > 0 && roles.ood > 0;
+  const sha = man && man.sha256 ? String(man.sha256).slice(0, 16) + "…" : "—";
+  const paramText = `${p.val_blocks}/${p.block_chapters}/${p.buffer}`;
+  const roleText = ["train", "dev", "test", "ood", "val_block", "buffer"]
+    .map((k) => `${k}=${roles[k] || 0}`).join(" · ");
+
+  const keyPoints = [
+    KP(
+      L(`动手前：${total} 章没有任何 role 标签，训练能读什么、评测才读什么，全靠下游脚本自己挑。动手后：${roleText}，A 组留出 ${val} 章加 ${buf} 章缓冲，manifest ${sha}。`,
+        `Before: ${total} chapters with no role labels, leaving every downstream script to pick its own split. After: ${roleText}, with ${val} holdout and ${buf} buffer chapters in group A, manifest ${sha}.`),
+      L("策略是按 books.csv 的 group 定角色：A 组（要拿去训练的书）用 sha256(book_id) 播种，在全书后段取互不相邻的连续块做 val_block，两侧各留 buffer；B/C 组整本归一个角色。它解决的是「同一本书的相邻章几乎同文」——随机划分会让验证集直接看到训练集旁边的章，val loss 虚低，看上去泛化很好，其实是看过答案。",
+        "The strategy assigns roles from the books.csv group. A-group books use sha256(book_id) to pick non-adjacent contiguous blocks as val_block with a buffer on each side; B/C books are held out whole. It addresses the fact that adjacent chapters of one book are nearly identical: random splitting lets validation see the neighbours of training chapters, deflating val loss and faking generalisation."),
+      L("目标是让训练集与评测集在物理上不重叠，并且划分可复现——块位置只由书号和参数决定，同一份书单重跑一定落在同一处，今天的结果才能和下周的比。",
+        "The goal is a physically disjoint train/eval boundary that is reproducible: block positions depend only on book ids and parameters, so reruns land identically and today's numbers stay comparable.")
+    ),
+    KP(
+      L(`${books} 本书、${total} 章完成角色分配：${roleText}。`, `${books} books and ${total} chapters assigned: ${roleText}.`),
+      ok ? L("好：B/C 组按 group 一一对应，A 组额外留出 val_block 与 buffer，训练池没有混入验证章。", "Good: B/C groups map one-to-one from group; A books add val_block and buffer, so holdout chapters stay out of training.")
+        : L("不好：角色数量与预期不符，或某组没有章，后续切分不可用。", "Bad: role counts deviate from expectations or a group has no chapters; the split is unusable."),
+      L("冻结这份 split_manifest.json；后续去重、配比、训练都按同一份角色跑。", "Freeze this split_manifest.json; dedupe, mixing and training must use the same roles.")
+    ),
+    KP(
+      L("六个角色各管一段：train 训练、val_block 训练中选点、buffer 隔断上下文、dev 早停、test 最终报数、ood 测泛化。",
+        "Six roles, six jobs: train for training, val_block for checkpoint selection, buffer for context isolation, dev for early stopping, test for the final number, ood for generalisation."),
+      L("A 组书切块留出：同分布、每 0.1 个 eval 点都要算，用于训练过程选点，所以块要小（2 章）且两侧各留 1 章 buffer——n6 把整本书拼成连续流切窗口，相邻章共享场景，不隔开 val loss 会虚低。B/C 组整本留出：同书人物设定文风高度自相关，同书只要有章在训练集，分数就偏高，要测没见过的书只能整本切；dev 反复用于决策所以不能当测试集，test 只在最后跑一次，ood 换作者换题材。",
+        "A-group books get block holdout: same distribution, evaluated at every checkpoint, hence small blocks (2 chapters) with a 1-chapter buffer on each side - n6 concatenates a whole book into one stream before windowing, so adjacent chapters share scenes and leak context into val loss. B/C books are held out whole: characters, setting and style are strongly autocorrelated within a book, so any chapter left in training inflates the score; only a whole-book holdout measures an unseen book. dev is reused for decisions so it cannot serve as test, test runs once at the end, ood switches author and subject."),
+      L("衡量口径：CPT 只看 val_novel_loss（预测下一个词），SFT/DPO 只看状态表字段准确率（程序比对），最终看 test 的 field_acc；没有主观的「写得好不好」。报告里的「七本书分别进哪个阶段」「怎么切块」「每个阶段唯一的衡量方式」三节列了书、章号与指标。",
+        "Measurement: CPT uses val_novel_loss (next-token prediction) only, SFT/DPO use state-field accuracy (programmatic comparison), and the final number is test field_acc; there is no subjective writing-quality score. The report's three sections list books, chapter numbers and metrics.")
+    ),
+    KP(
+      L(`A 组留出块：${p.val_blocks || "—"} 块 × ${p.block_chapters || "—"} 章，两侧各缓冲 ${p.buffer == null ? "—" : p.buffer} 章；实际 val_block=${val}、buffer=${buf}。`, `A-group holdout: ${p.val_blocks || "—"} blocks x ${p.block_chapters || "—"} chapters, buffer ${p.buffer == null ? "—" : p.buffer}; actual val_block=${val}, buffer=${buf}.`),
+      val === expectVal && buf === expectBuf ? L("好：实际数量与参数算出的期望一致，块位置由 sha256(book_id) 确定性选出。", "Good: actual counts match the parameters; block positions are deterministic from sha256(book_id).")
+        : L(`不好：期望 val_block=${expectVal}、buffer=${expectBuf}，实际不符。`, `Bad: expected val_block=${expectVal}, buffer=${expectBuf}; actual counts differ.`),
+      L("CPT 评估只看 val_block；buffer 不进训练也不当验证集。改参数后重跑卡片3。", "CPT evaluates only val_block; buffer is neither training nor validation. Rerun card 3 after parameter changes.")
+    ),
+    KP(
+      L(`manifest sha256=${sha}，参数 ${paramText}。`, `manifest sha256=${sha}, params ${paramText}.`),
+      L("这是版本指纹：换书单、改清洗规则或改留出参数都会变，旧实验不能和新版本直接比。", "This is the version fingerprint: changing books, cleaning or holdout parameters changes it, making old experiments incomparable."),
+      L("把 sha256 记进实验记录；报告里引用它而不是只写日期。", "Record the sha256 in experiment notes and cite it instead of the date.")
+    ),
+  ];
+
+  return {
+    verdict: ok ? "pass" : "warn",
+    headline: L(
+      `角色分配完成：${books} 本书 ${total} 章，A 组留出 ${val} 章 / 缓冲 ${buf} 章，manifest ${sha}`,
+      `Roles assigned: ${books} books, ${total} chapters; A-group holdout ${val} / buffer ${buf}, manifest ${sha}`
+    ),
+    keyPoints,
+    metrics: [
+      metric("书数", "Books", books, { good: books > 0 }),
+      metric("章数", "Chapters", total, { good: total > 0 }),
+      metric("train", "Train", roles.train || 0),
+      metric("dev", "Dev", roles.dev || 0),
+      metric("test", "Test", roles.test || 0),
+      metric("ood", "OOD", roles.ood || 0),
+      metric("val_block", "Val block", val, { good: val === expectVal }),
+      metric("buffer", "Buffer", buf, { good: buf === expectBuf }),
+    ],
+    interpretation: L(
+      `卡片3按 books.csv 的 group 定角色：B_train=train、B_dev=dev、C_test=test、C_ood=ood。A 组两本书用 sha256(book_id) 确定性选后段连续块做 val_block，块两侧各留 buffer，两者都不进训练。最终 ${roleText}。留出块位置只取决于书号、章数和参数，所以同一输入重跑结果不变。`,
+      `Card 3 assigns roles from books.csv groups: B_train=train, B_dev=dev, C_test=test, C_ood=ood. For A books, deterministic sha256(book_id) selects late contiguous val_block chapters with buffer on both sides; neither enters training. Final counts: ${roleText}. Block positions depend only on book id, chapter count and parameters, so reruns are stable.`
+    ),
+    caveats: [
+      L("留出块建立在清洗后的章节上；卡片1规则或章数一变，manifest 的 sha256 和章号都会变。", "Holdout is built on cleaned chapters; changing card 1 rules or chapter counts changes the manifest sha256 and indices."),
+      L("书级隔离只保证不同书不混；同一本书内部的近重复要在卡片4处理。", "Book-level isolation prevents cross-book leakage; near-duplicates within a book are handled at card 4."),
+    ],
+    nextActions: [{ label: L("三层去重", "Three-level dedupe"), jobId: "novel.dedup", reason: L("冻结 manifest 后做训练池对留出集的近重复剔除", "With the manifest frozen, remove near-duplicates between training and holdout") }],
+    charts: [chart("roles", {
+      kind: "bar",
+      title: L("各角色章数", "Chapters by role"),
+      data: ["train", "dev", "test", "ood", "val_block", "buffer"].map((k) => ({ name: k, v: roles[k] || 0, color: "var(--muted)" })),
+    })],
+  };
+};
+
+BUILDERS["novel.dedup"] = (art) => {
+  const dir = ["novel", "03_dedup"];
+  const sum = readJson(pick(art, dir.concat("summary.json"), ["03_dedup", "summary.json"]));
+  if (!sum) return null;
+  const rep = readJson(pick(art, dir.concat("report.json"), ["03_dedup", "report.json"])) || {};
+  const c = sum.counts || {};
+  const th = rep.thresholds || {};
+  const rate = rep.removal_rate_by_book || {};
+  const needs = rep.needs_review || [];
+  const byKind = c.by_kind || rep.removed_by_kind || {};
+  const chapters = c.chapters || 0;
+  const flagged = c.flagged || 0;
+  const pct = chapters ? flagged / chapters : 0;
+  const dup = byKind.chapter_dup || 0;
+  const leak = byKind.leak_to_holdout || 0;
+  const bookDup = byKind.book_dup || 0;
+  const rateRows = Object.keys(rate).map((b) => ({ book: b, r: Number(rate[b]) || 0 })).sort((a, b) => b.r - a.r);
+  const worst = rateRows[0];
+  const verdict = needs.length ? "warn" : "pass";
+  const pctText = `${num(pct * 100, 1)}%`;
+
+  return {
+    verdict,
+    headline: L(
+      `三层去重标记 ${flagged} 章（${pctText}）：章级重复 ${dup}、泄漏 ${leak}、整书重复 ${bookDup}`,
+      `Three-tier dedup flagged ${flagged} chapters (${pctText}): ${dup} chapter duplicates, ${leak} leaks, ${bookDup} book duplicates`
+    ),
+    keyPoints: [
+      KP(
+        L(`动手前：${chapters} 章全部视为互不重复，训练池里有没有和留出块一样的句子，没人知道。动手后：标记 ${flagged} 章（${pctText}），其中章级重复 ${dup}、训练池泄漏到留出集 ${leak}、整书版本重复 ${bookDup}；只写 dup_flag 与 dup_of，没有删行。`,
+          `Before: all ${chapters} chapters were treated as unique, with no check for text shared between the training pool and the holdout. After: ${flagged} flagged (${pctText}) - ${dup} chapter duplicates, ${leak} train-to-holdout leaks, ${bookDup} book duplicates - marked only, no rows deleted.`),
+        L(`策略是三层共用同一套字符 ${th.ngram || 5}-gram 表示：书级用整书签名两两比找同一本书的多个版本；章级用 MinHash（${th.num_perm || 128} 个置换）加 LSH 找近邻，Jaccard ≥ ${th.sim == null ? 0.8 : th.sim} 判重复；第三层把留出块也放进索引，训练章命中留出章就标 leak_to_holdout。它解决的是两个具体后果——重复文本被训练多次等于变相加权，模型会背这一段；留出块内容出现在训练集会让 val loss 虚低。`,
+          `The strategy reuses one character ${th.ngram || 5}-gram representation across three tiers: book level compares whole-book signatures to catch multiple editions; chapter level uses MinHash (${th.num_perm || 128} permutations) plus LSH with Jaccard >= ${th.sim == null ? 0.8 : th.sim}; the third tier indexes the holdout too, flagging any training chapter that hits it. It prevents two concrete failures: repeated text being trained multiple times (implicit up-weighting) and holdout text leaking into training, which deflates val loss.`),
+        L("目标是给出可复核的判定而不是直接删数据：每一条都记下 dup_of 指向具体哪一章，删不删交给下一张卡片按规则决定，这样误判可以回溯。",
+          "The goal is an auditable verdict rather than silent deletion: every hit records which chapter it duplicates, and the next card decides what to drop, so false positives remain traceable.")
+      ),
+      KP(
+        L(`重复比例 ${pctText}；${worst ? `比例最高的是 ${worst.book} ${(worst.r * 100).toFixed(1)}%` : "各书比例都很低"}。`,
+          `Duplicate rate ${pctText}; ${worst ? `highest is ${worst.book} at ${(worst.r * 100).toFixed(1)}%` : "all books are low"}.`),
+        L("比例本身不是质量分：精校书通常低于 1%，整书重复会接近 100%。超过 5% 会进 needs_review，但原因可能是上游切章把空壳章切了出来——空章之间字符 n-gram 相同，会被判成互相重复。",
+          "The rate is not a quality score: a clean book usually stays under 1% while a duplicated edition approaches 100%. Anything above 5% goes to needs_review, but the cause may be upstream: empty chapters share the same n-gram set and get flagged as duplicates of each other."),
+        needs.length ? L(`先看 ${needs.join("、")} 的删除位置表：如果绝大多数指向同一个空章，那是切章问题，回卡片2 修标题解析，不要在这里调阈值。`,
+          `Check the removal-position table for ${needs.join(", ")}: if most hits point at one empty chapter, it is a chapter-splitting problem - fix parsing in card 2 instead of loosening thresholds here.`)
+          : L("各书比例都在阈值内，可以直接进入规则过滤。", "Every book is within threshold; continue to rule filtering.")
+      ),
+      KP(
+        L(`章级重复 ${dup}、跨集合泄漏 ${leak}、整书重复 ${bookDup}。`, `${dup} chapter duplicates, ${leak} cross-set leaks, ${bookDup} book duplicates.`),
+        L("三类要分开读：章级重复是同一本书内部的重复贴文，删掉不影响信息量；跨集合泄漏是训练集污染验证集，必须删，否则所有验证指标都不可信；整书重复是同一本书的多个版本，要按版本决定留哪一版，不能两版都进训练。",
+          "Read the three separately: chapter duplicates are repeated text inside one book and cost no information; cross-set leaks contaminate validation and must go, or every validation metric is untrustworthy; book duplicates are multiple editions, where one edition must be chosen rather than training on both."),
+        L("泄漏数必须是 0 才能进入训练；不为 0 就先看 dup_of 指向哪一章，再决定是删训练章还是换留出块位置。",
+          "Leaks must be zero before training; if not, inspect what the training chapter duplicates and either drop it or move the holdout block.")
+      ),
+    ],
+    metrics: [
+      metric("章数", "Chapters", chapters, { good: chapters > 0 }),
+      metric("标记重复", "Flagged", flagged),
+      metric("重复比例", "Duplicate rate", num(pct * 100, 1), { unit: "%", display: pctText, good: pct <= 0.05 }),
+      metric("章级重复", "Chapter duplicates", dup),
+      metric("跨集合泄漏", "Holdout leaks", leak, { good: leak === 0 }),
+      metric("整书重复", "Book duplicates", bookDup),
+      metric("需人工查看", "Needs review", needs.length, { good: needs.length === 0, display: needs.length ? needs.join("、") : "无" }),
+      metric("相似度阈值", "Jaccard threshold", th.sim == null ? null : num(th.sim, 2)),
+    ],
+    interpretation: L(
+      `卡片4 用同一套字符 ${th.ngram || 5}-gram 表示扫了三层：书级比对整书签名找版本重复，章级用 MinHash 加 LSH 找近重复（Jaccard ≥ ${th.sim == null ? 0.8 : th.sim}），第三层把留出块放进索引查训练池是否泄漏。结果标记 ${flagged} 章（${pctText}），分布是章级 ${dup}、泄漏 ${leak}、整书 ${bookDup}。命中只写 dup_flag 和 dup_of，不删行——去重是判定，删不删由卡片5 的规则决定，这样每一步都可回溯。`,
+      `Card 4 scanned three tiers with one character ${th.ngram || 5}-gram representation: book-level signatures for editions, chapter-level MinHash plus LSH for near duplicates (Jaccard >= ${th.sim == null ? 0.8 : th.sim}), and a third pass that indexes the holdout to detect training leaks. It flagged ${flagged} chapters (${pctText}): ${dup} chapter duplicates, ${leak} leaks, ${bookDup} book duplicates. Only dup_flag and dup_of are written; rows are kept, because dedup is a verdict and card 5 decides what to drop.`
+    ),
+    caveats: [
+      L("阈值越低越容易把「同一作者的不同章节」误判成重复；调阈值后必须重跑卡片5，并重新检查泄漏数。", "Lowering the threshold makes different chapters by the same author look duplicated; rerun card 5 and recheck leaks after any threshold change."),
+      L("空壳章的字符 n-gram 集合相同，会互相判重并指向同一个目标章；看到大批量指向同一章时先怀疑切章，而不是去重。", "Empty chapters share the same n-gram set and flag each other, all pointing at one target chapter; a mass of hits on one chapter points to chapter splitting, not dedup."),
+      needs.length ? L(`本轮 ${needs.join("、")} 超过 5% 阈值，需人工确认后再进入训练。`, `${needs.join(", ")} exceeded the 5% threshold this run and needs human review before training.`) : L("本轮没有书超过 5% 阈值。", "No book exceeded the 5% threshold this run."),
+    ],
+    nextActions: [{ label: L("规则过滤与诊断打分", "Rule filtering"), jobId: "novel.filter", reason: L("按 dup_flag 与长度/字符规则决定哪些章能进训练", "Use dup_flag plus length and character rules to decide which chapters enter training") }],
+    charts: [chart("dup-rate", {
+      kind: "bar",
+      title: L("各书重复标记比例", "Duplicate rate by book"),
+      data: rateRows.map((r) => ({ name: r.book, v: num(r.r * 100, 1), color: r.r > 0.05 ? "var(--err)" : "var(--ok)" })),
+      digits: 1,
+      sub: L("超过 5% 触发人工查看", "Above 5% triggers human review"),
+    })],
+  };
+};
+
+BUILDERS["novel.filter"] = (art) => {
+  const dir = ["novel", "04_filtered"];
+  const sum = readJson(pick(art, dir.concat("summary.json"), ["04_filtered", "summary.json"]));
+  if (!sum) return null;
+  const rep = readJson(pick(art, dir.concat("report.json"), ["04_filtered", "report.json"])) || {};
+  const c = sum.counts || {};
+  const th = rep.thresholds || {};
+  const byReason = c.by_reason || rep.by_reason || {};
+  const chapters = c.chapters || rep.chapters || 0;
+  const kept = c.kept != null ? c.kept : rep.kept || 0;
+  const gone = Math.max(0, chapters - kept);
+  const dropPct = chapters ? gone / chapters : 0;
+  const dup = byReason.chapter_dup || 0;
+  const leak = byReason.leak_to_holdout || 0;
+  const lowCjk = byReason.low_cjk || 0;
+  const short = byReason.too_short || 0;
+  const garbled = byReason.garbled || 0;
+  const verdict = kept > 0 && dropPct < 0.2 ? "pass" : kept > 0 ? "warn" : "fail";
+
+  return {
+    verdict,
+    headline: L(
+      `规则过滤保留 ${kept} 章 / 丢弃 ${gone} 章（${num(dropPct * 100, 1)}%）：重复 ${dup}、低汉字 ${lowCjk}、过短 ${short}、乱码 ${garbled}、泄漏 ${leak}`,
+      `Rule filtering kept ${kept} of ${chapters} chapters (dropped ${gone}, ${num(dropPct * 100, 1)}%): ${dup} duplicates, ${lowCjk} low-CJK, ${short} too short, ${garbled} garbled, ${leak} leaks`
+    ),
+    keyPoints: [
+      KP(
+        L(`动手前：${chapters} 章都还在池子里，只有去重标记，没有任何「能不能用来训练」的判定。动手后：keep=True ${kept} 章（${num((kept / Math.max(1, chapters)) * 100, 1)}%），丢弃 ${gone} 章，每章都带一个 drop_reason。`,
+          `Before: all ${chapters} chapters were still in the pool with only dedup flags and no trainability verdict. After: ${kept} chapters with keep=True (${num((kept / Math.max(1, chapters)) * 100, 1)}%), ${gone} dropped, each with a drop_reason.`),
+        L(`策略是四条硬规则按顺序判、命中即停：替换字符比例超过 ${th.max_repl_ratio == null ? 0.01 : th.max_repl_ratio} 判 garbled，汉字占比低于 ${th.min_cjk == null ? 0.6 : th.min_cjk} 判 low_cjk，字数低于 ${th.min_chars == null ? 300 : th.min_chars} 判 too_short，去重标记不是 none 的判 chapter_dup 或 leak_to_holdout。它解决的是「去重只回答重复不重复，不回答这段文字能不能训练」——空壳章、乱码章进了 CPT，模型会学到「这一章本来就是空的」，token 预算也会被撑大。`,
+          `Four hard rules run in order and stop at the first hit: replacement-character ratio above ${th.max_repl_ratio == null ? 0.01 : th.max_repl_ratio} means garbled, CJK ratio below ${th.min_cjk == null ? 0.6 : th.min_cjk} means low_cjk, length below ${th.min_chars == null ? 300 : th.min_chars} means too_short, and a non-none dup_flag means chapter_dup or leak_to_holdout. Dedup only said whether text repeats; this card says whether it can train a model at all.`),
+        L("目标是给出唯一名单：下游 n6 只读 keep=True 的章，不再自己判断，避免两处规则不一致。质量分只做诊断，不参与截断——CPT 语料不按质量分砍。",
+          "The goal is one authoritative list: downstream n6 reads only keep=True and makes no judgement of its own, so rules cannot diverge. Quality scores are diagnostic only and never truncate CPT data.")
+      ),
+      KP(
+        L(`丢弃 ${gone} 章，按原因：重复 ${dup}、低汉字占比 ${lowCjk}、过短 ${short}、乱码 ${garbled}、泄漏 ${leak}。`,
+          `${gone} dropped: ${dup} duplicates, ${lowCjk} low-CJK, ${short} too short, ${garbled} garbled, ${leak} leaks.`),
+        L("原因的分布比总数更有信息量。重复占绝大多数而 too_short 只有个位数，说明空壳章在去重那一步就被拦下了，真正因为「太短」被拦的很少——这时候要回头修切章，而不是调 min_chars。反过来，如果 too_short 很多，说明这本书的正文本身被切碎了。",
+          "The mix matters more than the total. Duplicates dominating while too_short stays in single digits means empty chapters were caught at dedup and very little was dropped for length - fix chapter splitting rather than min_chars. If too_short is large instead, the book's prose itself was fragmented."),
+        L("先看 low_cjk 和 garbled 指向哪些书：这两类通常意味着编码探测错了或者文件本身残缺，属于上游问题，不该在这里加阈值绕过。",
+          "Check which books the low_cjk and garbled hits come from: these usually mean a wrong encoding guess or a broken source file, an upstream problem that should not be papered over with thresholds.")
+      ),
+      KP(
+        L(`保留率 ${num((kept / Math.max(1, chapters)) * 100, 1)}%，阈值 min_cjk=${th.min_cjk == null ? 0.6 : th.min_cjk}、min_chars=${th.min_chars == null ? 300 : th.min_chars}、替换字符 ≤ ${th.max_repl_ratio == null ? 0.01 : th.max_repl_ratio}。`,
+          `Keep rate ${num((kept / Math.max(1, chapters)) * 100, 1)}% at min_cjk=${th.min_cjk == null ? 0.6 : th.min_cjk}, min_chars=${th.min_chars == null ? 300 : th.min_chars}, replacement chars <= ${th.max_repl_ratio == null ? 0.01 : th.max_repl_ratio}.`),
+        L("保留率不是越高越好也不是越低越好：太高说明规则没起作用，太低说明上游有系统性问题。真正要保证的是「被丢掉的确实不该进训练」，这一点靠抽 drop_reason 对应的章来确认。",
+          "The keep rate is neither good when high nor when low: too high means the rules do nothing, too low means an upstream problem. What matters is that everything dropped genuinely should not train, verified by sampling the dropped chapters."),
+        L("冻结这一版 keep 名单再进 CPT 配比；改任何阈值都要重跑本卡，并重新核对保留章数。",
+          "Freeze this keep list before CPT mixing; any threshold change requires rerunning this card and rechecking the kept count.")
+      ),
+    ],
+    metrics: [
+      metric("章数", "Chapters", chapters, { good: chapters > 0 }),
+      metric("保留", "Kept", kept, { good: kept > 0 }),
+      metric("丢弃", "Dropped", gone),
+      metric("丢弃率", "Drop rate", num(dropPct * 100, 1), { unit: "%", display: `${num(dropPct * 100, 1)}%` }),
+      metric("重复", "Duplicates", dup),
+      metric("低汉字占比", "Low CJK", lowCjk),
+      metric("过短", "Too short", short),
+      metric("乱码", "Garbled", garbled),
+      metric("泄漏", "Leaks", leak, { good: leak === 0 }),
+    ],
+    interpretation: L(
+      `卡片5 把去重标记和三条字符规则合成一个判定：keep=True 的章才进训练。${chapters} 章里保留 ${kept} 章（${num((kept / Math.max(1, chapters)) * 100, 1)}%），丢弃 ${gone} 章，其中重复 ${dup}、低汉字 ${lowCjk}、过短 ${short}、乱码 ${garbled}、跨集合泄漏 ${leak}。规则按顺序命中即停，所以每章只有一个原因，便于定位上游问题。质量分（cjk_ratio、rep_ratio 的分位数）只写进报告做诊断，不参与截断。`,
+      `Card 5 merges dedup flags with three character rules into one verdict: only keep=True chapters train. Of ${chapters} chapters it kept ${kept} (${num((kept / Math.max(1, chapters)) * 100, 1)}%) and dropped ${gone}: ${dup} duplicates, ${lowCjk} low-CJK, ${short} too short, ${garbled} garbled, ${leak} leaks. Rules stop at the first hit so each chapter has one reason, which makes upstream problems easy to locate. Quality percentiles are reported for diagnosis only and never truncate data.`
+    ),
+    caveats: [
+      L("丢弃原因按顺序命中即停，同一章可能同时满足多个条件，只会记第一个；所以 low_cjk 少不代表没有乱码章。", "Reasons stop at the first hit, so a chapter meeting several conditions records only the first; a low low_cjk count does not prove there are no garbled chapters."),
+      L("空壳章通常先在去重被判 chapter_dup，因此 too_short 会显著偏少；不要据此判断 min_chars 太松。", "Empty chapters are usually flagged as chapter_dup at dedup first, so too_short looks small; do not read that as min_chars being too loose."),
+    ],
+    nextActions: [{ label: L("Replay 语料准备", "Prepare replay corpus"), jobId: "novel.replay", reason: L("训练语料定稿后，先把 CPT 要混的通用中文备好", "With training text frozen, prepare the general Chinese mixed into CPT") }],
+    charts: [chart("drop-reason", {
+      kind: "bar",
+      title: L("丢弃原因分布", "Drops by reason"),
+      data: [
+        { name: "重复", v: dup, color: "var(--muted)" },
+        { name: "低汉字", v: lowCjk, color: "var(--err)" },
+        { name: "过短", v: short, color: "var(--warn)" },
+        { name: "乱码", v: garbled, color: "var(--err)" },
+        { name: "泄漏", v: leak, color: "var(--err)" },
+      ],
+    })],
   };
 };
 

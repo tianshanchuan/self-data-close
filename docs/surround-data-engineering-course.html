@@ -177,7 +177,7 @@ def cfg(key, default=&quot;&quot;):
 
 
 # ── 路径 ──────────────────────────────────────────────────────────
-DATACLOSE = cfg(&quot;DATACLOSE_DIR&quot;, &quot;../../dataclose&quot;)
+DATACLOSE = cfg(&quot;DATACLOSE_DIR&quot;, &quot;<dataclose>&quot;)
 NU_ROOT = cfg(&quot;NU_ROOT&quot;, os.path.join(DATACLOSE, &quot;datasets&quot;, &quot;data&quot;))       # 含 samples/ sweeps/ v1.0-mini/
 NU_META = cfg(&quot;NU_META&quot;, os.path.join(NU_ROOT, &quot;v1.0-mini&quot;))                # 元数据 json；坏数据实验时改指向副本
 OUT = cfg(&quot;LAB_OUT&quot;, os.path.join(HERE, &quot;out&quot;))                              # 所有练习的本地输出
@@ -319,9 +319,9 @@ def to_iceberg(df, full_table, partition_by=None):
 <section id="env">
 <h2><span class="tag">第 0 步</span>环境：单独的虚拟环境，加一次自检</h2>
 <ol class="steps">
-<li><b>启动湖仓栈</b><pre class="sh"><code>cd ../../dataclose
+<li><b>启动湖仓栈</b><pre class="sh"><code>cd <dataclose>
 ./start.sh</code></pre></li>
-<li><b>建练习虚拟环境并装依赖</b><p>和平台的 <code>.venv</code> 分开，避免 nuscenes-devkit、open3d 锁定的版本和 ultralytics 冲突。torch 和 open_clip 较大，安装需要几分钟。</p><pre class="sh"><code>cd &quot;.&quot;
+<li><b>建练习虚拟环境并装依赖</b><p>和平台的 <code>.venv</code> 分开，避免 nuscenes-devkit、open3d 锁定的版本和 ultralytics 冲突。torch 和 open_clip 较大，安装需要几分钟。</p><pre class="sh"><code>cd &quot;<repo>&quot;
 python3 -m venv .venv-nu
 source .venv-nu/bin/activate
 pip install --upgrade pip
@@ -331,7 +331,7 @@ echo &quot;.venv-nu/&quot; &gt;&gt; .gitignore</code></pre></li>
 echo &#x27;export JAVA_HOME=$(/usr/libexec/java_home -v 17)&#x27; &gt;&gt; ~/.zshrc
 source ~/.zshrc</code></pre></li>
 <li><b>确认 nuScenes 已下载</b><p>没下载的话，先在平台的环视闭环项目里运行「nuScenes mini 入库」。</p></li>
-<li><b>运行自检</b><pre class="sh"><code>cd &quot;.&quot;
+<li><b>运行自检</b><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s0_check.py</code></pre><p class="expect">预期：每一行都是 <b>✓</b>。规模一行大致是：场景 10 · 关键帧 404 · 传感器文件约 3.1 万 · 3D 标注框约 1.8 万。</p></li>
 </ol>
@@ -405,7 +405,7 @@ except Exception as e:  # noqa: BLE001
 </ul>
 
 <h3>1.1 读三种传感器文件</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s1_read_sensors.py</code></pre>
 <p class="expect">预期：激光雷达一帧约 3.4 万个点、0.7 MB 左右；毫米波雷达一帧几十个点，字段里有 <code>vx_comp</code>（补偿后的径向速度）；最后一张表显示 sweeps 文件数是关键帧的好几倍。</p>
@@ -484,7 +484,7 @@ print(g)
 
 <h3>1.2 用 sweeps 合成视频再抽帧</h3>
 <p>目的是体会"恒定帧率视频会丢掉真实采集时间"：车端视频抽帧时，必须同时保留原始时间戳文件。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s1_video.py --scene scene-0061 --channel CAM_FRONT</code></pre>
 <p class="expect">预期：会打印原始帧间隔的中位数（约 83ms，对应 12Hz）和分位数；视频时间与真实时间的偏差从 0 逐渐变大；最后生成 <code>out/video/scene-0061_CAM_FRONT.mp4</code>，可以直接打开看。视频体积会比原图合计小很多。</p>
@@ -557,7 +557,7 @@ print(f&quot;抽出帧与最近关键帧的时间差 ms：中位 {np.median(np.a
 </code></pre></details>
 
 <h3>1.3 建文件目录表 <code>raw.sensor_files</code></h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s1_sensor_files.py</code></pre>
 <p class="expect">预期：约 3.1 万个文件、合计约 4 GB；最后打印每个通道的文件数和 GB 数。表写好后，在 DBeaver 里执行：</p>
@@ -612,7 +612,7 @@ FROM iceberg.raw.sensor_files GROUP BY 1, 2 ORDER BY gb DESC
 </code></pre></details>
 
 <h3>1.4 小文件 vs 打包分片</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s1_pack_compare.py --limit 600
 python labs/surround/s1_pack_compare.py --cleanup</code></pre>
@@ -733,7 +733,7 @@ print(&quot;提示：本机 MinIO 延迟很低，差距会小于云上对象存�
 </ul>
 
 <h3>2.1 点云投影到 6 路相机</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s2_project_lidar.py --sample 0
 open labs/surround/out/proj_sample0_ok.jpg</code></pre>
@@ -823,7 +823,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre></details>
 
 <h3>2.2 同步分布写成表</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s2_sync_stats.py</code></pre>
 <p class="expect">预期：相机与激光雷达最大时间差的 p99 在几十毫秒；各通道帧间隔中位数约为 相机 83ms、激光雷达 50ms；非正间隔个数应该全是 0。生成 <code>dwd.frame_sync</code> 和 <code>dwd.sweep_intervals</code> 两张表。</p>
@@ -892,7 +892,7 @@ E.to_iceberg(iv, &quot;dwd.sweep_intervals&quot;, [&quot;channel&quot;])
 
 <h3>2.3 把检查写成 dbt 断言</h3>
 <p>练习用的 dbt 项目放在 <code>labs/surround/dbt/</code>，和平台主 dbt 分开。dbt 的约定：断言 SQL 返回的每一行都是一条违规，返回 0 行才算通过。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 cd labs/surround/dbt
 dbt test --profiles-dir .</code></pre>
@@ -945,7 +945,7 @@ where interval_ms is not null and interval_ms &lt;= 0
 
 <h3>2.4 故意制造坏数据，验证检查有用</h3>
 <p>在元数据副本里做三种破坏：前视相机外参平移 0.5 米、一个场景后视相机时间戳加 120 毫秒、删掉几帧左前相机。原始数据不会被改动。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s2_make_bad_meta.py
 NU_META=labs/surround/out/meta_bad python labs/surround/s2_project_lidar.py --sample 0 --tag bad
@@ -953,7 +953,7 @@ open labs/surround/out/proj_sample0_bad.jpg
 NU_META=labs/surround/out/meta_bad python labs/surround/s2_sync_stats.py
 cd labs/surround/dbt &amp;&amp; dbt test --profiles-dir .</code></pre>
 <p class="expect">预期：<b>CAM_FRONT</b> 那张图点云整体横向错位，其它相机正常；dbt 里 <code>assert_frame_full_cameras</code> 和 <code>assert_frame_sync_p99</code> 失败。最后一定要恢复正常表：</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s2_sync_stats.py</code></pre>
 <details class="src"><summary><code>labs/surround/s2_make_bad_meta.py</code> · 完整代码（56 行）</summary><pre><code>&quot;&quot;&quot;阶段 2.3：故意制造坏数据，验证&quot;投影叠加图&quot;和&quot;dbt 断言&quot;能不能发现问题。
@@ -1015,7 +1015,7 @@ print(f&quot;已生成 {dst}：CAM_FRONT 外参 y+0.5m；{scene0[&#x27;name&#x27
 </code></pre></details>
 
 <h3>2.5 用 Rerun 一起看多传感器</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s2_rerun_view.py --scene scene-0061</code></pre>
 <p class="expect">预期：自动弹出 Rerun 窗口。3D 视图里有世界坐标系下的点云、3D 框、自车轨迹和 6 个相机视锥；拖动底部时间轴，相机画面、点云、框应该同步移动。窗口没弹出就先在另一个终端运行 <code>rerun</code>。</p>
@@ -1089,7 +1089,7 @@ print(f&quot;已发送 {len(key)} 个文件到 Rerun。拖动底部时间轴，�
 </ul>
 
 <h3>3.1 切片段、打标签、入湖</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s3_clips.py --clip-sec 4</code></pre>
 <p class="expect">预期：约 100 个片段；打印 motion 分布、夜间和雨天片段数（mini 里有 2 个夜间场景、2 个雨天场景），并写入三张表。</p>
@@ -1239,7 +1239,7 @@ ORDER BY scene;
 </code></pre></details>
 
 <h3>3.3 算图像向量</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s3_embed.py --channels CAM_FRONT</code></pre>
 <p class="expect">预期：首次运行会下载约 600 MB 的模型权重；之后约 400 张图在 Mac 上 1–3 分钟算完，生成 <code>out/embed/vectors.npy</code>（512 维），并写入 <code>dws.frame_embedding</code>。</p>
@@ -1297,7 +1297,7 @@ E.to_iceberg(out.assign(vec=[v.tolist() for v in out.vec]), &quot;dws.frame_embe
 </code></pre></details>
 
 <h3>3.4 以图搜图、用文字搜场景</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s3_search_vec.py --text &quot;a pedestrian crossing the street at night&quot;
 open labs/surround/out/search_text.jpg
@@ -1377,12 +1377,12 @@ for s, j in zip(scores[0], ids[0]):
 <h2><span class="tag">阶段 4 · 第 6–7 周</span>训练集工程：可复现、无泄漏、可按配比抽样、可追溯</h2>
 <div class="goal"><b>本阶段目标：</b>任何一个模型都能追溯到它用的那份数据：训练集绑定 Iceberg 快照，按场景切分防泄漏，支持按标签配比抽样，实验登记到 MLflow。</div>
 <p class="note">需要一份平台产出的 nuScenes 2D 数据集。在环视闭环项目里运行「nuScenes 3D→2D 建集」，然后在数据台账里打开这个资产，复制它的目录路径，后面用 <code>$DS</code> 表示：</p>
-<pre class="sh"><code>DS=&quot;./data/projects/&lt;环视项目ID&gt;/assets/dataset/dataset.nuscenes-2d/v1/nuscenes_dataset&quot;
+<pre class="sh"><code>DS=&quot;<repo>/data/projects/&lt;环视项目ID&gt;/assets/dataset/dataset.nuscenes-2d/v1/nuscenes_dataset&quot;
 ls &quot;$DS&quot;</code></pre>
 <p class="expect">应该能看到 <code>images/</code>、<code>annotations/</code>、<code>manifest.parquet</code>、<code>build_report.json</code>。</p>
 
 <h3>4.1 训练集绑定快照，演示时间旅行</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s4_snapshot_bind.py --table ads.scene_tag_wide --name night_v1 --where &quot;is_night&quot; --demo-time-travel
 cat labs/surround/out/train_sets/night_v1.json</code></pre>
@@ -1437,7 +1437,7 @@ if args.demo_time_travel:
 </code></pre></details>
 
 <h3>4.2 按场景标签配比抽样</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s4_scene_mix.py --base &quot;$DS&quot; --mix &quot;night=0.3,turn=0.2,ped=0.2&quot; --n 600</code></pre>
 <p class="expect">预期：打印一张"目标 / 实际 / 可用"对照表。mini 的夜间场景很少，夜间的实际比例很可能达不到 0.3。<b>"可用量不足"本身就是要写进数据卡片的结论。</b>输出目录和平台数据集同构，可以直接交给训练作业。</p>
@@ -1536,7 +1536,7 @@ print(f&quot;\n输出：{args.out}（test_ids_hash 沿用 {br.get(&#x27;test_ids
 </code></pre></details>
 
 <h3>4.3 泄漏检查</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s4_leak_check.py --dataset &quot;$DS&quot;
 python labs/surround/s4_leak_check.py --dataset &quot;$DS&quot; --inject</code></pre>
@@ -1596,13 +1596,13 @@ for i, j in pairs[:5]:
 
 <h3>4.4 登记到 MLflow</h3>
 <p>先在平台上用这份数据集跑一次「YOLOv8n 检测微调」和「COCO 真实 mAP 评测」（输入都选 nuScenes 数据集），再在数据台账里复制训练产物 <code>yolo_out</code> 和评测产物 <code>eval/coco</code> 的目录路径。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 mlflow server --host 127.0.0.1 --port 5001 \
   --backend-store-uri sqlite:///labs/surround/out/mlflow.db \
   --default-artifact-root labs/surround/out/mlruns</code></pre>
 <p>上面这条保持运行，另开一个终端：</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s4_mlflow_log.py \
   --train-dir &quot;&lt;yolo_out 目录&gt;&quot; \
@@ -1672,7 +1672,7 @@ print(&quot;已登记，打开 http://127.0.0.1:5001 查看&quot;)
 </ul>
 
 <h3>5.1 把元数据放大 50 倍</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s5_amplify.py --times 50
 python labs/surround/s5_amplify.py --times 20 --skew</code></pre>
@@ -1745,7 +1745,7 @@ print(f&quot;放大后的元数据：{dst}\n用法：NU_META={dst} python labs/s
 </code></pre></details>
 
 <h3>5.2 单机 vs PySpark</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 time python labs/surround/s2_sync_stats.py
 time python labs/surround/s5_sync_pyspark.py
@@ -1754,7 +1754,7 @@ NU_META=labs/surround/out/meta_x50 python labs/surround/s5_sync_pyspark.py</code
 <p>单机脚本也可以跑放大版做对比（<code>NU_META=labs/surround/out/meta_x50 python labs/surround/s2_sync_stats.py</code>），不过它最后会写表，跑完记得用原始数据再跑一遍恢复。</p>
 
 <h3>5.3 制造倾斜并解决</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 NU_META=labs/surround/out/meta_x20_skew python labs/surround/s5_sync_pyspark.py --show-skew
 NU_META=labs/surround/out/meta_x20_skew python labs/surround/s5_sync_pyspark.py --salt 8</code></pre>
@@ -1820,7 +1820,7 @@ spark.stop()
 </code></pre></details>
 
 <h3>5.4 成本看板与保留策略</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/s5_cost.py --daily-scale 200 --price-hot 0.12 --price-cold 0.03</code></pre>
 <p class="expect">预期：按"200 辆车，每天每车一份 mini 数据量"估算每天的数据量，对比"全部永久保留"和"关键帧 90 天、sweeps 30 天"两种策略的一年存储费。价格是示例参数，请换成你所在云厂商的实际价格。</p>
@@ -1871,7 +1871,7 @@ print(&quot;注：价格是示例参数，训练集永久保留部分很小，�
 <h2><span class="tag">延展 A</span>KITTI：两个数据集统一到同一张目标表</h2>
 <p>真实工作里，数据来自不同车型、不同传感器方案，第一件事往往是统一规范。这个练习把 KITTI 和 nuScenes 的 3D 框统一到同一个车身坐标系和同一套类别，写进 <code>dwd.object_3d</code>。</p>
 <p class="note">需要先在平台上运行「KITTI 标签入库」。KITTI 只用了相机坐标系的标签，没有使用激光雷达外参，所以车身坐标是近似值，脚本注释里写了转换公式。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/x_kitti_unify.py --limit 2000</code></pre>
 <p class="expect">预期：打印两个数据集的类别分布、目标距离分布和车辆尺寸中位数。两个数据集的车辆尺寸应该很接近，这本身就是"坐标和尺寸顺序转换对了"的检验。然后在 DBeaver 里对比：</p>
@@ -1891,7 +1891,7 @@ GROUP BY 1, 2 ORDER BY 1, n DESC;</code></pre>
   - nuScenes：世界 → 车身（用该关键帧 LIDAR_TOP 的自车位姿逆变换）
 类别统一：car / truck / bus / pedestrian / cyclist / other
 
-运行：python labs/surround/x_kitti_unify.py --kitti-labels ../../dataclose/datasets/data/training/label_2 --limit 2000
+运行：python labs/surround/x_kitti_unify.py --kitti-labels <dataclose>/datasets/data/training/label_2 --limit 2000
 &quot;&quot;&quot;
 import argparse
 import glob
@@ -1968,10 +1968,10 @@ E.to_iceberg(obj, &quot;dwd.object_3d&quot;, [&quot;source&quot;])
 <h2><span class="tag">延展 B</span>CAN bus：高频车辆信号，让行为标签更准</h2>
 <p>阶段 3 的"转弯、停车"是用 2Hz 的位姿推算的，比较粗。CAN bus 提供车速、方向盘转角、刹车和 50Hz 的加速度，可以识别急刹和急转。</p>
 <ol class="steps">
-<li><b>下载 CAN bus 扩展包</b><p>在 nuScenes 官网的下载页登录后，下载 <b>CAN bus expansion</b>，解压到 nuScenes 数据目录下的 <code>can_bus/</code>：</p><pre class="sh"><code>cd ../../dataclose/datasets/data
+<li><b>下载 CAN bus 扩展包</b><p>在 nuScenes 官网的下载页登录后，下载 <b>CAN bus expansion</b>，解压到 nuScenes 数据目录下的 <code>can_bus/</code>：</p><pre class="sh"><code>cd <dataclose>/datasets/data
 unzip ~/Downloads/can_bus.zip
 ls can_bus | head</code></pre></li>
-<li><b>运行</b><pre class="sh"><code>cd &quot;.&quot;
+<li><b>运行</b><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/x_can_bus.py --brake-decel 3.0 --steer-rate 60</code></pre></li>
 </ol>
@@ -2055,7 +2055,7 @@ if len(ev):
 <h2><span class="tag">延展 C</span>地图扩展：补上路口、人行横道这类道路维度</h2>
 <ol class="steps">
 <li><b>下载地图扩展包</b><p>在 nuScenes 官网下载 <b>Map expansion</b>（v1.3），解压到 nuScenes 数据目录下的 <code>maps/</code>，确认 <code>maps/expansion/</code> 里有 4 个城市的 json。</p></li>
-<li><b>运行</b><pre class="sh"><code>cd &quot;.&quot;
+<li><b>运行</b><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/surround/x_map_tags.py</code></pre></li>
 </ol>

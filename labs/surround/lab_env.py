@@ -38,7 +38,8 @@ def cfg(key, default=""):
 
 
 # ── 路径 ──────────────────────────────────────────────────────────
-DATACLOSE = cfg("DATACLOSE_DIR", "../../dataclose")
+# 默认取与本仓库同级的 dataclose 目录，可用 DATACLOSE_DIR 覆盖
+DATACLOSE = cfg("DATACLOSE_DIR", os.path.join(os.path.dirname(HERE), "..", "..", "..", "dataclose"))
 NU_ROOT = cfg("NU_ROOT", os.path.join(DATACLOSE, "datasets", "data"))       # 含 samples/ sweeps/ v1.0-mini/
 NU_META = cfg("NU_META", os.path.join(NU_ROOT, "v1.0-mini"))                # 元数据 json；坏数据实验时改指向副本
 OUT = cfg("LAB_OUT", os.path.join(HERE, "out"))                              # 所有练习的本地输出

@@ -170,7 +170,7 @@ pre.sh{background:#f5f7f8;color:var(--page-ink);border-left:3px solid var(--page
 <h2><span class="tag">第 0 步</span>环境：沿用 .venv-nu，补几个包</h2>
 <div class="goal"><b>目标：</b>装好依赖，确认模型能下载、湖仓能连上。</div>
 
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 pip install -r labs/posttrain/requirements.txt
 python labs/posttrain/t0_check.py
@@ -324,7 +324,7 @@ dbt-trino
   <li><b>先隔离评测集</b>：和项目 A 一样，评测集必须在任何处理之前抽出来。这里按<b>归一化后的指令指纹</b>隔离：池子里所有和评测题指令相同的对话都移出去，不只是被抽中的那一条。</li>
   <li><b>dev 和 test 分开</b>：第 8 步要看坏例来决定补什么数据，如果用 test 看坏例，test 就被"用来做决策"了，最后在 test 上报告的提升会偏高。所以坏例只在 dev 上找。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t1_ingest.py</code></pre>
 <p class="expect">预期：打印训练池约 44,600 条、评测集 dev 200 / test 200、IFEval 约 540 题、MT-Bench 80 题；各来源条数和平均轮数（ultrachat 明显更多轮）；回答字符数分位数（ultrachat 的回答最长）。</p>
@@ -413,7 +413,7 @@ print(&quot;回答字符数分位数：&quot;, pool.response_chars.quantile([.1,
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_raw</code></td><td>一条训练候选对话</td><td>conv_id、source、n_turns、prompt_chars、response_chars、prompt_sha1</td><td>记录取了哪些对话、来自哪个数据集</td><td>后面所有对话表都按 conv_id 一对一挂在它下面；第 1 步断言检查来源齐全、和评测集不重叠</td></tr><tr><td><code>heldout</code></td><td>一条固定评测对话</td><td>conv_id、source、split（dev/test）、prompt_sha1</td><td>记录哪些指令被隔离出来</td><td>第 1、5 步断言防泄漏；第 6 步查重叠；第 7 步在 test 上评测、第 8 步在 dev 上找坏例</td></tr><tr><td><code>eval_prompts</code></td><td>一道公开评测题</td><td>eval_name、idx、prompt_sha1</td><td>IFEval、MT-Bench 题目的指纹</td><td>第 6 步去污染的目标之一；DBeaver 里可以直接和训练池按指纹 join</td></tr></tbody></table></div>
-<h3>dbt 断言：第 1 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_heldout_disjoint</code></td><td>评测集的指令指纹不能出现在训练池里</td><td>防止评测题泄漏进训练</td></tr><tr><td><code>assert_heldout_size</code></td><td>dev、test 各至少 100 条</td><td>评测集为空时上一条会"空通过"</td></tr><tr><td><code>assert_raw_sources_present</code></td><td>三个来源都有数据，总数至少 1 万</td><td>某个来源下载失败时及早发现</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 1 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_heldout_disjoint</code></td><td>评测集的指令指纹不能出现在训练池里</td><td>防止评测题泄漏进训练</td></tr><tr><td><code>assert_heldout_size</code></td><td>dev、test 各至少 100 条</td><td>评测集为空时上一条会"空通过"</td></tr><tr><td><code>assert_raw_sources_present</code></td><td>三个来源都有数据，总数至少 1 万</td><td>某个来源下载失败时及早发现</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 1
 cd labs/posttrain/dbt
@@ -445,7 +445,7 @@ group by s.source having count(r.conv_id) = 0
 <h3>必学</h3>
 <div class="tbl"><table><thead><tr><th>规则</th><th>删什么</th><th>为什么要删</th></tr></thead><tbody><tr><td>r_empty</td><td>指令或回答几乎为空</td><td>没有学习信号</td></tr><tr><td>r_too_long</td><td>整段超过 8000 字符</td><td>训练时会被截断，模型学到"话说一半"</td></tr><tr><td>r_role_order</td><td>不是用户先说、交替、助手结尾</td><td>模板拼错，模型会学乱对话结构</td></tr><tr><td>r_template_leak</td><td>残留 <code>&lt;|im_start|&gt;</code>、<code>[INST]</code> 等标记</td><td>其他模型的模板混进来，生成时会冒出奇怪的标记</td></tr><tr><td>r_refusal</td><td>"As an AI language model, I cannot..."</td><td>学多了模型会<b>过度拒答</b>，正常问题也不回答</td></tr><tr><td>r_truncated</td><td>代码块没闭合、长回答结尾不是句末标点</td><td>回答不完整</td></tr><tr><td>r_repetition</td><td>回答里重复行超过 30%</td><td>模型会学会复读</td></tr><tr><td>r_non_english</td><td>英文字母占比低于 90%</td><td>本项目只做英文</td></tr><tr><td>r_echo</td><td>回答只是复述指令</td><td>没有信息量</td></tr></tbody></table></div>
 <p>另外有一条"修复"规则：回答里的邮箱、电话替换成 <code>&lt;EMAIL&gt;</code>、<code>&lt;PHONE&gt;</code>，记 <code>has_pii</code>，不删除对话。<b>规则按顺序判断，removed_by 记第一个命中的</b>，漏斗才能相加（和项目 A 第 2、3 步的归因约定一样）。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t2_filter.py
 open labs/posttrain/out/02_filtered/review.md</code></pre>
@@ -563,7 +563,7 @@ print(f&quot;漏斗：{E.path(&#x27;02_filtered&#x27;, &#x27;funnel.csv&#x27;)} 
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_filtered</code></td><td>一条对话（第 1 步的全部）</td><td>9 个 r_ 规则标记、removed_by、kept、has_pii</td><td>记录每条被哪条规则删掉</td><td>第 2 步断言检查标记一致、保留率合理；第 3 步断言检查去重的输入都来自它的 kept；DBeaver 里画漏斗、按来源比较</td></tr></tbody></table></div>
-<h3>dbt 断言：第 2 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_filter_kept_consistent</code></td><td>kept 等于"9 条规则都没命中"，removed_by 和 kept 对得上</td><td>防止改脚本时漏改某一处</td></tr><tr><td><code>assert_filter_keep_rate</code></td><td>每个来源的保留率在 50%–99%</td><td>太低多半是格式解析错了，太高说明规则没生效</td></tr><tr><td><code>assert_filter_refusal_removed</code></td><td>保留下来的对话里没有套话式拒答</td><td>这一类对模型行为影响最大，单独兜底</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 2 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_filter_kept_consistent</code></td><td>kept 等于"9 条规则都没命中"，removed_by 和 kept 对得上</td><td>防止改脚本时漏改某一处</td></tr><tr><td><code>assert_filter_keep_rate</code></td><td>每个来源的保留率在 50%–99%</td><td>太低多半是格式解析错了，太高说明规则没生效</td></tr><tr><td><code>assert_filter_refusal_removed</code></td><td>保留下来的对话里没有套话式拒答</td><td>这一类对模型行为影响最大，单独兜底</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 2
 cd labs/posttrain/dbt
@@ -594,7 +594,7 @@ where kept and r_refusal
   <li><b>两级互斥</b>：精确重复（归一化后指令相同）→ 近似重复（MinHash，词 3-gram 的 Jaccard ≥ 0.7）。短于 8 个词的指令只做精确去重：短指令天然相似（"Name three fruits." 和 "Name three colors."），近似去重会误删。</li>
   <li><b>看最大的簇</b>：<code>clusters.md</code> 列出最大的 10 个簇，基本都是 alpaca 的模板化指令（"Generate a list of..."、"Rewrite the following sentence..."），这就是合成数据多样性不足的直接证据。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t3_dedup.py
 open labs/posttrain/out/03_dedup/clusters.md</code></pre>
@@ -668,7 +668,7 @@ E.write(df, &quot;03_dedup&quot;)
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_dedup</code></td><td>一条对话（只含第 2 步保留的）</td><td>dup_exact、dup_near、dup_of_conv、cluster_size、kept</td><td>记录每条是不是重复、被哪一级删掉、和谁重复</td><td>第 3 步断言检查互斥、簇代表被保留；第 4 步断言检查打分的输入；DBeaver 里按 dup_of_conv 查重复簇、按来源比较去重率</td></tr></tbody></table></div>
-<h3>dbt 断言：第 3 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_dedup_input_is_filtered</code></td><td>去重的输入正好是第 2 步保留的对话</td><td>血缘核对，多一条少一条都报</td></tr><tr><td><code>assert_dedup_flags_exclusive</code></td><td>两级互斥，kept 等于两个标记都为假</td><td>归因约定，漏斗才能相加</td></tr><tr><td><code>assert_dedup_exact_unique_among_kept</code></td><td>保留的对话里每个指令指纹只出现一次</td><td>精确去重确实生效</td></tr><tr><td><code>assert_dedup_rep_kept</code></td><td>每条重复指向的簇代表存在且被保留</td><td>防止一组重复指令一条都没留下</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 3 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_dedup_input_is_filtered</code></td><td>去重的输入正好是第 2 步保留的对话</td><td>血缘核对，多一条少一条都报</td></tr><tr><td><code>assert_dedup_flags_exclusive</code></td><td>两级互斥，kept 等于两个标记都为假</td><td>归因约定，漏斗才能相加</td></tr><tr><td><code>assert_dedup_exact_unique_among_kept</code></td><td>保留的对话里每个指令指纹只出现一次</td><td>精确去重确实生效</td></tr><tr><td><code>assert_dedup_rep_kept</code></td><td>每条重复指向的簇代表存在且被保留</td><td>防止一组重复指令一条都没留下</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 3
 cd labs/posttrain/dbt
@@ -705,7 +705,7 @@ where (d.dup_exact or d.dup_near) and (r.conv_id is null or not r.kept)
   <li><b>复杂度</b>：用可解释的规则估计，约束词个数（"at least""in JSON""step by step"）、指令长度、是否多轮，截到 0–1。复杂指令能教会模型遵循约束。</li>
   <li><b>为什么要三类信号</b>：只按质量选，容易选出同一类简单问题；只按多样性选，会混进差回答。Deita 等工作的结论是三者一起考虑效果最好。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t4_score.py --fp16
 open labs/posttrain/out/04_scored/review.md</code></pre>
@@ -798,7 +798,7 @@ E.write(df.drop(columns=[]), &quot;04_scored&quot;)
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>convs_scored</code></td><td>一条对话（只含第 3 步保留的）</td><td>rm_score、rm_pct、topic、topic_name、complexity</td><td>记录每条的质量分、所属主题、复杂度</td><td>第 4 步断言检查覆盖率、分数分布、主题是否过于集中；第 5 步按它选数；第 8 步按主题归因坏例</td></tr></tbody></table></div>
-<h3>dbt 断言：第 4 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_scored_coverage</code></td><td>第 3 步保留的每条都有分数</td><td>漏打分的对话在第 5 步会被悄悄丢掉</td></tr><tr><td><code>assert_scored_rm_not_constant</code></td><td>奖励分标准差不接近 0</td><td>模型没加载对或输入拼错时，分数会全部一样</td></tr><tr><td><code>assert_scored_topic_balance</code></td><td>（warn）最大主题簇不超过 20%</td><td>聚类失效时多样性选数没有意义</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 4 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_scored_coverage</code></td><td>第 3 步保留的每条都有分数</td><td>漏打分的对话在第 5 步会被悄悄丢掉</td></tr><tr><td><code>assert_scored_rm_not_constant</code></td><td>奖励分标准差不接近 0</td><td>模型没加载对或输入拼错时，分数会全部一样</td></tr><tr><td><code>assert_scored_topic_balance</code></td><td>（warn）最大主题簇不超过 20%</td><td>聚类失效时多样性选数没有意义</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 4
 cd labs/posttrain/dbt
@@ -827,7 +827,7 @@ having 1.0 * count(*) / sum(count(*)) over () &gt; 0.2
 
 <div class="tbl"><table><thead><tr><th>方案</th><th>怎么选</th><th>预期</th></tr></thead><tbody><tr><td>random</td><td>随机 3000 条</td><td>基线</td></tr><tr><td>full</td><td>第 3 步保留的全部（约 3.5 万条）</td><td>检验"越多越好"是否成立；条数不同，单独解读</td></tr><tr><td>quality</td><td>奖励分最高的 3000 条</td><td>奖励分最高，但回答最长、主题最集中</td></tr><tr><td>diverse</td><td>每个主题按簇大小的平方根分配名额，簇内随机</td><td>主题最均衡，质量和 random 接近</td></tr><tr><td>qd</td><td>每个主题按平方根分配名额，簇内按 0.7×质量分位数 + 0.3×复杂度取前几名</td><td>质量、多样性、复杂度都兼顾</td></tr></tbody></table></div>
 <p><b>为什么按平方根分配</b>：按簇大小成比例分配，大簇（模板化的写作题）还是占大头；平均分配又会让很小的簇被过度采样。平方根是两者之间的折中。</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t5_select.py</code></pre>
 <p class="expect">预期：每个方案一行，打印条数、奖励分均值、复杂度、覆盖主题数、回答中位长度、来源占比。quality 的奖励分最高、回答最长、来源几乎全是 ultrachat；diverse 和 qd 覆盖全部 40 个主题。</p>
@@ -924,7 +924,7 @@ print(&quot;\n注意回答长度：奖励模型普遍偏爱长回答，quality �
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>select_cards</code></td><td>一个选数方案</td><td>recipe、convs、conv_ids_sha1、mean_rm、mean_complexity、topics、resp_chars_median、source_share</td><td>方案的"版本卡片"</td><td>第 5 步断言检查条数相同、卡片和明细一致、qd 的主题数；第 7 步断言检查训练用的就是这一版数据</td></tr><tr><td><code>select_convs</code></td><td>一个方案 × 一条对话</td><td>recipe、conv_id</td><td>每个方案选了哪些对话（一条可被多个方案选中）</td><td>第 5 步断言防泄漏、查血缘；第 6 步断言检查污染明细属于该方案；第 8 步检查补数不重复</td></tr></tbody></table></div>
-<h3>dbt 断言：第 5 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_select_equal_size</code></td><td>除 full 外所有方案条数相同</td><td>对比公平的前提</td></tr><tr><td><code>assert_select_no_heldout_leak</code></td><td>没有方案用到评测集的指令</td><td>第 1 步隔离之后的第二道防线</td></tr><tr><td><code>assert_select_source_valid</code></td><td>方案里的对话都来自第 4 步</td><td>血缘核对</td></tr><tr><td><code>assert_select_cards_match</code></td><td>卡片条数等于桥接表实际条数</td><td>卡片和数据对不上，报告就不可信</td></tr><tr><td><code>assert_select_qd_diverse</code></td><td>qd 覆盖的主题数不少于 quality</td><td>多样性确实生效</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 5 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_select_equal_size</code></td><td>除 full 外所有方案条数相同</td><td>对比公平的前提</td></tr><tr><td><code>assert_select_no_heldout_leak</code></td><td>没有方案用到评测集的指令</td><td>第 1 步隔离之后的第二道防线</td></tr><tr><td><code>assert_select_source_valid</code></td><td>方案里的对话都来自第 4 步</td><td>血缘核对</td></tr><tr><td><code>assert_select_cards_match</code></td><td>卡片条数等于桥接表实际条数</td><td>卡片和数据对不上，报告就不可信</td></tr><tr><td><code>assert_select_qd_diverse</code></td><td>qd 覆盖的主题数不少于 quality</td><td>多样性确实生效</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 5
 cd labs/posttrain/dbt
@@ -967,7 +967,7 @@ where s.conv_id is null
   <li><b>口径</b>：沿用项目 A 第 6 步的覆盖率口径，但有两点不同：只比较指令；指令短，用 8-gram 而不是 13-gram。只看 <code>cov_target</code>：评测题有多大比例出现在训练指令里，≥ 0.5 判为污染。指令指纹完全相同的直接判污染。</li>
   <li><b>流程</b>：判出污染 → 第 5 步重跑时自动剔除 → 再跑一次确认为 0。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t6_decontam.py --fresh-exclude
 open labs/posttrain/out/06_decontam/review.md
@@ -1058,7 +1058,7 @@ if exclude:
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>decontam_report</code></td><td>一个方案 × 一个评测集</td><td>recipe、eval_name、contaminated、convs、criterion、threshold</td><td><b>汇总</b>每个方案和每个评测集撞上多少条</td><td><b>训练前的门禁</b>：第 6 步断言要求全部为 0、每个方案都被检查过，通过才进入第 7 步</td></tr><tr><td><code>decontam_convs</code></td><td>一条被判为污染的对话（在某个方案里）</td><td>recipe、conv_id、eval_name、target_idx、shared、coverage、exact</td><td><b>明细</b>：具体哪条撞上了哪道题</td><td>report 报出污染时查它定位；第 6 步断言检查它属于该方案</td></tr></tbody></table></div>
-<h3>dbt 断言：第 6 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_no_heldout_contamination</code></td><td>和 dev、test 的重叠为 0</td><td>否则第 7、8 步的结论不可信</td></tr><tr><td><code>assert_benchmark_contamination</code></td><td>和 IFEval、MT-Bench 的重叠为 0</td><td>后训练对污染比预训练敏感得多，阈值直接定为 0</td></tr><tr><td><code>assert_decontam_all_recipes_checked</code></td><td>第 5 步的每个方案都有去污染报告</td><td>防止新加的方案漏检</td></tr><tr><td><code>assert_decontam_convs_in_recipe</code></td><td>污染明细里的对话属于被检查的方案</td><td>血缘核对</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 6 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_no_heldout_contamination</code></td><td>和 dev、test 的重叠为 0</td><td>否则第 7、8 步的结论不可信</td></tr><tr><td><code>assert_benchmark_contamination</code></td><td>和 IFEval、MT-Bench 的重叠为 0</td><td>后训练对污染比预训练敏感得多，阈值直接定为 0</td></tr><tr><td><code>assert_decontam_all_recipes_checked</code></td><td>第 5 步的每个方案都有去污染报告</td><td>防止新加的方案漏检</td></tr><tr><td><code>assert_decontam_convs_in_recipe</code></td><td>污染明细里的对话属于被检查的方案</td><td>血缘核对</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 6
 cd labs/posttrain/dbt
@@ -1095,7 +1095,7 @@ where eval_name like &#x27;heldout_%&#x27; and contaminated &gt; 0
   <li><b>为什么不看 loss</b>：SFT 的 loss 低，只说明模型更像训练数据，不说明回答更好（比如 quality 方案的数据更长，loss 的含义都变了）。所以要让模型真正生成回答，再评判。</li>
   <li><b>配对比较</b>：所有方案回答同样的 200 道 test 题，按题配对相减，再 bootstrap 求置信区间，比两组平均分直接比较灵敏得多。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t7_sft.py --recipe base --eval-only
 python labs/posttrain/t7_sft.py --recipe random
@@ -1345,7 +1345,7 @@ print(pd.DataFrame(rows)[[&quot;recipe&quot;, &quot;convs&quot;, &quot;rm_eval&q
 <div class="ext"><h4>扩展：多跑几个种子</h4><p>加 <code>--seed 1</code>、<code>--seed 2</code> 再训练 random 和 qd，看结论是否稳定。只有一个种子时，置信区间只反映了"题目的随机性"，没反映"训练的随机性"。</p></div>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>sft_runs</code></td><td>一次训练或评测（方案 × 种子 × 评测集）</td><td>run、recipe、seed、split、eval_only、config_key、data_fingerprint、rm_eval_mean、ifeval_acc、resp_len_median、n_test</td><td>实验记录：用了什么配置和数据、结果如何</td><td>第 7 步断言检查配置相同、指纹对得上、评测题数相同；sft_compare 的输入</td></tr><tr><td><code>sft_compare</code></td><td>一个方案（相对基线）</td><td>recipe、baseline、delta_rm、ci_lo、ci_hi、delta_rm_lc、lc_ci_lo、lc_ci_hi、win_rate、ifeval_acc、len_ratio、verdict</td><td><b>最终结论</b></td><td>第 7 步断言检查结论和置信区间自洽；报告、面试引用的数字都出自它</td></tr></tbody></table></div>
-<h3>dbt 断言：第 7 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_sft_same_config</code></td><td>所有训练过的方案配置指纹相同</td><td>只换数据的前提</td></tr><tr><td><code>assert_sft_fingerprint_matches</code></td><td>训练数据指纹等于当前卡片</td><td>第 5 步重跑过但没重训时会报出来</td></tr><tr><td><code>assert_sft_same_test_set</code></td><td>所有方案评测题数相同</td><td>配对比较的前提</td></tr><tr><td><code>assert_sft_verdict_consistent</code></td><td>结论和两个置信区间一致</td><td>防止结论规则改了一半</td></tr><tr><td><code>assert_sft_has_baseline</code></td><td>对比表里有且只有一行基线</td><td>—</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 7 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_sft_same_config</code></td><td>所有训练过的方案配置指纹相同</td><td>只换数据的前提</td></tr><tr><td><code>assert_sft_fingerprint_matches</code></td><td>训练数据指纹等于当前卡片</td><td>第 5 步重跑过但没重训时会报出来</td></tr><tr><td><code>assert_sft_same_test_set</code></td><td>所有方案评测题数相同</td><td>配对比较的前提</td></tr><tr><td><code>assert_sft_verdict_consistent</code></td><td>结论和两个置信区间一致</td><td>防止结论规则改了一半</td></tr><tr><td><code>assert_sft_has_baseline</code></td><td>对比表里有且只有一行基线</td><td>—</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 7
 cd labs/posttrain/dbt
@@ -1388,7 +1388,7 @@ where (verdict = &#x27;显著更好&#x27; and not (ci_lo &gt; 0 and lc_ci_lo &gt
   <li><b>条数不变</b>：qd_loop 用补进来的 300 条替换 qd 里分数最低的 300 条。条数相同，提升才能归因到"补对了数据"，而不是"数据变多了"。</li>
   <li><b>dev 找问题、test 验证</b>：坏例只在 dev 上找，提升只在 test 上报告，这就是第 1 步把评测集分成两半的原因。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t8_loop.py
 open labs/posttrain/out/08_loop/review.md
@@ -1479,7 +1479,7 @@ print(f&quot;\n补数 {len(add)} 条（和坏例的相似度中位数 {summary[&
 </code></pre></details>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>loop_gaps</code></td><td>一个主题</td><td>topic、topic_name、dev_n、bad_rate、train_share、gap_score</td><td>每个主题在 dev 上的坏例率和训练占比</td><td>决定补哪些主题；报告里的"数据缺口"表出自它</td></tr><tr><td><code>loop_extra</code></td><td>一条定向补进来的对话</td><td>conv_id、topic、rm_score、rm_pct、sim_to_bad</td><td>补了什么、和坏例有多像</td><td>第 8 步断言检查不重复、质量过线；和 sft_compare 的 qd_loop 行一起，构成闭环的证据</td></tr></tbody></table></div>
-<h3>dbt 断言：第 8 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_loop_extra_not_in_qd</code></td><td>补进来的对话不是 qd 已经选过的</td><td>否则等于没补</td></tr><tr><td><code>assert_loop_same_size</code></td><td>qd_loop 和 qd 条数相同</td><td>提升才能归因到数据内容</td></tr><tr><td><code>assert_loop_extra_quality</code></td><td>补进来的对话质量分位数都 ≥ 0.5</td><td>防止为了相似度补进差数据</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 8 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_loop_extra_not_in_qd</code></td><td>补进来的对话不是 qd 已经选过的</td><td>否则等于没补</td></tr><tr><td><code>assert_loop_same_size</code></td><td>qd_loop 和 qd 条数相同</td><td>提升才能归因到数据内容</td></tr><tr><td><code>assert_loop_extra_quality</code></td><td>补进来的对话质量分位数都 ≥ 0.5</td><td>防止为了相似度补进差数据</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 8
 cd labs/posttrain/dbt
@@ -1508,7 +1508,7 @@ where a.convs &lt;&gt; b.convs
   <li><b>四类问题</b>：<code>q_tie</code> 两边原始分差太小，标签接近随机；<code>q_identical</code> 两边几乎一样；<code>q_rm_flip</code> 独立奖励模型认为 rejected 更好（标注噪声的信号）；<code>q_len_only</code> chosen 长得多、奖励分却差不多，模型可能只学到"长的好"。</li>
   <li><b>长度偏差</b>：如果 chosen 更长的比例远超 50%，DPO 训练出的模型会越来越啰嗦。这是偏好数据最常见、也最容易被忽视的问题。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t9_pref.py
 open labs/posttrain/out/09_pref/review.md</code></pre>
@@ -1606,7 +1606,7 @@ print(f&quot;逐对指标：{out}/pairs.parquet · 抽检：{out}/review.md · �
 <div class="ext"><h4>扩展：用质检后的数据做 DPO</h4><p>用 <code>trl</code> 的 DPOTrainer 在 qd 的 LoRA 上继续训练，分别用原始数据和 <code>dpo_clean.jsonl</code>，再用第 7 步的评测比较：质检后的数据，长度控制后的提升是否更大、回答是否没有明显变长。</p></div>
 <h3>本步产出的表</h3>
 <p class="note">这些表由 <code>t_lake_sync.py</code> 同步进湖（Trino：<code>iceberg.posttrain.*</code>）。脚本之间传数据走本地 parquet，不读湖表；湖表给 dbt 断言、DBeaver 分析和报告用。正文不入湖。</p><div class="tbl"><table><thead><tr><th>表</th><th>一行是什么</th><th>关键列</th><th>记录什么</th><th>在哪里用、用来做什么</th></tr></thead><tbody><tr><td><code>pref_pairs</code></td><td>一对偏好数据</td><td>pair_id、score_chosen、score_rejected、margin、rm_chosen、rm_rejected、rm_margin、len_ratio、sim、q_ 四个标记、kept</td><td>每对的原始标签、独立奖励模型的判断、长度和四类问题</td><td>第 9 步断言检查标记一致、标签方向、奖励模型一致率和长度偏差；报告里的偏好数据质检表出自它</td></tr></tbody></table></div>
-<h3>dbt 断言：第 9 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_pref_kept_consistent</code></td><td>kept 等于四类问题都没有</td><td>—</td></tr><tr><td><code>assert_pref_margin_positive</code></td><td>chosen 的原始分不低于 rejected</td><td>字段取反时会大面积报错</td></tr><tr><td><code>assert_pref_rm_agreement</code></td><td>（warn）独立奖励模型同意标签的比例 ≥ 60%</td><td>太低说明标签噪声大</td></tr><tr><td><code>assert_pref_length_bias</code></td><td>（warn）质检后 chosen 更长的比例 ≤ 75%</td><td>超过说明 DPO 很可能教模型写长</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;.&quot;
+<h3>dbt 断言：第 9 步的数据合格吗</h3><div class="tbl"><table><thead><tr><th>断言</th><th>检查什么</th><th>为什么</th></tr></thead><tbody><tr><td><code>assert_pref_kept_consistent</code></td><td>kept 等于四类问题都没有</td><td>—</td></tr><tr><td><code>assert_pref_margin_positive</code></td><td>chosen 的原始分不低于 rejected</td><td>字段取反时会大面积报错</td></tr><tr><td><code>assert_pref_rm_agreement</code></td><td>（warn）独立奖励模型同意标签的比例 ≥ 60%</td><td>太低说明标签噪声大</td></tr><tr><td><code>assert_pref_length_bias</code></td><td>（warn）质检后 chosen 更长的比例 ≤ 75%</td><td>超过说明 DPO 很可能教模型写长</td></tr></tbody></table></div><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/posttrain/t_lake_sync.py --steps 9
 cd labs/posttrain/dbt
@@ -1683,7 +1683,7 @@ ORDER BY g.gap_score DESC;</code></pre>
 <section id="dbt">
 <h2><span class="tag">总结</span>dbt 断言总结：34 条自定义断言 + 列级测试</h2>
 <div class="goal"><b>目标：</b>一张表看清每一步的数据要满足什么才能被下一步使用。</div>
-<div class="tbl"><table><thead><tr><th>步骤</th><th>断言数</th><th>核心保证</th></tr></thead><tbody><tr><td>1 入库</td><td>3</td><td>评测集和训练池按指令指纹不重叠；评测集、来源都不为空</td></tr><tr><td>2 过滤</td><td>3</td><td>标记和 kept 一致；保留率合理；没有拒答</td></tr><tr><td>3 去重</td><td>4</td><td>输入血缘正确；两级互斥；簇代表被保留</td></tr><tr><td>4 打分</td><td>3</td><td>全覆盖；分数不是常数；主题不过度集中（warn）</td></tr><tr><td>5 选数</td><td>5</td><td>条数相同；不泄漏；卡片和明细一致；多样性生效</td></tr><tr><td>6 去污染</td><td>4</td><td>所有评测集污染为 0；每个方案都被检查</td></tr><tr><td>7 消融</td><td>5</td><td>配置相同；数据指纹一致；评测题相同；结论自洽</td></tr><tr><td>8 闭环</td><td>3</td><td>补数不重复、条数不变、质量过线</td></tr><tr><td>9 偏好</td><td>4</td><td>标记一致；标签方向；奖励模型一致率（warn）；长度偏差（warn）</td></tr></tbody></table></div><p>另外 <code>sources.yml</code> 里有 not_null、unique、accepted_values、value_between 列级测试。和项目 A 一样，<b>每条"返回 0 行就通过"的断言，都要有另一条断言保证它的输入不为空</b>，避免空通过。</p><pre class="sh"><code>cd &quot;./labs/posttrain/dbt&quot;
+<div class="tbl"><table><thead><tr><th>步骤</th><th>断言数</th><th>核心保证</th></tr></thead><tbody><tr><td>1 入库</td><td>3</td><td>评测集和训练池按指令指纹不重叠；评测集、来源都不为空</td></tr><tr><td>2 过滤</td><td>3</td><td>标记和 kept 一致；保留率合理；没有拒答</td></tr><tr><td>3 去重</td><td>4</td><td>输入血缘正确；两级互斥；簇代表被保留</td></tr><tr><td>4 打分</td><td>3</td><td>全覆盖；分数不是常数；主题不过度集中（warn）</td></tr><tr><td>5 选数</td><td>5</td><td>条数相同；不泄漏；卡片和明细一致；多样性生效</td></tr><tr><td>6 去污染</td><td>4</td><td>所有评测集污染为 0；每个方案都被检查</td></tr><tr><td>7 消融</td><td>5</td><td>配置相同；数据指纹一致；评测题相同；结论自洽</td></tr><tr><td>8 闭环</td><td>3</td><td>补数不重复、条数不变、质量过线</td></tr><tr><td>9 偏好</td><td>4</td><td>标记一致；标签方向；奖励模型一致率（warn）；长度偏差（warn）</td></tr></tbody></table></div><p>另外 <code>sources.yml</code> 里有 not_null、unique、accepted_values、value_between 列级测试。和项目 A 一样，<b>每条"返回 0 行就通过"的断言，都要有另一条断言保证它的输入不为空</b>，避免空通过。</p><pre class="sh"><code>cd &quot;<repo>/labs/posttrain/dbt&quot;
 source ../../../.venv-nu/bin/activate
 dbt test --profiles-dir .
 dbt test --profiles-dir . --exclude &quot;path:tests/s8&quot; &quot;path:tests/s9&quot;</code></pre><details class="src"><summary><code>labs/posttrain/dbt/models/sources.yml</code> · 完整代码（74 行）</summary><pre><code>version: 2

@@ -163,6 +163,7 @@ const state = {
   pipeReports: { projectId: null, list: null, loading: false, compare: [] },
   pipeReport: null, // { pid, version, loading, data, error } // 默认只显示主线卡片；演示/扩展卡片在「全部」「扩展」里
   paramsOpen: {},
+  inputOptions: { files: [], dirs: [] },
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -634,6 +635,14 @@ function paramControl(p) {
   if (p.type === "choice") {
     return `<select ${aria}>${(p.options || []).map((o) => `<option value="${esc(o)}"${o === p.default ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
   }
+  if (p.type === "path") {
+    const accept = (p.accept || []).map((x) => String(x).toLowerCase());
+    const files = (state.inputOptions.files || []).filter((f) => (!accept.length || accept.includes(f.ext)) && (!p.nameIncludes || f.label.toLowerCase().includes(String(p.nameIncludes).toLowerCase())));
+    const groups = new Map();
+    files.forEach((f) => { const key = f.group || "inputs"; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(f); });
+    const opts = [...groups.entries()].map(([group, rows]) => `<optgroup label="${esc(group)}">${rows.map((f) => `<option value="${esc(f.value)}"${f.value === p.default ? " selected" : ""}>${esc(f.label)}${f.bytes != null ? ` · ${fmtBytes(f.bytes)}` : ""}</option>`).join("")}</optgroup>`).join("");
+    return `<select ${aria}><option value="">请选择${esc(p.label || "文件")}</option>${opts}</select>`;
+  }
   if (isText) return `<input type="text" value="${esc(p.default ?? "")}" placeholder="${esc(p.hint || "留空=默认")}" ${aria}>`;
   // 整数参数步长 1；小数参数（学习率、比例、阈值）步长 any，否则浏览器会把 0.001 判为非法、上下箭头一次跳 1
   const isInt = p.int !== false && [p.default, p.min, p.max].every((x) => x == null || Number.isInteger(Number(x)));
@@ -884,7 +893,12 @@ function jobParamsHTML(job) {
     </div>`;
   }
   const inputs = params
-    .map((p) => `<label class="job-param"><span>${esc(p.label || p.key)}</span>${paramControl(p)}<em>${esc(p.hint || "")}</em></label>`)
+    .map((p) => {
+      const tip = p.hint
+        ? `<span class="param-tip" data-tip="${esc(p.hint)}" tabindex="0" role="note" aria-label="${esc(p.hint)}">!</span>`
+        : "";
+      return `<label class="job-param"><span>${esc(p.label || p.key)}${tip}</span>${paramControl(p)}</label>`;
+    })
     .join("");
   const bodyId = `params-${job.id.replace(/[^\w-]/g, "-")}`;
   const keys = params.slice(0, 3).map((p) => p.key);
@@ -916,8 +930,11 @@ function jobConfigHTML(job) {
       const latestLabel = o.latest ? `latest（v${o.latest}）` : "latest（无快照，用实时产物）";
       const noneOpt = o.optional ? `<option value="none"${o.defaultLatest ? "" : " selected"}>不使用</option>` : "";
       const latestOpt = `<option value="latest"${o.optional && !o.defaultLatest ? "" : " selected"}>${esc(latestLabel)}</option>`;
-      const hint = o.supersedes ? `<em>选中后取代「${esc(o.supersedes)}」</em>` : o.optional ? "<em>可选</em>" : "";
-      return `<label class="job-input"><span>${esc(o.label)}</span><select data-input-key="${esc(o.key)}" aria-label="${esc(o.label)}">${noneOpt}${latestOpt}${vers}</select>${hint}</label>`;
+      const tipText = o.supersedes ? `选中后取代「${o.supersedes}」` : o.optional ? "可选" : "";
+      const hint = tipText
+        ? `<span class="param-tip" data-tip="${esc(tipText)}" tabindex="0" role="note" aria-label="${esc(tipText)}">!</span>`
+        : "";
+      return `<label class="job-input"><span>${esc(o.label)}${hint}</span><select data-input-key="${esc(o.key)}" aria-label="${esc(o.label)}">${noneOpt}${latestOpt}${vers}</select></label>`;
     })
     .join("");
   const bodyId = `inputs-${job.id.replace(/[^\w-]/g, "-")}`;
@@ -959,6 +976,7 @@ function jobCardHTML(job, opts = {}) {
   const aux = `<div class="job-actions job-actions-aux">
       ${codeEntry ? `<button class="btn btn-quiet btn-sm" data-code-job="${esc(job.id)}" type="button">查看代码</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="该作业没有可查看的代码">无代码</button>`}
       ${hasConclusion ? `<button class="btn btn-quiet btn-sm" data-conclusion-run="${esc(last.runId)}" data-conclusion-job="${esc(job.id)}" type="button">本轮结论</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="运行后自动生成结论">暂无结论</button>`}
+      ${last && last.status !== "running" ? `<button class="btn btn-quiet btn-sm" data-run-outputs="${esc(last.runId)}" data-run-output-job="${esc(job.id)}" type="button">查看输出</button>` : `<button class="btn btn-quiet btn-sm" type="button" disabled title="运行完成后查看目录和内容">暂无输出</button>`}
       ${job.id === "quality.dbt" ? `<a class="btn btn-quiet btn-sm" href="#/dbt/${esc((orchOverlay() && state.orch.projectId) || state.currentProjectId)}${orchOverlay() ? `?instance=${esc(orchOverlay().instance.id)}` : ""}" title="查看 / 新增 / 停用 dbt 用例，单独执行并查看用例在实例里的结果">用例管理</a>` : ""}
     </div>`;
   const warn = job.warn ? `<span class="chip chip-run" title="${esc(job.warn)}">注意</span>` : "";
@@ -966,12 +984,14 @@ function jobCardHTML(job, opts = {}) {
   return `<article class="job${isRunning ? " is-running" : ""}${compact ? " job-compact" : ""}" data-job-card="${esc(job.id)}"${opts.node ? ` data-orch-node="${esc(opts.node)}" data-orch-sig="${esc(orchCardSig(opts.node))}"` : ""}>
     ${opts.strip || ""}
     <div class="job-head">
+      ${opts.seq ? `<span class="chip chip-mono orch-seq" title="执行顺序（依赖深度，同层按工作流顺序）">#${String(opts.seq.n).padStart(2, "0")}</span>` : ""}
       <h3 class="job-title" title="${esc(job.title)}">${esc(job.title)}</h3>
       ${job.track ? `<span class="chip chip-track chip-track-${esc(job.track)}">${esc(TRACK_LABEL[job.track] || job.track)}</span>` : ""}
       ${KIND_LABEL[job.kind] ? `<span class="chip chip-kind chip-kind-${esc(job.kind)}" title="${esc(KIND_LABEL[job.kind].tip)}">${esc(KIND_LABEL[job.kind].zh)}</span>` : DEMO_JOBS.has(job.id) ? `<span class="chip chip-run" title="方法演示：用模拟预测讲评测流程，与真实模型评测无关">方法演示</span>` : ""}
       ${warn}
       ${JOB_KP[job.id] ? kpChip(JOB_KP[job.id]) : ""}
     </div>
+    ${opts.seq && opts.seq.par.length ? `<div class="orch-par-row" title="工作流依赖图里与本节点互不为祖先或后代的节点：${esc(opts.seq.par.map((x) => String(x).padStart(2, "0")).join("、"))}">与 ${esc(orchRangeLabel(opts.seq.par))} 并排</div>` : ""}
     <p class="job-blurb" title="${esc(job.blurb)}">${esc(job.blurb)}</p>
     <div class="job-meta">${job.timeout ? `<span class="chip chip-mono">上限 ${job.timeout}s</span>` : ""}</div>
     ${jobParamsHTML(job)}
@@ -1599,6 +1619,15 @@ const KIND_LABELS = {
   text: "文本",
   table: "Iceberg 表",
   other: "文件",
+  "novel-baseline": "小说基线",
+  "novel-ingest": "清洗目录",
+  "novel-manifest": "划分清单",
+  "novel-table": "小说表格",
+  "novel-ledger": "因果账本",
+  "novel-cpt": "CPT 语料包",
+  "novel-sft": "SFT 样本",
+  "novel-gate": "门禁报告",
+  "novel-report": "对比报告",
 };
 
 function kindLabel(kind) {
@@ -1826,10 +1855,17 @@ function orchOverlay() {
 }
 function orchJobView(job, code) {
   const d = orchOverlay();
-  if (!d) return job;
+  const nodeTitle = {
+    "novel-sft-b0": "B0 少样本基线（不训练）",
+    "novel-sft-b1": "B1 Base → SFT",
+    "novel-cpt-train": "CPT 持续预训练",
+    "novel-sft-b2": "B2 CPT → SFT",
+    "novel-dpo": "B3 on-policy DPO",
+  }[code];
+  if (!d) return nodeTitle ? Object.assign({}, job, { title: nodeTitle }) : job;
   const n = d.nodes ? d.nodes[code] : null;
   const r = orchNodeRun(n);
-  const view = Object.assign({}, job, { lastRun: r || null, running: Boolean(r && r.status === "running") });
+  const view = Object.assign({}, job, nodeTitle ? { title: nodeTitle } : {}, { lastRun: r || null, running: Boolean(r && r.status === "running") });
   if (!r) view.lastRunLabel = !n ? `实例 #${d.instance.id}：该节点未执行` : n.runId ? `实例 #${d.instance.id}：运行 ${n.runId} 的记录读取中` : `实例 #${d.instance.id}：调度器状态${ORCH_STATE_LABEL[n.state] || n.state}，还没从节点日志里找到对应的作业运行`;
   return view;
 }
@@ -1846,15 +1882,56 @@ function orchCardSig(code) {
   const r = d && d.nodes && orchNodeRun(d.nodes[code]);
   return d ? `${d.instance.id}:${r ? r.runId + ":" + r.status : "-"}` : "none";
 }
+// 把编号列表压成区间：[2,3,4,5,6,7,9] → "02–07、09"
+function orchRangeLabel(nums) {
+  const pad = (x) => String(x).padStart(2, "0");
+  const out = [];
+  let i = 0;
+  while (i < nums.length) {
+    let j = i;
+    while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+    out.push(j > i ? `${pad(nums[i])}–${pad(nums[j])}` : pad(nums[i]));
+    i = j + 1;
+  }
+  return out.join("、");
+}
+// 执行编号：按 DAG 层级（依赖深度）排 1..N，同层保持工作流里的先后。
+// 并排：两个节点互不为祖先/后代，即可同时执行，列出对方的编号。
+function orchSeqMap(wf) {
+  const order = wf.tasks.slice().sort((a, b) => a.level - b.level);
+  const pre = {};
+  for (const t of wf.tasks) pre[t.code] = [];
+  for (const e of wf.edges || []) (pre[e.to] = pre[e.to] || []).push(e.from);
+  const ancestors = (c, acc = new Set()) => {
+    for (const p of pre[c] || []) if (!acc.has(p)) { acc.add(p); ancestors(p, acc); }
+    return acc;
+  };
+  const anc = {};
+  for (const t of wf.tasks) anc[t.code] = ancestors(t.code);
+  const out = {};
+  order.forEach((t, i) => { out[t.code] = { n: i + 1, par: [] }; });
+  for (const a of wf.tasks) {
+    for (const b of wf.tasks) {
+      if (a.code === b.code || anc[a.code].has(b.code) || anc[b.code].has(a.code)) continue;
+      out[a.code].par.push(out[b.code].n);
+    }
+    out[a.code].par.sort((x, y) => x - y);
+  }
+  return out;
+}
 function orchPipelineHTML() {
   const o = state.orch;
   const head = (inner) => `<section class="section" id="orch-section">
-    <div class="section-head"><h2 class="section-title">编排流水线</h2><span class="section-note">调度器工作流 · 节点即作业卡片 · 单张卡片「运行」只跑该作业，不经调度器</span></div>${inner}</section>`;
+    <div class="section-head"><h2 class="section-title">编排流水线</h2><span class="section-note">一键启动完整工作流 · DS 按依赖自动串行 / 并行调度 · 单张卡片「运行」只跑该作业</span></div>${inner}</section>`;
   if (!o.data && o.loading) return head(`<p class="io-empty">正在读取调度器…</p>`);
   if (!o.data) return head(`<p class="io-empty">尚未读取。</p>`);
   const d = o.data;
   if (d.reachable === false) return head(`<div class="empty"><b>调度器不可达</b>${esc(d.error || "")}<br>在 dataclose 目录运行 <code>./start.sh scheduler</code>，起来后刷新本页。</div>`);
-  if (!d.workflows || !d.workflows.length) return head(`<div class="empty"><b>本项目在调度器里还没有工作流</b>${esc(d.note || "")}<br>在「09 监控回流」站运行「同步主线到 DolphinScheduler」即可生成。</div>`);
+  if (!d.workflows || !d.workflows.length) return head(`<div class="empty"><b>本项目还没有已同步的工作流</b>${esc(d.note || "")}
+    <p style="margin-top:var(--sp-3)">点击一次后，系统会先把项目绑定的链路同步到 DolphinScheduler，再由调度器按依赖自动完成串行与并行节点。</p>
+    <button class="btn btn-primary" data-orch-run="" data-orch-name="项目完整流水线" type="button">${ICON.play} 一键同步并启动完整流水线</button>
+    <p class="panel-note" style="margin-top:var(--sp-2)">首次同步只需执行一次；后续点击会直接新起一个 DS 工作流实例。</p>
+  </div>`);
   const wf = d.workflows.find((w) => w.code === (o.workflow || d.workflow)) || d.workflows[0];
   const insts = (d.instances || []).filter((x) => x.workflow === wf.code);
   const sel = d.instance && d.instance.workflow === wf.code ? d.instance : null;
@@ -1866,13 +1943,14 @@ function orchPipelineHTML() {
   const cols = {};
   for (const t of wf.tasks) (cols[t.level] = cols[t.level] || []).push(t);
   const levels = Object.keys(cols).map(Number).sort((a, b) => a - b);
+  const seqs = orchSeqMap(wf);
   const colHTML = levels
     .map((lv, i) => {
       const cards = cols[lv]
         .map((t) => {
           const job = state.jobs.find((j) => j.id === t.jobId);
           if (!job) return `<div class="job job-compact is-missing">节点 ${esc(t.name)}：作业 ${esc(t.jobId)} 不存在</div>`;
-          return jobCardHTML(orchJobView(job, t.code), { compact: true, node: t.code, strip: orchStripHTML(t.code) });
+          return jobCardHTML(orchJobView(job, t.code), { compact: true, node: t.code, strip: orchStripHTML(t.code), seq: seqs[t.code] });
         })
         .join("");
       return `${i ? `<div class="orch-arrow" aria-hidden="true">→</div>` : ""}<div class="orch-col" data-level="${lv}">${cards}</div>`;
@@ -1891,7 +1969,7 @@ function orchPipelineHTML() {
       <span class="orch-spacer"></span>
       ${(() => {
         const busy = insts.find((x) => ORCH_RUNNING.test(String(x.state)));
-        const btn = `<button class="btn btn-primary btn-sm" data-orch-run="${esc(wf.code)}" data-orch-name="${esc(wf.name)}" type="button"${busy || wf.release !== "ONLINE" ? " disabled" : ""} title="${busy ? `新起一个实例；实例 #${esc(busy.id)} 正在运行，主线节点共用湖仓与训练资源，同一时间只跑一个实例` : wf.release !== "ONLINE" ? "工作流未上线" : "通过调度器新起一个实例，按依赖跑完整条工作流"}">${ICON.play} 新起一次运行</button>`;
+        const btn = `<button class="btn btn-primary btn-sm" data-orch-run="${esc(wf.code)}" data-orch-name="${esc(wf.name)}" type="button"${busy || wf.release !== "ONLINE" ? " disabled" : ""} title="${busy ? `新起一个实例；实例 #${esc(busy.id)} 正在运行，主线节点共用湖仓与训练资源，同一时间只跑一个实例` : wf.release !== "ONLINE" ? "工作流未上线" : "通过调度器新起一个实例，按依赖自动串行或并行执行完整工作流"}">${ICON.play} 一键启动完整流水线</button>`;
         const note = busy ? `<span class="orch-busy">实例 #${esc(busy.id)} 运行中，结束后可新起${!sel || String(sel.id) !== String(busy.id) ? ` · <a href="javascript:void 0" data-orch-goto="${esc(busy.id)}">切到 #${esc(busy.id)}</a>` : ""}</span>` : "";
         return btn + note;
       })()}
@@ -2184,6 +2262,8 @@ const ORCH_STAGES = [
   ["入湖与报告", ["lakehouse.loop", "pipeline.report"]],
   ["Grokking", ["grok.gen-algo", "grok.train", "grok.curve", "grok.sweep"]],
   ["算术涌现", ["arith.gen", "arith.train", "arith.curve"]],
+  // 小说长程状态追踪：节点多、名字长，编排页按这一组做跳转（第一个节点是 n6 配比）
+  ["小说状态追踪", ["novel.cpt-mix", "novel.sft-build", "novel.gate", "novel.cpt-train", "novel.sft", "novel.dpo", "novel.compare"]],
 ];
 function orchStageNavHTML(wf) {
   const byLevel = wf.tasks.slice().sort((a, b) => a.level - b.level);
@@ -2636,16 +2716,49 @@ function patchOrchestration() {
   } else if (!sum && fresh) ok = false;
   return ok;
 }
+async function waitForOrchestrationSync(pid, syncRunId, code, name, attempt = 0) {
+  if (state.currentProjectId !== pid || attempt > 120) {
+    if (attempt > 120) toast("工作流同步时间较长，请稍后刷新编排流水线", "warn");
+    return;
+  }
+  try {
+    const d = await getJSON(`/api/runs/${encodeURIComponent(syncRunId)}`);
+    const run = d.run || {};
+    if (run.status === "error") {
+      toast(`工作流同步失败：${run.note || "请打开同步运行查看日志"}`, "err");
+      location.hash = `#/run/${encodeURIComponent(syncRunId)}`;
+      return;
+    }
+    if (run.status === "success") {
+      // 同步脚本结束后，DS 的定义已上线；让后端重新读取定义，再启动一次实例。
+      const started = await postJSON(`/api/projects/${encodeURIComponent(pid)}/orchestration/launch`, { workflow: code, sync: false });
+      if (started.phase === "syncing") return setTimeout(() => waitForOrchestrationSync(pid, started.syncRun.runId, code, name, attempt + 1), 1500);
+      toast(`已通过调度器启动「${name}」`, "ok");
+      state.orch.instance = null;
+      return setTimeout(() => loadOrchestration(pid), 1500);
+    }
+  } catch (e) {
+    if (attempt > 5) {
+      toast("等待工作流同步失败：" + e.message, "err");
+      return;
+    }
+  }
+  setTimeout(() => waitForOrchestrationSync(pid, syncRunId, code, name, attempt + 1), 2500);
+}
 async function runOrchestration(code, name) {
   const pid = state.currentProjectId;
   const ok = await openDialog({
-    title: `运行整条工作流「${name}」`,
-    body: `<p>通过调度器按依赖依次启动每个节点对应的作业。每个节点的前置条件、湖仓门禁与可信度检查仍由控制台强制，判定为不通过的关键节点会让工作流停下。</p><p style="margin-top:var(--sp-3);color:var(--muted)">主线含训练，通常 15–60 分钟；可以离开本页，状态会保留。</p>`,
-    confirmText: "开始运行",
+    title: `一键启动完整流水线「${name}」`,
+    body: `<p>系统会先确保项目当前绑定的流水线已同步到 DolphinScheduler，再启动整条工作流。调度器按节点依赖自动串行或并行执行，前置条件、湖仓门禁与可信度检查仍由控制台在每个节点强制。</p><p style="margin-top:var(--sp-3);color:var(--muted)">首次启动和后续启动都会校准工作流定义；主线含训练，通常 15–60 分钟，可以离开本页，状态会保留。</p>`,
+    confirmText: "一键启动",
   });
   if (!ok) return;
   try {
-    const r = await postJSON(`/api/projects/${encodeURIComponent(pid)}/orchestration/run`, { workflow: code });
+    const r = await postJSON(`/api/projects/${encodeURIComponent(pid)}/orchestration/launch`, { workflow: code || undefined });
+    if (r.phase === "syncing") {
+      toast("正在同步工作流，完成后会自动启动整条流水线", "ok");
+      return waitForOrchestrationSync(pid, r.syncRun.runId, code || undefined, name);
+    }
     if (r && r.ok === false) throw new Error(r.error || "启动失败");
     toast(`已通过调度器启动「${name}」`, "ok");
     state.orch.instance = null; // 自动切到最新实例
@@ -2780,6 +2893,51 @@ function copyText(t) {
 }
 
 let assetReq = 0;
+function closeOutputDrawer() {
+  const root = document.getElementById("drawer-root");
+  const el = root.querySelector(".output-drawer");
+  if (!el) return;
+  el.classList.remove("is-open");
+  const bd = root.querySelector(".drawer-backdrop.output-backdrop");
+  if (bd) bd.classList.remove("is-open");
+  setTimeout(() => { el.remove(); bd?.remove(); }, 220);
+}
+let outputReq = 0;
+async function openRunOutputs(runId, jobId) {
+  closeDrawer();
+  closeAssetDrawer();
+  closeCodeDrawer();
+  closeOutputDrawer();
+  const root = document.getElementById("drawer-root");
+  const backdrop = document.createElement("div");
+  backdrop.className = "drawer-backdrop output-backdrop";
+  backdrop.addEventListener("click", closeOutputDrawer);
+  root.appendChild(backdrop);
+  const el = document.createElement("aside");
+  el.className = "drawer output-drawer";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  el.innerHTML = `<div class="drawer-head"><div class="drawer-title-wrap"><div class="drawer-title">运行输出</div><div class="drawer-meta">${esc(jobId)} · ${esc(runId)}</div></div><button class="btn btn-quiet drawer-close" data-output-close type="button" aria-label="关闭">${ICON.close}</button></div><div class="drawer-body" data-output-body><p class="io-empty">正在读取输出目录…</p></div><div class="drawer-foot"><button class="btn btn-quiet" data-output-close type="button">关闭</button></div>`;
+  root.appendChild(el);
+  el.querySelectorAll("[data-output-close]").forEach((b) => b.addEventListener("click", closeOutputDrawer));
+  requestAnimationFrame(() => { backdrop.classList.add("is-open"); el.classList.add("is-open"); });
+  const req = ++outputReq;
+  try {
+    const d = await getJSON(`/api/runs/${encodeURIComponent(runId)}`);
+    if (req !== outputReq) return;
+    const body = el.querySelector("[data-output-body]");
+    const assets = d.assets || [];
+    const declared = d.artifacts || [];
+    const assetHTML = assets.length
+      ? `<section class="asset-section"><h3 class="panel-title">可查看的输出目录</h3><div class="output-assets">${assets.map((a) => `<div class="output-asset"><div><b>${esc(a.name)}</b><p class="muted">${esc(a.kind)} · ${esc(a.path || "")} · ${a.files || 0} 个文件 · ${fmtBytes(a.bytes || 0)}</p><p class="muted">${esc(a.note || "按输出类型打开预览")}</p></div><button class="btn btn-primary btn-sm" data-output-asset="${esc(a.id)}" type="button">打开目录</button></div>`).join("")}</div></section>`
+      : `<div class="empty"><b>还没有版本化输出</b><p>该运行没有生成可入账的输出目录。可以查看下面的声明路径或打开日志。</p></div>`;
+    const declaredHTML = declared.length ? `<section class="asset-section"><h3 class="panel-title">作业声明的输出</h3><div class="io-list">${declared.map((a) => `<div class="io-item"><span class="io-path">${esc(a.path)}</span><span class="io-val">${a.exists ? `${a.files} 个文件 · ${fmtBytes(a.bytes)}` : "未生成"}</span></div>`).join("")}</div></section>` : "";
+    body.innerHTML = assetHTML + declaredHTML;
+    body.querySelectorAll("[data-output-asset]").forEach((b) => b.addEventListener("click", () => { const id = b.dataset.outputAsset; closeOutputDrawer(); openAsset(id, "preview"); }));
+  } catch (e) {
+    if (req === outputReq) el.querySelector("[data-output-body]").innerHTML = `<div class="wb-error"><b>读取输出失败</b><p>${esc(e.message)}</p></div>`;
+  }
+}
 async function openAsset(assetId, mode) {
   closeDrawer();
   closeAssetDrawer();
@@ -3142,6 +3300,43 @@ function renderAssetBody() {
         ? `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`
         : ""
     }${(p.files || []).length ? `<div class="io-list">${p.files.map((f) => `<div class="io-item"><span class="io-path">${esc(f.name)}</span><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div>` : ""}`;
+  } else if (String(p.kind || "").startsWith("novel-")) {
+    const tableHTML = (t) => {
+      if (!t) return "";
+      const cols = (t.columns || []).map((c) => c.name || c);
+      const rows = (t.rows || []).slice(0, 50);
+      return `<section class="asset-subsection"><h4>${esc(t.title || t.file || "表格")}</h4>${t.error ? `<p class="wb-error">${esc(t.error)}</p>` : ""}${cols.length ? `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`).join("")}</tbody></table></div><p class="io-empty">显示 ${rows.length} 行</p>` : `<p class="io-empty">没有可读取的表格行。</p>`}</section>`;
+    };
+    const docsHTML = (p.documents || []).map((d) => {
+      const meta = d.role
+        ? `<div class="asset-doc-meta"><span class="asset-doc-role">${esc(d.role)}</span><span class="asset-doc-source">来源：${esc(d.source || "—")}</span>${d.detail ? `<p class="asset-doc-detail">${esc(d.detail)}</p>` : ""}</div>`
+        : "";
+      return `<section class="asset-subsection"><h4>${esc(d.title)}</h4>${meta}${d.text != null ? `<pre class="asset-text">${esc(d.text)}</pre>` : `<pre class="asset-text">${esc(JSON.stringify(d.value, null, 2))}</pre>`}</section>`;
+    }).join("");
+    const sampleHTML = (p.samples || []).map((s) => `<section class="asset-subsection"><h4>${esc(s.title)} <span class="muted">${s.total} 条，展示前 ${s.rows.length} 条</span></h4><div class="novel-sample-list">${s.rows.map((r) => `<details><summary>${esc(r.sample_id || r.fact_id || "样本")}</summary><pre class="asset-text">${esc(JSON.stringify(r, null, 2))}</pre></details>`).join("")}</div></section>`).join("");
+    previewHTML = `${docsHTML}${(p.tables || []).map(tableHTML).join("")}${sampleHTML || ""}${(p.files || []).length ? `<section class="asset-subsection"><h4>目录文件</h4><div class="io-list">${p.files.map((f) => `<div class="io-item"><a class="io-path" href="${esc(f.url)}">${esc(f.name)}</a><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div></section>` : ""}`;
+  } else if (p.kind === "model") {
+    const pts = p.curve || [];
+    const W = 640, H = 160, pad = 8;
+    let curveHTML;
+    if (pts.length > 1) {
+      const ys = pts.map((d) => d.loss).concat(pts.filter((d) => d.val != null).map((d) => d.val));
+      const lo = Math.min(...ys), hi = Math.max(...ys);
+      const x = (i) => pad + (i * (W - 2 * pad)) / (pts.length - 1);
+      const y = (v) => H - pad - ((v - lo) / Math.max(1e-9, hi - lo)) * (H - 2 * pad);
+      const line = (key) => pts.map((d, i) => (d[key] == null ? null : `${x(i).toFixed(1)},${y(d[key]).toFixed(1)}`)).filter(Boolean).join(" ");
+      const hasVal = pts.some((d) => d.val != null);
+      curveHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="loss 曲线" style="width:100%;height:auto;border:1px solid var(--line,#e5e7eb);border-radius:6px">
+        <polyline fill="none" stroke="#3b82f6" stroke-width="1.6" points="${line("loss")}" />
+        ${hasVal ? `<polyline fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4 3" points="${line("val")}" />` : ""}
+      </svg><p class="io-empty">${pts.length} 点 · 实线 train_loss${hasVal ? "，虚线 val_novel_loss" : ""} · 区间 ${lo.toFixed(4)} ~ ${hi.toFixed(4)}${p.curveFrom ? " · " + esc(p.curveFrom) : ""}</p>`;
+    } else {
+      curveHTML = `<p class="io-empty">没有可画的训练曲线（缺 train_curve.jsonl）。</p>`;
+    }
+    const fl = (p.files || []).length
+      ? `<div class="io-list">${p.files.map((f) => `<div class="io-item"><a class="io-path" href="${esc(f.url)}">${esc(f.name)}</a><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div>`
+      : "";
+    previewHTML = `${curveHTML}${fl}`;
   } else if (p.columns) {
     const cols = p.columns.map((c) => c.name);
     const rows = p.rows || [];
@@ -3385,9 +3580,9 @@ function labCardsHTML() {
         const ok = labStepDone(lab, i, st);
         const manual = !!st.manual;
         return `<li class="lab-step${ok ? " is-done" : ""}">
-        <span class="lab-step-num">${String(i + 1).padStart(2, "0")}</span>
+        <span class="lab-step-num">${String(st.num ?? i + 1).padStart(2, "0")}</span>
         <div class="lab-step-body">
-          <div class="lab-step-title">${esc(st.title)} ${ok ? '<span class="chip chip-run">已跑通</span>' : ""}${manual ? '<span class="chip">手动</span>' : ""}</div>
+          <div class="lab-step-title">${esc(st.title)} ${ok ? '<span class="chip chip-run">已跑通</span>' : ""}${manual ? '<span class="chip">手动</span>' : ""}${st.par ? `<span class="chip">与 ${String(st.par).padStart(2, "0")} 并排</span>` : ""}</div>
           <p class="lab-step-desc">${esc(st.desc)}</p>
           ${st.cmd ? `<pre class="lab-cmd">${esc(st.cmd)}</pre>` : ""}
           <div class="lab-step-foot">
@@ -3498,6 +3693,52 @@ function bindKpEvents() {
     const el = e.target.closest && e.target.closest("[data-kp]");
     if (el && el.classList.contains("kp-chip")) showKpTip(el);
     else if (!e.target.closest || !e.target.closest("#kp-tooltip")) hideKpTip();
+  });
+}
+
+function showParamTip(el) {
+  const text = el.dataset.tip || el.getAttribute("aria-label") || "";
+  if (!text) return;
+  let tip = document.getElementById("param-tooltip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "param-tooltip";
+    tip.className = "param-tooltip";
+    document.body.appendChild(tip);
+  }
+  tip.textContent = text;
+  tip.classList.add("is-open");
+  const r = el.getBoundingClientRect();
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
+  let left = Math.max(12, Math.min(r.left, window.innerWidth - tw - 12));
+  let top = r.bottom + 8;
+  if (top + th > window.innerHeight - 8) top = Math.max(8, r.top - th - 8);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+
+function hideParamTip() {
+  const tip = document.getElementById("param-tooltip");
+  if (tip) tip.classList.remove("is-open");
+}
+
+function bindParamTips() {
+  document.addEventListener("mouseover", (e) => {
+    const el = e.target.closest && e.target.closest("[data-tip]");
+    if (el) showParamTip(el);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const el = e.target.closest && e.target.closest("[data-tip]");
+    if (el && !el.contains(e.relatedTarget)) hideParamTip();
+  });
+  document.addEventListener("focusin", (e) => {
+    const el = e.target.closest && e.target.closest("[data-tip]");
+    if (el) showParamTip(el);
+  });
+  document.addEventListener("focusout", (e) => {
+    const el = e.target.closest && e.target.closest("[data-tip]");
+    if (el) hideParamTip();
   });
 }
 
@@ -4076,13 +4317,14 @@ async function refreshAll(manual) {
   const req = ++refreshReq;
   const pid = state.currentProjectId;
   try {
-    const [health, jobs, runs, inventory, artifacts, codeList] = await Promise.all([
+    const [health, jobs, runs, inventory, artifacts, codeList, inputOptions] = await Promise.all([
       getJSON("/api/health" + (manual ? "?fresh=1" : "")),
       getJSON("/api/jobs?project=" + encodeURIComponent(pid)),
       getJSON("/api/runs?limit=80&project=" + encodeURIComponent(pid)),
       getJSON("/api/inventory"),
       getJSON("/api/artifacts"),
       getJSON("/api/code/list").catch(() => ({ entries: [] })),
+      getJSON("/api/input-options?project=" + encodeURIComponent(pid)).catch(() => ({ files: [], dirs: [] })),
     ]);
     if (req !== refreshReq) return; // 后发刷新已作废本响应
     state.health = health;
@@ -4091,6 +4333,7 @@ async function refreshAll(manual) {
     state.inventory = inventory.inventory;
     state.artifacts = artifacts.files;
     state.code.entries = codeList.entries || [];
+    state.inputOptions = { files: inputOptions.files || [], dirs: inputOptions.dirs || [] };
     const byJob = {};
     for (const e of state.code.entries) for (const j of e.jobs || []) if (!byJob[j.id]) byJob[j.id] = e;
     state.code.byJob = byJob;
@@ -4244,13 +4487,18 @@ function viewRunReport(runId) {
   const inputs = effInputs(c.inputs).map((i) => `${esc(i.key)}=${esc(inputTagJS(i))}`).join(" · ");
   const kpis = (c.metrics || [])
     .map(
-      (m) => `<div class="report-kpi"><div class="v">${esc(m.display != null ? m.display : m.value)}${m.unit ? " " + esc(m.unit) : ""}</div><div class="l">${esc(labelZh(m.label))}</div></div>`
+      (m) => `<div class="report-kpi${m.good === true ? " good" : m.good === false ? " bad" : ""}"><div class="v">${esc(m.display != null ? m.display : m.value)}${m.unit ? " " + esc(m.unit) : ""}</div><div class="l">${esc(labelZh(m.label))}</div></div>`
     )
     .join("");
   const charts = (c.charts || []).map(reportChartHTML).join("");
   const caveats = (c.caveats || [])
     .map((x) => `<li>${esc(labelZh(x))}${labelEn(x) ? `<br><span style="color:var(--muted)">${esc(labelEn(x))}</span>` : ""}</li>`)
     .join("");
+  const keyPoints = (c.keyPoints || []).map((x) => {
+    const en = (v) => labelEn(v) ? `<br><span class="en">${esc(labelEn(v))}</span>` : "";
+    if (x && x.point) return `<li><b>${esc(labelZh(x.point))}</b>${en(x.point)}<div class="next-why">判断：${esc(labelZh(x.meaning))}${en(x.meaning)}</div><div class="next-why">下一步：${esc(labelZh(x.suggestion))}${en(x.suggestion)}</div></li>`;
+    return `<li>${esc(labelZh(x))}${en(x)}</li>`;
+  }).join("");
   const outcome = runOutcome(run, c.verdict);
   const steps = run.status === "success" ? nextStepsFor(c.jobId, outcome, c.nextActions) : [{ id: c.jobId, why: "运行失败：看日志修复后重跑本步", src: "重跑" }];
   const actions = steps
@@ -4287,6 +4535,7 @@ function viewRunReport(runId) {
     ${charts ? `<div class="report-charts">${charts}</div>` : ""}
     <h2 class="section-title">数据解读</h2>
     <div class="report-interpret">${esc(labelZh(c.interpretation))}<span class="en">${esc(labelEn(c.interpretation))}</span></div>
+    ${keyPoints ? `<h2 class="section-title">关键事项</h2><ul class="flow-list">${keyPoints}</ul>` : ""}
     ${aiBlock}
     ${caveats ? `<h3 class="section-title">边界与注意事项</h3><ul class="caveat-list">${caveats}</ul>` : ""}
     <h3 class="section-title">上一步（本次实际用到的上游）</h3>${prevSteps ? `<ul class="flow-list">${prevSteps}</ul>` : `<p class="empty-hint">起点作业，没有上游。</p>`}
@@ -4480,6 +4729,7 @@ function bindViewEvents() {
       timer = setTimeout(apply, 200);
     });
   }
+  main.querySelectorAll("[data-run-outputs]").forEach((b) => b.addEventListener("click", () => openRunOutputs(b.dataset.runOutputs, b.dataset.runOutputJob || "作业")));
   main.querySelectorAll("[data-conclusion-run]").forEach((b) =>
     b.addEventListener("click", () => openConclusionDialog(b.dataset.conclusionRun, b.dataset.conclusionJob))
   );
@@ -4496,7 +4746,7 @@ function bindViewEvents() {
       loadOrchestration(state.orch.projectId);
     })
   );
-  main.querySelectorAll("[data-orch-run]").forEach((b) => b.addEventListener("click", () => runOrchestration(b.dataset.orchRun, b.dataset.orchName)));
+  main.querySelectorAll("[data-orch-run]").forEach((b) => b.addEventListener("click", () => runOrchestration(b.dataset.orchRun, b.dataset.orchName || "项目完整流水线")));
   bindPipeEvents(main);
   bindOrchScroller(main);
   bindDbtCases(main);
@@ -4695,6 +4945,7 @@ function init() {
     });
   }
   bindKpEvents();
+  bindParamTips();
   loadProjects();
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.drawer.runId) closeDrawer();

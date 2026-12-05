@@ -10,7 +10,7 @@
   - nuScenes：世界 → 车身（用该关键帧 LIDAR_TOP 的自车位姿逆变换）
 类别统一：car / truck / bus / pedestrian / cyclist / other
 
-运行：python labs/surround/x_kitti_unify.py --kitti-labels ../../dataclose/datasets/data/training/label_2 --limit 2000
+运行：python labs/surround/x_kitti_unify.py --kitti-labels <dataclose>/datasets/data/training/label_2 --limit 2000
 """
 import argparse
 import glob

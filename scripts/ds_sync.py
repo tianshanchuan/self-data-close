@@ -118,6 +118,82 @@ ARITH = [
     ("arith-curve", "arith.curve", {"train": I}, ["arith-train"], False, None, ARITH_OK),
     ("report", "pipeline.report", {}, ["arith-curve"], True),
 ]
+# 小说长程状态追踪（项目C）：CPT 配比 → SFT 样本 → 硬门禁 → B1/B2 训练 → DPO → B0~B3 对比 → 总报告
+# 起点在 n5 之后：账本抽取要人工抽查 audit_result.json 才放行（G5），不适合放进无人值守的编排。
+# 三态结论（已注入/尚未注入/训练不足 等）都是实验结果，不是节点故障；故障仍是 verdict=fail。
+NOVEL_CPT_OK = ["已注入", "尚未注入", "训练不足"]
+NOVEL_SFT_OK = ["已学会", "部分学会", "训练不足"]
+NOVEL_DPO_OK = ["已对齐", "部分对齐", "训练不足"]
+NOVEL_CMP_OK = ["闭环成立", "部分成立", "不成立"]
+# DS 节点不携带 API 密钥，只携带模型名；密钥和 endpoint 由控制台进程的 .env 注入。
+# 默认 profile 是真实的 0.6B LoRA 冒烟，不是 tiny/mock；标准训练可通过 NOVEL_PROFILE=standard 覆盖。
+def novel_env(name, default=""):
+    return os.environ.get(name, default).strip()
+
+NOVEL_PROFILE = novel_env("NOVEL_PROFILE", "smoke").lower()
+if NOVEL_PROFILE not in ("smoke", "standard"):
+    raise RuntimeError("NOVEL_PROFILE 只能是 smoke 或 standard")
+NOVEL_MODEL = novel_env("NOVEL_MODEL", "Qwen/Qwen3-0.6B-Base" if NOVEL_PROFILE == "smoke" else "Qwen/Qwen3-8B-Base")
+NOVEL_MODE = novel_env("NOVEL_MODE", "lora")
+NOVEL_RUNTIME = novel_env("NOVEL_RUNTIME", "auto")
+NOVEL_CPT_LR = novel_env("NOVEL_CPT_LR", "1e-4" if NOVEL_MODE == "lora" else "1e-5")
+NOVEL_EXTRACTOR_A = novel_env("NOVEL_EXTRACTOR_A", "")
+NOVEL_EXTRACTOR_B = novel_env("NOVEL_EXTRACTOR_B", "")
+NOVEL_ACTION_MODEL = novel_env("NOVEL_ACTION_MODEL", "")
+NOVEL_TRAP_MODEL = novel_env("NOVEL_TRAP_MODEL", "")
+NOVEL_EVAL_JUDGE = novel_env("NOVEL_EVAL_JUDGE", "")
+NOVEL_DPO_JUDGE = novel_env("NOVEL_DPO_JUDGE", "")
+NOVEL_PROBE_MODEL = novel_env("NOVEL_PROBE_MODEL", "")
+NOVEL_REPLAY_FILE = novel_env("NOVEL_REPLAY_FILE", "")
+NOVEL_REPLAY_WIKI = novel_env("NOVEL_REPLAY_WIKI", "${INPUTS}/novel/replay_raw/wiki.json")
+NOVEL_REPLAY_SKYPILE = novel_env("NOVEL_REPLAY_SKYPILE", "")
+NOVEL_REPLAY_SKYPILE_RATIO = float(novel_env("NOVEL_REPLAY_SKYPILE_RATIO", "0.15"))
+NOVEL_REPLAY_CHARS = int(novel_env("NOVEL_REPLAY_CHARS", "3500000"))
+NOVEL_GENERAL_SFT = novel_env("NOVEL_GENERAL_SFT", "")
+# n0 按 --cmmlu-n 自动备题，产物固定在这个路径；n9 评估时复用同一份题库，口径一致
+NOVEL_CMMLU_FILE = novel_env("NOVEL_CMMLU_FILE", "${ARTIFACTS}/novel/00_baseline/cmmlu_subset.jsonl")
+NOVEL_MAX_CALLS = int(novel_env("NOVEL_MAX_CALLS", "200000"))
+NOVEL_API_BASE = novel_env("NOVEL_API_BASE", novel_env("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"))
+NOVEL_API_KEY = novel_env("NOVEL_API_KEY", novel_env("DEEPSEEK_API_KEY", ""))
+NOVEL_FINAL = novel_env("NOVEL_FINAL", "1") in ("1", "true", "yes")
+
+# API 抽取和裁判必须显式配置 api:MODEL，避免真实流水线误跑成 mock 或空参数。
+NOVEL_API_REQUIRED = {
+    "NOVEL_EXTRACTOR_A": NOVEL_EXTRACTOR_A,
+    "NOVEL_EXTRACTOR_B": NOVEL_EXTRACTOR_B,
+    "NOVEL_ACTION_MODEL": NOVEL_ACTION_MODEL,
+    "NOVEL_TRAP_MODEL": NOVEL_TRAP_MODEL,
+    "NOVEL_DPO_JUDGE": NOVEL_DPO_JUDGE,
+}
+
+# 单机只有一张卡：B0 → B1 → CPT → B2 → DPO 串行；数据准备阶段的 Replay 准备、CPT 配比与账本仍可并行。
+# B0 使用真实基座做少样本评测，不再把它留在流水线外。
+NOVEL = [
+    ("novel-check", "novel.check", {}, [], False, {"model": NOVEL_MODEL, "probe_model": NOVEL_PROBE_MODEL}),
+    ("novel-ingest", "novel.ingest", {}, ["novel-check"], False),
+    ("novel-holdout", "novel.holdout", {}, ["novel-ingest"], False),
+    ("novel-dedup", "novel.dedup", {}, ["novel-holdout"], False),
+    ("novel-filter", "novel.filter", {}, ["novel-dedup"], False),
+    # Replay 语料只依赖过滤后的章节数（用来估需要多少 token），不依赖账本，可以和账本并行。
+    ("novel-replay", "novel.replay", {}, ["novel-filter"], False, {
+        "wiki_file": NOVEL_REPLAY_WIKI,
+        "skypile_file": NOVEL_REPLAY_SKYPILE,
+        "skypile_ratio": NOVEL_REPLAY_SKYPILE_RATIO,
+        "target_chars": NOVEL_REPLAY_CHARS,
+    }),
+    ("novel-cpt-mix", "novel.cpt-mix", {}, ["novel-replay"], False, {"replay_file": NOVEL_REPLAY_FILE}),
+    ("novel-ledger", "novel.ledger", {}, ["novel-filter"], False, {"extractor_a": NOVEL_EXTRACTOR_A, "extractor_b": NOVEL_EXTRACTOR_B, "max_calls": NOVEL_MAX_CALLS}),
+    ("novel-sft-build", "novel.sft-build", {}, ["novel-ledger"], False, {"action_model": NOVEL_ACTION_MODEL, "trap_model": NOVEL_TRAP_MODEL, "general_sft": NOVEL_GENERAL_SFT}),
+    ("novel-gate", "novel.gate", {}, ["novel-cpt-mix", "novel-sft-build"], False),
+    ("novel-sft-b0", "novel.sft", {}, ["novel-gate"], False, {"b0": NOVEL_FINAL, "final": NOVEL_FINAL, "model": NOVEL_MODEL, "run_name": "b0"}, NOVEL_SFT_OK),
+    ("novel-sft-b1", "novel.sft", {}, ["novel-sft-b0"], False, {"final": NOVEL_FINAL, "model": NOVEL_MODEL, "init": "base", "run_name": "b1", "judge": NOVEL_EVAL_JUDGE}, NOVEL_SFT_OK),
+    ("novel-cpt-train", "novel.cpt-train", {}, ["novel-sft-b1"], False, {"model": NOVEL_MODEL, "mode": NOVEL_MODE, "lr": NOVEL_CPT_LR, "runtime": NOVEL_RUNTIME, "cmmlu_file": NOVEL_CMMLU_FILE, "run_name": "r1"}, NOVEL_CPT_OK),
+    ("novel-sft-b2", "novel.sft", {}, ["novel-cpt-train"], False, {"final": NOVEL_FINAL, "model": NOVEL_MODEL, "init": "cpt", "cpt_run": "r1", "run_name": "b2", "judge": NOVEL_EVAL_JUDGE}, NOVEL_SFT_OK),
+    ("novel-dpo", "novel.dpo", {}, ["novel-sft-b2"], False, {"final": NOVEL_FINAL, "sft_run": "b2", "judge": NOVEL_DPO_JUDGE, "run_name": "b3"}, NOVEL_DPO_OK),
+    ("novel-compare", "novel.compare", {}, ["novel-dpo"], False, {"b0_run": "b0", "b1_run": "b1", "b2_run": "b2", "b3_run": "b3"}, NOVEL_CMP_OK),
+    ("report", "pipeline.report", {}, ["novel-compare"], True),
+]
+
 # 冒烟工作流：只验证「调度器 → 控制台」回调链路（几分钟跑完，不训练）
 SMOKE = [
     ("dbt-dataset", "quality.dbt", {"dataset": "latest"}, [], False),
@@ -197,7 +273,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--project-id", default=os.environ.get("projectId", "default"))
-    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround", "grok", "arith"], default="mainline")
+    ap.add_argument("--pipeline", choices=["mainline", "smoke", "recipe", "surround", "grok", "arith", "novel"], default="mainline")
     args = ap.parse_args()
     global PIPELINE, WF_NAME
     if args.pipeline == "smoke":
@@ -210,11 +286,27 @@ def main():
         PIPELINE, WF_NAME = GROK, "sdc-grok"
     elif args.pipeline == "arith":
         PIPELINE, WF_NAME = ARITH, "sdc-arith"
+    elif args.pipeline == "novel":
+        PIPELINE, WF_NAME = NOVEL, "sdc-novel"
     # 工作流名按控制台项目隔离：同名会让后同步的项目覆盖先同步的项目（节点里的 projectId 被改写，原项目看不到这条工作流）
     LEGACY_NAME = WF_NAME
     WF_NAME = f"{LEGACY_NAME}-{args.project_id}"
     report = {"task": "同步主线到 DolphinScheduler", "workflow": WF_NAME, "pipeline": args.pipeline, "ok": False}
     try:
+        if args.pipeline == "novel":
+            missing = [k for k, v in NOVEL_API_REQUIRED.items() if not v]
+            invalid = [f"{k}={v}" for k, v in NOVEL_API_REQUIRED.items() if v and not v.startswith("api:")]
+            if not NOVEL_API_BASE:
+                missing.append("NOVEL_API_BASE")
+            if not NOVEL_API_KEY:
+                missing.append("NOVEL_API_KEY")
+            if missing or invalid:
+                bits = []
+                if missing:
+                    bits.append("缺少 " + ", ".join(missing))
+                if invalid:
+                    bits.append("必须使用 api:模型名：" + ", ".join(invalid))
+                raise RuntimeError("小说真实流水线未配置 API 模型；" + "；".join(bits) + "。Mock 只能通过 labs/novel/run_pipeline.py 的 mock dry-run 使用")
         if not TOKEN:
             raise RuntimeError(".env 里没有 SDC_ORCH_TOKEN（调度器回调控制台需要它）")
         ds = DSClient()

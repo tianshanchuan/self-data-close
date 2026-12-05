@@ -53,13 +53,13 @@ const INPUTS = path.join(DATA, "inputs");
 const PROJECTS_DIR = path.join(DATA, "projects");
 const PROJECTS_FILE = path.join(DATA, "projects.json");
 // 「同步主线到 DolphinScheduler」可选的流水线，与 jobs.js 里 orchestrate.ds-sync 的 pipeline 选项、scripts/ds_sync.py 保持一致
-const SYNC_PIPELINES = ["mainline", "recipe", "smoke", "surround", "grok", "arith"];
+const SYNC_PIPELINES = ["mainline", "recipe", "smoke", "surround", "grok", "arith", "novel"];
 const VENV_PY = path.join(WORK, ".venv", "bin", "python");
 const STATE_FILE = path.join(DATA, "state.json");
 const DS_API = process.env.DS_API || "http://127.0.0.1:12345";
 const DS_UI = process.env.DS_UI || "http://localhost:25333/dolphinscheduler/ui/";
 const DS_USER = process.env.DS_USER || "admin";
-const DS_PASS = process.env.DS_PASS || "dolphinscheduler123";
+const DS_PASS = process.env.DS_PASS || "";  // 不设默认口令：未配置时请写 .env
 const TRINO_URL = process.env.TRINO_URL || "http://127.0.0.1:8090";
 const REST_URL = process.env.ICEBERG_REST_URL || "http://127.0.0.1:8181";
 const JUPYTER_URL = process.env.JUPYTER_URL || "http://127.0.0.1:8890";
@@ -836,6 +836,23 @@ async function snapshotAssets(live, run, job) {
   }
 
   for (const spec of job.assets || []) {
+    // spec.kind：table（Iceberg/Trino 直查，默认）| ledger（账本表格预览）| model（adapter 清单 + loss 曲线）
+    const specKind = spec.kind || "table";
+    // 非 table 的逻辑资产也指向本次版本的真实产物目录，并带上文件数/大小/预览 SQL；
+    // 否则台账里会出现 files=0、bytes=0、engine=null 的空行。
+    let assetPath = path.relative(ROOT, nodeRoot);
+    let files = [];
+    let bytes = 0;
+    let q = { engine: spec.engine || (specKind === "table" ? "trino" : null), sql: spec.sql || null };
+    if (specKind !== "table") {
+      const vroot = path.join(nodeRoot, `v${version}`);
+      assetPath = path.relative(ROOT, vroot);
+      files = fs.existsSync(vroot) ? scanFiles(vroot) : [];
+      for (const f of files) {
+        try { bytes += fs.statSync(f).size; } catch { /* 忽略 */ }
+      }
+      if (files.length) q = assetSql(assetKind(files, spec.name), vroot, files);
+    }
     assets.push({
       id: `${project.id}-${job.stage}-${job.id}-v${version}-${spec.name}`.replace(/[^\w.-]+/g, "-"),
       projectId: project.id,
@@ -843,16 +860,17 @@ async function snapshotAssets(live, run, job) {
       node: job.id,
       nodeTitle: job.title,
       name: spec.name,
-      kind: "table",
+      kind: specKind,
       version,
       createdAt: new Date().toISOString(),
       runId: run.runId,
-      path: path.relative(ROOT, nodeRoot),
-      files: 0,
-      bytes: 0,
-      engine: "trino",
-      sql: spec.sql,
-      note: spec.note || "Trino 直查",
+      // table 资产指向 Iceberg 表；文件类资产指向本次版本的产物目录，预览时在里面找 parquet / 曲线
+      path: assetPath,
+      files: files.length,
+      bytes,
+      engine: q.engine,
+      sql: q.sql,
+      note: spec.note || (specKind === "table" ? "Trino 直查" : ""),
     });
     added += 1;
   }
@@ -1102,8 +1120,9 @@ async function assetPreview(asset) {
       const text = readHead(abs, 16000).toString("utf8");
       return { ok: true, ...base, text };
     }
-    if (asset.kind === "dataset") {
-      const pq = files.find((f) => f.endsWith(".parquet"));
+    if (asset.kind === "dataset" || asset.kind === "ledger") {
+      const pq = files.find((f) => (asset.kind === "ledger" ? /ledger\.parquet$/.test(f) : f.endsWith(".parquet")))
+        || files.find((f) => f.endsWith(".parquet"));
       const card = files.find((f) => /\.(md|txt)$/.test(f));
       const duck = pq ? await runDuckQuery({ file: pq, limit: 50 }) : { ok: true, columns: [], rows: [] };
       return {
@@ -1115,6 +1134,111 @@ async function assetPreview(asset) {
         rows: duck.rows || [],
         error: duck.ok ? "" : duck.error,
       };
+    }
+    if (String(asset.kind || "").startsWith("novel-")) {
+      const findFile = (name) => files.find((f) => path.basename(f) === name) || null;
+      const readJson = (f) => {
+        try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; }
+      };
+      const readJsonl = (f, limit = 40) => {
+        try {
+          return fs.readFileSync(f, "utf8").split("\\n").filter((x) => x.trim()).slice(0, limit).map((x) => JSON.parse(x));
+        } catch { return []; }
+      };
+      const table = async (f, title) => {
+        if (!f) return null;
+        const q = await runDuckQuery({ file: f, limit: 50 });
+        return { title, file: path.basename(f), columns: q.columns || [], rows: q.rows || [], error: q.ok ? "" : q.error || "" };
+      };
+      const documents = [];
+      const tables = [];
+      const samples = [];
+      const addJson = (name, meta) => { const f = findFile(name); if (f) documents.push({ title: name, value: readJson(f), ...(meta || {}) }); };
+      const addText = (name, limit = 12000, meta) => { const f = findFile(name); if (f) documents.push({ title: name, text: readHead(f, limit).toString("utf8"), ...(meta || {}) }); };
+      if (asset.kind === "novel-baseline") {
+        addJson("baseline.json", {
+          role: "结果汇总（基座自评）", source: "n0 脚本写入",
+          detail: "每本书的困惑度、探针答对率、CMMLU 答对率都在这里。注意：基座的逐题回答没有单独存文件，只有判分后的汇总数字。"
+        });
+        addText("probes.jsonl", 8000, {
+          role: "探针题目（考卷）", source: "探针模型 API 按 P9 提示词从章节生成",
+          detail: "每行一道事实问答题，含 question / answer / source_quote。这是拿来考基座的题目，不是基座写的答案。"
+        });
+        addText("cmmlu_subset.jsonl", 8000, {
+          role: "通用题库（考卷）", source: "公开 CMMLU 数据集，脚本从镜像下载后抽样",
+          detail: "每行一道四选一常识题，与小说无关。只用来查训练有没有把通用能力练废。"
+        });
+        addJson("summary.json", {
+          role: "运行记录", source: "n0 脚本写入",
+          detail: "本次运行的参数、输入输出 sha256、耗时和 warnings。"
+        });
+        addText("review.md", 12000, {
+          role: "人读摘要", source: "n0 脚本写入",
+          detail: "关键数字表和 warnings 的 Markdown 版本。"
+        });
+      } else if (asset.kind === "novel-replay") {
+        addText("replay.txt", 6000, {
+          role: "CPT 用的通用语料", source: "n_replay.py 写出",
+          detail: "每行一段，段内没有换行。n6 按行读，取最后 5% 行做 val_replay.bin，其余按 8:2 与小说窗口混。"
+        });
+        addJson("report.json", {
+          role: "语料统计", source: "n_replay.py 写出",
+          detail: "维基/SkyPile 各自字数与实际占比、去重与截断统计、按 A 组窗口数算出的所需 replay token。"
+        });
+        addJson("summary.json"); addText("review.md");
+      } else if (asset.kind === "novel-ingest") {
+        tables.push(await table(findFile("chapters.parquet"), "清洗后的章节 chapters.parquet"));
+        addJson("summary.json"); addText("removed.jsonl", 8000); addText("review.md");
+      } else if (asset.kind === "novel-manifest") {
+        addJson("split_manifest.json"); addJson("summary.json"); addText("review.md");
+      } else if (asset.kind === "novel-table") {
+        const pq = files.find((f) => f.endsWith(".parquet"));
+        tables.push(await table(pq, path.basename(pq || "table.parquet")));
+        addJson("summary.json"); addText("review.md");
+      } else if (asset.kind === "novel-ledger") {
+        for (const name of ["ledger.parquet", "events.parquet", "entities.parquet"]) tables.push(await table(findFile(name), name));
+        addJson("audit_result.json"); addJson("summary.json"); addText("audit_sample.jsonl", 12000); addText("review.md");
+      } else if (asset.kind === "novel-cpt") {
+        addJson("manifest.json"); addJson("summary.json"); addText("review.md");
+      } else if (asset.kind === "novel-sft") {
+        for (const name of ["train.jsonl", "dev.jsonl", "test_trap.jsonl", "test_natural.jsonl", "ood_trap.jsonl"]) {
+          const f = findFile(name);
+          if (f) samples.push({ title: name, rows: readJsonl(f, 30), total: fs.readFileSync(f, "utf8").split("\\n").filter((x) => x.trim()).length });
+        }
+        addJson("cell_counts.json"); addJson("summary.json"); addText("review.md"); addText("trap_audit.jsonl", 12000);
+      } else if (asset.kind === "novel-gate" || asset.kind === "novel-report") {
+        for (const name of ["gate_report.json", "report.json", "summary.json"]) addJson(name);
+        for (const name of ["gate_report.md", "report.md", "review.md"]) addText(name);
+        const csv = files.find((f) => /cells(_ood)?\\.csv$/.test(path.basename(f)));
+        tables.push(await table(csv, csv ? path.basename(csv) : "cells.csv"));
+      }
+      return { ok: true, ...base, files: fileList(80), documents: documents.filter(Boolean), tables: tables.filter(Boolean), samples };
+    }
+    if (asset.kind === "model") {
+      // 模型资产的预览：训练曲线（train_curve.jsonl 的最近若干点）+ adapter / best 的文件清单
+      const curves = files.filter((f) => /train_curve\.jsonl$/.test(f)).slice(0, 5);
+      const curve = [];
+      let curveFrom = "";
+      for (const f of curves) {
+        try {
+          const rows = fs.readFileSync(f, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+          const pts = rows
+            .filter((r) => Number.isFinite(r.train_loss))
+            .map((r) => ({ step: r.step, loss: r.train_loss, val: Number.isFinite(r.val_novel_loss) ? r.val_novel_loss : null }));
+          if (pts.length > curve.length) {
+            curve.length = 0;
+            curve.push(...pts.slice(-200));
+            curveFrom = path.relative(abs, f);
+          }
+        } catch {
+          /* 曲线坏了不影响文件清单 */
+        }
+      }
+      const keep = files.filter((f) => /(adapter_config\.json|adapter_model|config\.json|train_curve\.jsonl)$/.test(path.basename(f)));
+      return { ok: true, ...base, files: keep.slice(0, 40).map((f) => ({
+        name: path.relative(abs, f), bytes: fs.statSync(f).size,
+        url: `/api/assets/${asset.id}/file?rel=${encodeURIComponent(path.relative(abs, f))}`,
+      })), curve, curveFrom, total: files.length };
     }
     if (["jsonl", "json", "csv", "parquet"].includes(asset.kind)) {
       const target = isDir ? files.find((f) => /\.(parquet|jsonl|json|csv)$/i.test(f)) : abs;
@@ -1462,13 +1586,18 @@ function startJob(job, extraEnv, params, inputs, preNotes, defaulted) {
   fs.mkdirSync(run.artifactsDir, { recursive: true });
   fs.mkdirSync(run.inputsDir, { recursive: true });
   const cwd = job.cwd === "dataclose" ? WORK : ROOT;
+  const runtimeEnv = Object.fromEntries(Object.entries(extraEnv || {}).map(([k, v]) => [k, typeof v === "string" ? v
+    .replace(/\$\{PROJ\}/g, ROOT)
+    .replace(/\$\{DATACLOSE\}/g, WORK)
+    .replace(/\$\{INPUTS\}/g, run.inputsDir)
+    .replace(/\$\{ARTIFACTS\}/g, run.artifactsDir) : v]));
   const cmd = expandCmd(job.cmd, { artifacts: run.artifactsDir, inputs: run.inputsDir });
   // 参数在 source env.sh 之后再导出一次：shell 环境或 env.sh 里同名的通用变量（LIMIT / SEED / BATCH…）不能覆盖卡片参数。
   // 值已在入口校验（数字或受限字符集），可安全放进单引号。
   const paramExports = (job.params || [])
     .map((d) => d.key.toUpperCase())
-    .filter((K) => extraEnv && extraEnv[K] != null)
-    .map((K) => `export ${K}='${String(extraEnv[K]).replace(/'/g, "")}';`)
+    .filter((K) => runtimeEnv && runtimeEnv[K] != null)
+    .map((K) => `export ${K}='${String(runtimeEnv[K]).replace(/'/g, "")}';`)
     .join(" ");
   const script = `source "${path.join(WORK, "env.sh")}" >/dev/null 2>&1 || true; ${paramExports} cd "${cwd}"; ${cmd}`;
 
@@ -1486,7 +1615,7 @@ function startJob(job, extraEnv, params, inputs, preNotes, defaulted) {
   const env = {
     ...process.env,
     ...(job.env || {}),
-    ...(extraEnv || {}),
+    ...(runtimeEnv || {}),
     PYTHONUNBUFFERED: "1",
     PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`,
     DATACLOSE_DIR: WORK,
@@ -1667,6 +1796,11 @@ async function finishRun(live, status, code, note) {
     const pid = live.run.projectId || "default";
     launchPipelineReport(pid, "chain-arith", "算术涌现曲线结束后自动汇总总报告").catch((e) => console.error(`[pipeline] 算术涌现总报告失败：${e.message}`));
   }
+  // 小说长程状态追踪的闭环最后一步是对比报告。同理，站点上分开跑完时自动出一份总报告。
+  if (live.run.status === "success" && live.run.jobId === "novel.compare" && !(live.run.orch && live.run.orch.instance)) {
+    const pid = live.run.projectId || "default";
+    launchPipelineReport(pid, "chain-novel", "小说 B0~B3 对比结束后自动汇总总报告").catch((e) => console.error(`[pipeline] 小说总报告失败：${e.message}`));
+  }
   for (const sub of live.subs) {
     try {
       sub(null, { end: true, status: live.run.status });
@@ -1828,7 +1962,33 @@ async function health(force) {
   return value;
 }
 
-// ── 数据盘点 ────────────────────────────────────────────────────────
+function inputOptions(projectId) {
+  const root = projectInputs(projectId || "default");
+  const files = [], dirs = [];
+  const walk = (dir, rel) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.name.startsWith(".")) continue;
+      const abs = path.join(dir, e.name);
+      const r = rel ? path.join(rel, e.name) : e.name;
+      if (e.isDirectory()) {
+        dirs.push({ value: "${INPUTS}/" + r.split(path.sep).join("/"), label: r.split(path.sep).join("/") });
+        walk(abs, r);
+      } else if (e.isFile()) {
+        let bytes = 0;
+        try { bytes = fs.statSync(abs).size; } catch { /* 忽略 */ }
+        const label = r.split(path.sep).join("/");
+        files.push({ value: "${INPUTS}/" + label, label, bytes, ext: path.extname(e.name).toLowerCase(), group: path.dirname(label) === "." ? "inputs" : path.dirname(label) });
+      }
+    }
+  };
+  walk(root, "");
+  files.sort((a, b) => a.label.localeCompare(b.label));
+  dirs.sort((a, b) => a.label.localeCompare(b.label));
+  return { files: files.slice(0, 2000), dirs: dirs.slice(0, 500) };
+}
+
 function walkFiles(root, filter) {
   let files = 0;
   let bytes = 0;
@@ -2228,7 +2388,7 @@ function buildCodeCatalog() {
     map.set(rel, e);
   };
   for (const j of JOBS) {
-    const m = String(j.cmd).match(/(?:"|')?([^"'\s]*(?:scripts?|projects|datasets)\/[^"'\s]+\.(?:py|sh))(?:"|')?/);
+    const m = String(j.cmd).match(/(?:"|')?([^"'\s]*(?:scripts?|projects|datasets|labs)\/[^"'\s]+\.(?:py|sh))(?:"|')?/);
     if (!m) continue;
     let rel = m[1].replace("${PROJ}/", "").replace("${DATACLOSE}/", "");
     if (rel.startsWith("datasets/")) continue; // 下载脚本属于固定管道
@@ -3316,6 +3476,39 @@ async function orchestrationOf(projectId, instanceId, workflowCode) {
   return { reachable: true, dsProjectCode: String(pc), ui: DS_UI, workflows, workflow: curWf ? curWf.code : null, instances: instList, instance: pick || null, nodes, report, reportRunning: pick ? pipelineReportRunning(projectId, pick.id) : null };
 }
 
+// 启动 DS 工作流的唯一入口：按钮和旧版 /run 都走同一套上线、互斥与启动参数校验。
+async function startDsWorkflow(projectId, workflowCode) {
+  const o = await orchestrationOf(projectId);
+  const wf = (o.workflows || []).find((w) => w.code === String(workflowCode || "")) || (o.workflows || [])[0];
+  if (!wf) throw Object.assign(new Error(o.note || "本项目在调度器里没有可运行的工作流"), { status: 400 });
+  if (wf.release !== "ONLINE") throw Object.assign(new Error(`工作流「${wf.name}」未上线（${wf.release}）`), { status: 400 });
+  const busy = (o.instances || []).find((x) => x.workflow === wf.code && /RUNNING|SUBMITTED|READY|SERIAL_WAIT|DELAY/.test(String(x.state)));
+  if (busy) throw Object.assign(new Error(`工作流「${wf.name}」已有实例 #${busy.id} 在运行（${busy.state}），等它结束再启动`), { status: 409 });
+  const form = new URLSearchParams({
+    processDefinitionCode: wf.code, scheduleTime: "", failureStrategy: "END", warningType: "NONE", warningGroupId: "0",
+    execType: "START_PROCESS", taskDependType: "TASK_POST", runMode: "RUN_MODE_SERIAL", processInstancePriority: "MEDIUM",
+    workerGroup: "default", dryRun: "0", testFlag: "0",
+  }).toString();
+  const data = await dsJson(`/projects/${o.dsProjectCode}/executors/start-process-instance`, {
+    method: "POST", body: form, headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
+  return { workflow: wf, dsProjectCode: o.dsProjectCode, data };
+}
+
+// 首次使用项目时，先由控制台作业把项目绑定的链路同步成 DS 工作流。
+// 返回同步运行号而不是阻塞 HTTP 请求，前端在同步完成后再次调用 launch 即可启动。
+function startOrchestrationSync(projectId) {
+  const job = JOB_MAP.get("orchestrate.ds-sync");
+  if (!job) throw Object.assign(new Error("同步主线作业不存在"), { status: 500 });
+  const running = state.runs.find((r) => r.jobId === job.id && r.status === "running" && (r.projectId || "default") === projectId);
+  if (running) return running;
+  if (isBusy(job, projectId)) throw Object.assign(new Error("同步主线正在运行，等它结束再试"), { status: 409 });
+  const pipeline = (getProject(projectId) || {}).pipeline || "mainline";
+  const run = startJob(job, { projectId, PIPELINE: pipeline }, { pipeline }, [], [`一键启动：先同步 ${pipeline} 工作流`], []);
+  saveState();
+  return run;
+}
+
 // ── 流水线总报告：一次工作流实例 = 一份带版本的报告（资产 pipeline.report/vN）──────────────
 const PIPE_JOB = "pipeline.report";
 const PIPE_CACHE = new Map(); // assetId -> 报告摘要（报告版本不可变）
@@ -3512,16 +3705,64 @@ async function buildArithChainManifest(projectId) {
     },
   };
 }
-// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底 / 站点上的 Grokking、算术涌现闭环都走这里
-// instanceId: 调度器实例号；"chain" = 站点上的 Grokking 闭环；"chain-arith" = 站点上的算术涌现闭环
+// 小说长程状态追踪（项目C）：n6 之后的步骤用「run 名」串起来，不是输入版本——
+// B2 的 cpt_run 必须指向某次 CPT，B3 的 sft_run 必须指向 B2，对比报告必须引用同一套 B1/B2/B3。
+// 卡片没有声明 inputs（产物按 ${ARTIFACTS}/novel/<step> 落盘），所以这里按 params 判定血缘。
+function latestNovelChain(projectId) {
+  const mine = (jobId) => state.runs.filter((r) => r.jobId === jobId && r.status === "success" && (r.projectId || "default") === projectId)
+    .slice().sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || "")));
+  const P = (r, k, d) => String((r && r.params && r.params[k]) || d);
+  const sftB2 = mine("novel.sft").filter((r) => P(r, "init", "base") === "cpt");
+  for (const cpt of mine("novel.cpt-train")) {
+    const b2 = sftB2.find((r) => P(r, "cpt_run", "") === P(cpt, "run_name", "r1"));
+    if (!b2) continue;
+    const b3 = mine("novel.dpo").find((r) => P(r, "sft_run", "b2") === P(b2, "run_name", "b2"));
+    if (!b3) continue;
+    const cmp = mine("novel.compare").find((r) => P(r, "b2_run", "b2") === P(b2, "run_name", "b2") && P(r, "b3_run", "b3") === P(b3, "run_name", "b3"));
+    if (!cmp) continue;
+    const b1 = mine("novel.sft").find((r) => P(r, "init", "base") === "base" && P(r, "run_name", "b1") === P(cmp, "b1_run", "b1"));
+    return {
+      mix: mine("novel.cpt-mix")[0] || null, build: mine("novel.sft-build")[0] || null, gate: mine("novel.gate")[0] || null,
+      b1: b1 || null, cpt, b2, b3, cmp,
+    };
+  }
+  return null;
+}
+async function buildNovelChainManifest(projectId) {
+  const chain = latestNovelChain(projectId);
+  if (!chain) throw new Error("还没有一套串得起来的小说闭环（CPT → B2 → B3 → 对比，且 B2 的 cpt_run、B3 的 sft_run、对比的 b2_run/b3_run 指的都是同一次运行）");
+  let wf = { code: "novel-local", name: `sdc-novel-${projectId}` };
+  try {
+    const o = await orchestrationOf(projectId, "none");
+    const hit = (o.workflows || []).find((w) => w.name === wf.name);
+    if (hit) wf = { code: hit.code, name: hit.name };
+  } catch {
+    /* 调度器不可达时仍按工作流名归到这条小说流水线 */
+  }
+  const tasks = [
+    ["novel-cpt-mix", chain.mix], ["novel-sft-build", chain.build], ["novel-gate", chain.gate], ["novel-sft-b1", chain.b1],
+    ["novel-cpt-train", chain.cpt], ["novel-sft-b2", chain.b2], ["novel-dpo", chain.b3], ["novel-compare", chain.cmp],
+  ].map(([name, run], i) => manifestTaskFromRun(name, i, run));
+  return {
+    projectId, root: ROOT, workflow: wf, terminal: true, tasks, previous: null, history: [], caseRuns: [], builtAt: new Date().toISOString(),
+    instance: {
+      id: "n" + chain.cpt.runId.slice(0, 8), state: "SUCCESS", startTime: (chain.mix || chain.b1 || chain.cpt).startedAt, endTime: chain.cmp.endedAt,
+      note: "这些步骤是在站点上分别运行的，不是调度器实例。总报告按 run 名把它们串成一次闭环；B0 由 novel.sft --b0 单独跑，没跑时对比报告会标「缺 B0」。",
+    },
+  };
+}
+// 统一入口：DS 报告节点 / 控制台手动 / 失败兜底 / 站点上的 Grokking、算术涌现、小说闭环都走这里
+// instanceId: 调度器实例号；"chain" = 站点上的 Grokking 闭环；"chain-arith" = 算术涌现闭环；"chain-novel" = 小说状态追踪闭环
 async function launchPipelineReport(projectId, instanceId, source) {
   const job = JOB_MAP.get(PIPE_JOB);
   if (!job) throw new Error("作业 pipeline.report 不存在");
-  const chainKind = String(instanceId) === "chain" ? "grok" : String(instanceId) === "chain-arith" ? "arith" : null;
+  const chainKind = String(instanceId) === "chain" ? "grok" : String(instanceId) === "chain-arith" ? "arith" : String(instanceId) === "chain-novel" ? "novel" : null;
   const chain = chainKind !== null;
   if (!chain && !/^\d+$/.test(String(instanceId || ""))) throw new Error("需要工作流实例号");
   if (isBusy(job, projectId)) throw Object.assign(new Error("流水线总报告正在生成，等它结束再试"), { status: 409 });
-  const man = chainKind === "arith" ? await buildArithChainManifest(projectId) : chain ? await buildGrokChainManifest(projectId) : await buildPipelineManifest(projectId, instanceId);
+  const man = chainKind === "arith" ? await buildArithChainManifest(projectId)
+    : chainKind === "novel" ? await buildNovelChainManifest(projectId)
+      : chain ? await buildGrokChainManifest(projectId) : await buildPipelineManifest(projectId, instanceId);
   const fileKey = chain ? man.instance.id : String(instanceId);
   // 清单写到项目目录下按实例号命名（命令按 ${INSTANCE} 取），每次生成前覆盖为最新
   const dir = path.join(projectDir(projectId), "pipeline_manifests");
@@ -3850,16 +4091,25 @@ async function route(req, res) {
       const v = has ? given[k] : d.default;
       if (!has) defaulted.push(k);
       if (v === undefined || v === null) continue;
-      if (d.type === "text") {
+      if (d.type === "text" || d.type === "path") {
         const s = String(v).trim();
-        if (/[^A-Za-z0-9._\/\-:@+,]/.test(s) || s.length > 120) { paramErrors.push(`${d.label || k}：只允许字母、数字和 . _ / - : @ + ,（≤120 字符），收到「${s.slice(0, 40)}」`); continue; }
+        const badPath = d.type === "path" && s && (!s.startsWith("${INPUTS}/") || s.includes("..") || /[\r\n\0]/.test(s));
+        const badText = d.type === "text" && (d.allowUnicode ? /[\r\n\0"'`$]/.test(s) : /[^A-Za-z0-9._\/\-:@+,]/.test(s));
+        if (badPath || badText || s.length > 240) {
+          const why = d.type === "path" ? "路径必须来自项目 inputs 目录"
+            : d.allowUnicode ? "不能包含换行、引号或 $" : "只能包含字母数字和 ._/-:@+,";
+          paramErrors.push(`${d.label || k}：${why}，长度不超过 240 字符，收到「${s.slice(0, 60)}」`);
+          continue;
+        }
         extraEnv[k.toUpperCase()] = s;
         extraParams[k] = extraEnv[k.toUpperCase()];
         continue;
       }
       if (d.type === "choice") {
+        // 选项可能是数字（如 votes 的 [2, 1]），表单传来的是字符串，统一按字符串比较
         const s = String(v).trim();
-        if (!(d.options || []).includes(s)) { paramErrors.push(`${d.label || k}：只能是 ${(d.options || []).join(" / ")}，收到「${s}」`); continue; }
+        const opts = (d.options || []).map((x) => String(x));
+        if (!opts.includes(s)) { paramErrors.push(`${d.label || k}：只能是 ${(d.options || []).join(" / ")}，收到「${s}」`); continue; }
         extraEnv[k.toUpperCase()] = s;
         extraParams[k] = s;
         continue;
@@ -3894,6 +4144,7 @@ async function route(req, res) {
           if (done) target = String(done.id);
           else if (latestGrokChain(extraEnv.projectId)) target = "chain"; // 站点上跑完的 Grokking 闭环，没有调度器实例
           else if (latestArithChain(extraEnv.projectId)) target = "chain-arith"; // 站点上跑完的算术涌现闭环
+          else if (latestNovelChain(extraEnv.projectId)) target = "chain-novel"; // 站点上跑完的小说状态追踪闭环
           else return sendError(res, 400, "没有已结束的工作流实例可出报告");
         }
         const run = await launchPipelineReport(extraEnv.projectId, target, orchTag ? "调度器报告节点" : "控制台手动");
@@ -3997,7 +4248,8 @@ async function route(req, res) {
       const size = sizeOf(expanded);
       return { path: expanded, exists: size.files > 0, files: size.files, bytes: size.bytes };
     });
-    return sendJson(res, 200, { ok: true, run, logTail: tail, logTailFrom, artifacts });
+    return sendJson(res, 200, { ok: true, run, logTail: tail, logTailFrom, artifacts,
+      assets: readAssets(run.projectId || "default").filter((a) => a.runId === run.runId).map((a) => ({ id: a.id, name: a.name, kind: a.kind, path: a.path, files: a.files, bytes: a.bytes, note: a.note })) });
   }
 
   // 重新生成 LLM 解读（配置密钥后无需重跑作业）
@@ -4223,6 +4475,12 @@ async function route(req, res) {
     }
   }
 
+  // 项目输入文件 / 目录选项（卡片 path 参数使用 ${INPUTS}/ 相对路径，运行时绑定到本次运行输入快照）
+  if (req.method === "GET" && p === "/api/input-options") {
+    const pid = url.searchParams.get("project") || "default";
+    if (!getProject(pid)) return sendError(res, 404, "项目不存在");
+    return sendJson(res, 200, { ok: true, projectId: pid, ...inputOptions(pid) });
+  }
   // 盘点
   if (req.method === "GET" && p === "/api/inventory") {
     return sendJson(res, 200, { ok: true, inventory: inventory() });
@@ -4555,8 +4813,11 @@ async function route(req, res) {
     }
   }
   const orchRunMatch = p.match(/^\/api\/projects\/([\w-]+)\/orchestration\/run$/);
-  if (req.method === "POST" && orchRunMatch) {
-    if (!getProject(orchRunMatch[1])) return sendError(res, 404, "项目不存在");
+  const orchLaunchMatch = p.match(/^\/api\/projects\/([\w-]+)\/orchestration\/launch$/);
+  if (req.method === "POST" && (orchRunMatch || orchLaunchMatch)) {
+    const match = orchRunMatch || orchLaunchMatch;
+    const projectId = match[1];
+    if (!getProject(projectId)) return sendError(res, 404, "项目不存在");
     let body = {};
     try {
       body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
@@ -4564,23 +4825,18 @@ async function route(req, res) {
       /* 空请求体 */
     }
     try {
-      const o = await orchestrationOf(orchRunMatch[1]);
-      const wf = (o.workflows || []).find((w) => w.code === String(body.workflow || "")) || (o.workflows || [])[0];
-      if (!wf) return sendError(res, 400, o.note || "本项目在调度器里没有可运行的工作流");
-      if (wf.release !== "ONLINE") return sendError(res, 400, `工作流「${wf.name}」未上线（${wf.release}）`);
-      const busy = (o.instances || []).find((x) => x.workflow === wf.code && /RUNNING|SUBMITTED|READY|SERIAL_WAIT|DELAY/.test(String(x.state)));
-      if (busy) return sendError(res, 409, `工作流「${wf.name}」已有实例 #${busy.id} 在运行（${busy.state}），等它结束再启动`);
-      const form = new URLSearchParams({
-        processDefinitionCode: wf.code, scheduleTime: "", failureStrategy: "END", warningType: "NONE", warningGroupId: "0",
-        execType: "START_PROCESS", taskDependType: "TASK_POST", runMode: "RUN_MODE_SERIAL", processInstancePriority: "MEDIUM",
-        workerGroup: "default", dryRun: "0", testFlag: "0",
-      }).toString();
-      await dsJson(`/projects/${o.dsProjectCode}/executors/start-process-instance`, {
-        method: "POST", body: form, headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      });
-      return sendJson(res, 200, { ok: true, workflow: wf.name });
+      // /run 保持兼容：直接启动已同步的定义；/launch 每次先幂等同步，避免项目里的旧定义漏掉新节点或旧参数。
+      if (orchLaunchMatch && body.sync !== false) {
+        const current = await orchestrationOf(projectId);
+        const busy = (current.instances || []).find((x) => /RUNNING|SUBMITTED|READY|SERIAL_WAIT|DELAY|DISPATCH/.test(String(x.state)));
+        if (busy) throw Object.assign(new Error(`工作流已有实例 #${busy.id} 在运行（${busy.state}），等它结束再启动`), { status: 409 });
+        const syncRun = startOrchestrationSync(projectId);
+        return sendJson(res, 200, { ok: true, phase: "syncing", pipeline: (getProject(projectId) || {}).pipeline || "mainline", syncRun: { runId: syncRun.runId, status: syncRun.status, startedAt: syncRun.startedAt } });
+      }
+      const launched = await startDsWorkflow(projectId, body.workflow);
+      return sendJson(res, 200, { ok: true, phase: "started", workflow: launched.workflow.name, workflowCode: launched.workflow.code });
     } catch (e) {
-      return sendError(res, 502, `调度器启动失败：${e.message}`);
+      return sendError(res, e.status || (orchLaunchMatch ? 502 : 502), orchLaunchMatch ? e.message : `调度器启动失败：${e.message}`);
     }
   }
   // DS 会话状态

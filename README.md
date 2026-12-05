@@ -2,14 +2,14 @@
 
 闭环数据全链路控制台：把「采集 → 存储 → 挖掘筛选 → 清洗标注 → 训练集 → 训练 → 评测仿真 → 监控回流」八站能力收进一个可交互的 Web 系统，编排调度直连本机 DolphinScheduler。
 
-- 位置：`.`
+- 位置：本仓库根目录（克隆到你自己的路径即可，下文统一用 `<repo>` 表示）
 - 形态：零依赖 Node 服务 + 原生前端（无构建步骤、无 CDN、离线可用）
-- 环境包：默认读取 `../../dataclose`（可用 `DATACLOSE_DIR` 覆盖）
+- 环境包：默认读取 `../dataclose`（可用 `DATACLOSE_DIR` 覆盖）
 
 ## 快速开始
 
 ```bash
-cd "."
+cd <repo>
 node server.js            # 默认 http://127.0.0.1:8400
 ```
 
@@ -18,8 +18,8 @@ node server.js            # 默认 http://127.0.0.1:8400
 先在 dataclose 里把调度器拉起来，编排页才有数据：
 
 ```bash
-cd ../../dataclose
-./start.sh scheduler      # UI http://localhost:25333，账号 admin / dolphinscheduler123
+cd <dataclose>
+./start.sh scheduler      # UI http://localhost:25333，账号见 .env 的 DS_USER / DS_PASS
 ```
 
 可选：`./start.sh lakehouse` 启动 MinIO / Iceberg REST / Spark / Trino（含 Jupyter），存储站的探针才会亮。启动后进入「存储与湖仓」站，可以看到四个服务入口、元数据浏览和 SQL 工作台。
@@ -272,6 +272,9 @@ eval/*.json 评测结果 ──Python 摊平──> iceberg.staging.eval_metrics
 | GET | `/api/projects` | 项目列表（含资产/节点/版本统计） |
 | POST | `/api/projects` | 新建项目 |
 | GET | `/api/projects/:id` | 项目台账：八站进度 + 资产 + 运行 |
+| GET | `/api/projects/:id/orchestration` | 读取 DS 工作流、依赖、实例与节点运行映射 |
+| POST | `/api/projects/:id/orchestration/launch` | 一键启动：缺少工作流时先同步项目链路，再由 DS 按依赖串行 / 并行启动 |
+| POST | `/api/projects/:id/orchestration/run` | 启动已同步的 DS 工作流（兼容入口） |
 | GET | `/api/assets/:id` | 资产详情 |
 | GET | `/api/assets/:id/preview` | 资产预览（表格/图片/文本/视频） |
 | POST | `/api/assets/:id/query` | 对资产执行 SQL（DuckDB 或 Trino） |
@@ -379,3 +382,30 @@ dataset.coco / dataset.extend ─▶ lakehouse.ingest（版本化） ─▶ qual
 - **结论分级**：可信度 12 项检查 → 可信 / 部分可信 / 不可作结论；之上再做生产级认证（编排实例 + 同实例上游 + 上游都是生产级 + 代码干净 + 可信 + 专属规则，见 `lib/grade.js`）。门禁、发布、总报告总判定只认生产级；其余为探索级。
 - **已删除的卡**：`eval.metrics`、`eval.compare`（模拟预测演示，已被真实评测取代）、`spark.minhash`（与 `quality.minhash` 重复）、`clean.yolo-smoke`、`loop.report`（被流水线总报告取代）。
 - **测试**：`scripts/test_all.sh`（语法检查 + `tests/` 单元 / 契约测试）。端到端：`scripts/r10_verify.py`；历史轮次验证脚本归档在 `scripts/dev/`。
+
+## 环境要求
+
+| 依赖 | 版本 | 说明 |
+| --- | --- | --- |
+| Node.js | ≥ 18（建议 22.13+） | 零依赖，无需 `npm install`；`SDC_STORE=sqlite` 需 22.13+，否则自动回退 json |
+| Python | 3.10+ | 仅在跑 `labs/` 下的实验脚本时需要 |
+| 环境包 dataclose | — | 调度器与湖仓栈（DolphinScheduler / MinIO / Trino / Spark），路径由 `DATACLOSE_DIR` 指定 |
+
+配置方式：复制 `.env.example` 为 `.env` 并按需填写。`.env` 已被忽略，不会入库。
+
+```bash
+cp .env.example .env
+# 至少改掉 MINIO_ROOT_PASSWORD / DS_PASS / SDC_ORCH_TOKEN，再填 NOVEL_API_KEY
+```
+
+## 数据与资产声明
+
+本仓库只包含代码、脚本与文档，**不包含**任何数据集、模型权重或运行产物：
+
+- 小说原文、KITTI/NuScenes、COCO 等数据均在 `data/`（外置目录或软链接）下，已忽略；
+- 训练权重（`*.pt` / `*.bin` / `*.safetensors`）、日志（`logs/`）、实验产出（`labs/*/out/`）均已忽略；
+- 若你克隆后自己跑实验，请确认所用数据集（尤其是小说全文）的授权范围，不要将受版权保护的数据推到公开仓库。
+
+## 许可证
+
+[MIT](LICENSE)

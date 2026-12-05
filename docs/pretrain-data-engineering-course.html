@@ -221,7 +221,7 @@ def stats_to_iceberg(df, table):
 <section id="s0">
 <h2><span class="tag">第 0 步</span>环境：沿用 .venv-nu，补几个包</h2>
 <p>如果还没有建环视练习的虚拟环境，先按环视教程第 0 步建好 <code>.venv-nu</code>。然后：</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 pip install -r labs/pretrain/requirements.txt
 python labs/pretrain/p0_check.py
@@ -278,7 +278,7 @@ except Exception as e:  # noqa: BLE001
   <li>FineWeb 来自 CommonCrawl，<code>dump</code> 字段是抓取批次，<code>url</code> 可以提取域名。域名和 dump 是后面配比、分析的重要维度。</li>
   <li>验证集必须在数据处理之前就切出来。如果先过滤再切，验证集会和训练集"一样干净"，看不出过滤的效果。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p1_ingest.py --n 100000 --to-iceberg</code></pre>
 <p class="expect">预期：每 1 万篇打印一次进度；最后打印字符数分位数（中位数约两三千字符）、域名数量和最多的域名、dump 分布。<code>out/01_raw/</code> 里有 5 个分片和 <code>heldout_val.parquet</code>。</p>
@@ -299,7 +299,7 @@ FROM iceberg.pretrain.docs_raw GROUP BY 1 ORDER BY 1;</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_heldout_disjoint</code></td><td>固定验证集和训练候选池没有同一篇文档（按 doc_id），也没有正文完全相同的文档（按 sha1）</td><td>验证集一旦混进训练数据，第 7 步的验证 loss 就会偏低，所有结论都不可信</td></tr><tr><td><code>assert_heldout_size</code></td><td>固定验证集正好 2000 篇</td><td>表为空时，上一条的 join 返回 0 行会"空通过"；这条兜住前提</td></tr><tr><td><code>assert_raw_min_docs</code></td><td>候选池至少 5 万篇</td><td>样本太少，后面的去重率、过滤率统计没有意义</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>doc_id</code> 非空且唯一、<code>sha1</code> 非空、<code>n_chars</code> ≥ 1</td><td>主键和指纹是后面所有关联的基础</td></tr></tbody></table></div>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 1
 cd labs/pretrain/dbt
@@ -384,7 +384,7 @@ if args.to_iceberg:
   <li><b>规则顺序</b>：便宜、命中多的规则放前面，减少后续计算量。</li>
   <li><b>调阈值的依据是抽检</b>：误删多就放宽，漏删多就收紧，每次调整都要重新出漏斗。这就是 JD 说的"持续迭代数据筛选策略"。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p2_heuristic.py --sample 5 --to-iceberg
 open labs/pretrain/out/02_filtered/review.md</code></pre>
@@ -428,7 +428,7 @@ GROUP BY 1 ORDER BY 1;</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_filter_keep_rate</code></td><td>保留率在 50%–98% 之间</td><td>太低说明规则过严或数据源坏了，太高说明规则没起作用</td></tr><tr><td><code>assert_filter_kept_consistent</code></td><td><code>kept</code> 和 <code>removed_by</code> 一致：保留的没有删除原因，被删的写明是哪条规则</td><td>漏斗统计和抽检都依赖 <code>removed_by</code>，它错了报告就错了</td></tr><tr><td><code>assert_filter_no_rule_dominates</code></td><td>单条规则删掉的文档不超过总量 30%</td><td>某条规则一下删掉三成以上，通常是阈值方向写反了</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>doc_id</code> 唯一、<code>kept</code> 非空、三个比例特征在 [0, 1] 内</td><td>特征算错（比如比例超过 1）会让规则判定失真</td></tr></tbody></table></div>
-<p class="note">调阈值以后要重跑这组断言：保留率和"单条规则占比"两条最容易因为调参而越界。</p><pre class="sh"><code>cd &quot;.&quot;
+<p class="note">调阈值以后要重跑这组断言：保留率和"单条规则占比"两条最容易因为调参而越界。</p><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 2
 cd labs/pretrain/dbt
@@ -584,12 +584,12 @@ if args.to_iceberg:
   <li><b>LSH 分段</b>：签名分成 b 段、每段 r 行，只要有一段完全相同就成为候选。相似度为 s 时成为候选的概率是 <code>1 − (1 − s^r)^b</code>，是一条 S 形曲线，拐点约在 <code>(1/b)^(1/r)</code>。b 越大越容易判为重复（召回高），r 越大越严格（精度高）。</li>
   <li>FineWeb 的设置是 5-gram、14 段 × 8 行，拐点约 0.72。</li>
 </ul>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p3_dedup.py --to-iceberg</code></pre>
 <p class="expect">预期：先打印概率曲线，比如 s=0.8 时被判为候选的概率接近 1、s=0.5 时很低；然后是三级各自去掉的篇数和比例；最后是抽检结果：候选对真实 Jaccard 的中位数，以及 &lt; 0.5 的比例（这部分可能是误判）。<code>pairs.md</code> 里有重复对的样例。</p>
 <h3>练习：换参数对比</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p3_dedup.py --bands 20 --rows 5
 python labs/pretrain/p3_dedup.py --bands 9 --rows 13
@@ -727,7 +727,7 @@ FROM iceberg.pretrain.dedup_param_runs ORDER BY ts;</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_dedup_input_is_filtered</code></td><td>去重表正好是第 2 步保留的文档，不多不少</td><td>防止被过滤掉的文档又混回来，或者有文档在中间丢了</td></tr><tr><td><code>assert_dedup_flags_exclusive</code></td><td>精确、URL、MinHash 三个重复标记互斥，且 <code>kept</code> = 三者都为假</td><td>保证各级去重率可以直接相加，统计不重复计算</td></tr><tr><td><code>assert_dedup_cluster_rep_kept</code></td><td>近似重复指向的簇代表必须存在且被保留</td><td>代表被删了，整个簇就一篇不剩，等于误删</td></tr><tr><td><code>assert_dedup_exact_unique_among_kept</code></td><td>保留文档里归一化正文指纹不重复</td><td>核对精确去重确实生效</td></tr></tbody></table></div>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 3
 cd labs/pretrain/dbt
@@ -865,14 +865,14 @@ if args.to_iceberg:
 <p class="note">建议：每个版本都先用 <code>--limit 20000</code> 跑一次，记下耗时做对比；全量只需要用其中一个版本跑一次。三个版本写的是同一个输出目录，后跑的会覆盖先跑的。</p>
 
 <h4>版本 1：单机版</h4>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p4_score.py --limit 20000
 python labs/pretrain/p4_score.py --to-iceberg</code></pre>
 <p class="expect">先 2 万篇跑通，再跑全部并入湖。只有最后一行打印"打分 N/N"的原地进度，10 万篇在 MPS 上约 30–60 分钟。</p>
 
 <h4>版本 2：多进程版（推荐）</h4>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p4_score_parallel.py --limit 20000 --workers 6
 python labs/pretrain/p4_score_parallel.py --workers 6 --fp16 --to-iceberg</code></pre>
@@ -893,14 +893,14 @@ python labs/pretrain/p4_score_parallel.py --workers 6 --fp16 --to-iceberg</code>
 <pre class="sh"><code>brew install openjdk@17
 echo &#x27;export JAVA_HOME=$(/usr/libexec/java_home -v 17)&#x27; &gt;&gt; ~/.zshrc
 source ~/.zshrc</code></pre>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 pip install &quot;pyspark==3.5.*&quot;
 python labs/pretrain/p4_score_spark.py --limit 20000 --workers 6
 python labs/pretrain/p4_score_spark.py --workers 6 --to-iceberg</code></pre>
 <p class="expect">依次打印：① 语言识别的篇数、分区数、耗时和语言分布表；② 质量打分的分区数、设备、耗时；最后是分档统计和总耗时。运行期间打开 <code>http://localhost:4040</code>，在 Spark UI 的 Jobs 和 Stages 页面能看到两个阶段各有几个任务、每个任务多久。</p>
 <p>对比实验：不用 GPU，改成 CPU 上 4 个分区打分，看多分区在 CPU 上能快多少：</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p4_score_spark.py --limit 20000 --device cpu --score-partitions 4</code></pre>
 <div class="tbl"><table>
@@ -956,7 +956,7 @@ ORDER BY avg_edu DESC LIMIT 20;</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_scored_input_is_deduped</code></td><td>打分表的每篇都来自第 3 步保留的文档</td><td>血缘核对：打分的是去重后的数据</td></tr><tr><td><code>assert_scored_edu_int_matches</code></td><td><code>edu_int</code> 等于 <code>edu_score</code> 四舍五入后截到 0–5</td><td>三个版本的脚本都要满足，换版本后可以用它核对后处理</td></tr><tr><td><code>assert_scored_kept_rule</code></td><td><code>kept</code> 只能是"英文且置信度 ≥ 0.65"</td><td>和脚本默认参数一致；改了 <code>--lang-min</code> 这里要同步改</td></tr><tr><td><code>assert_scored_english_share</code></td><td>英文占比 ≥ 90%</td><td>FineWeb 是英文语料，明显偏低说明语言识别或输入有问题</td></tr><tr><td><code>assert_scored_coverage</code></td><td>打分篇数 = 第 3 步保留篇数（<b>警告级</b>）</td><td>用 <code>--limit</code> 只打了一部分时提醒你，第 5 步的高质量数据池会偏小</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>lang_score</code> 在 [0, 1]、<code>edu_int</code> 只能是 0–5</td><td>模型输出异常时第一时间发现</td></tr></tbody></table></div>
-<p class="note">三个版本（单机、多进程、PySpark）跑完后都可以跑这组断言，确认结果合格再继续。</p><pre class="sh"><code>cd &quot;.&quot;
+<p class="note">三个版本（单机、多进程、PySpark）跑完后都可以跑这组断言，确认结果合格再继续。</p><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 4
 cd labs/pretrain/dbt
@@ -1412,7 +1412,7 @@ if __name__ == &quot;__main__&quot;:  # Spark 工作进程会反序列化本文�
 <tr><td><code>edu3</code></td><td>再加 edu ≥ 3</td><td>质量分硬过滤效果如何</td></tr>
 <tr><td><code>mix_edu</code></td><td>按质量分档 60 / 30 / 10 配比</td><td>配比比硬过滤更好还是更差</td></tr>
 </tbody></table></div>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p5_mix.py --tokens 5000000
 cat labs/pretrain/out/05_mix/edu3/card.json</code></pre>
@@ -1425,7 +1425,7 @@ cat labs/pretrain/out/05_mix/edu3/card.json</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_mix_equal_tokens</code></td><td>所有方案的 token 数相同</td><td>第 7 步"只换数据"对比公平的前提</td></tr><tr><td><code>assert_mix_share_deviation</code></td><td>分档配比的实际比例与目标比例偏差 ≤ 2 个百分点</td><td>配比是数据策略的一部分，偏差太大说明某一档数据不够</td></tr><tr><td><code>assert_mix_docs_source_valid</code></td><td>每个方案只用它声称的来源，比如 <code>edu3</code> 只能用 edu ≥ 3 且通过语言检查的文档</td><td>防止筛选条件写错，卡片描述和实际数据对不上</td></tr><tr><td><code>assert_mix_no_heldout_leak</code></td><td>训练文档的正文不能和固定验证集相同</td><td><code>p5_mix.py</code> 已按 sha1 剔除，这里做独立核对</td></tr><tr><td><code>assert_mix_cards_match_docs</code></td><td>卡片里的文档数等于实际文档数</td><td>数据卡片是复现依据，必须和数据一致</td></tr><tr><td><code>assert_mix_bucket_sufficient</code></td><td>每个方案的 token 数达到所有方案的最大值，并给出差额</td><td>直接指出是哪个方案数据池不够、差多少</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>recipe</code> 唯一、<code>doc_ids_sha1</code> 非空</td><td>方案名和指纹是第 7 步追溯数据的依据</td></tr></tbody></table></div>
-<p class="note">第 5 步的断言要跨表关联第 1–4 步的表，所以这里同步 1–5 步。<code>p5_mix.py</code> 这次改了两处：剔除和验证集正文相同的文档；数据卡片里多记一项目标配比 <code>mix_target</code>。<b>旧版本跑出的结果要重跑一次第 5 步</b>，否则配比偏差断言会因为缺少目标比例而失败。</p><pre class="sh"><code>cd &quot;.&quot;
+<p class="note">第 5 步的断言要跨表关联第 1–4 步的表，所以这里同步 1–5 步。<code>p5_mix.py</code> 这次改了两处：剔除和验证集正文相同的文档；数据卡片里多记一项目标配比 <code>mix_target</code>。<b>旧版本跑出的结果要重跑一次第 5 步</b>，否则配比偏差断言会因为缺少目标比例而失败。</p><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 1,2,3,4,5
 cd labs/pretrain/dbt
@@ -1592,7 +1592,7 @@ print(f&quot;固定验证集：{len(val)} 篇 · {len(v):,} token&quot;)
 </ul>
 <h3>运行：先检查，再剔除，再复查</h3>
 <p>第一次换成覆盖率口径时加 <code>--fresh-exclude</code>，清掉旧口径累积的剔除名单（旧名单里大多是误判的页脚文档）：</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p6_decontam.py --fresh-exclude
 open labs/pretrain/out/06_decontam/review.md</code></pre>
@@ -1605,7 +1605,7 @@ open labs/pretrain/out/06_decontam/review.md</code></pre>
   <li>看 <code>cov_target</code> 和 <code>cov_train</code> 哪个高：<code>cov_target</code> 高说明训练文档包含了目标样本的大部分内容（比如完整转载了某道题）；<code>cov_train</code> 高说明训练文档本身很短，大半内容来自目标样本。</li>
 </ul>
 <p>确认后剔除并复查：</p>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p5_mix.py --tokens 5000000
 python labs/pretrain/p6_decontam.py</code></pre>
@@ -1638,7 +1638,7 @@ ORDER BY d.coverage DESC LIMIT 50;</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_no_heldout_contamination</code></td><td>13-gram 检测下，训练文档与固定验证集重叠为 0</td><td>第 1、5 步只防了"完全相同"，这里防"部分重复"</td></tr><tr><td><code>assert_benchmark_contamination_rate</code></td><td>每个公开评测集的污染文档占比 ≤ 0.1%</td><td>超过就要先剔除这些文档，否则评测分数会虚高</td></tr><tr><td><code>assert_decontam_docs_in_recipe</code></td><td>污染明细里的文档都属于被检查的方案</td><td>血缘核对</td></tr><tr><td><code>assert_decontam_coverage_criterion</code></td><td>报告的判定口径是覆盖率，且每篇污染文档的覆盖率都达到阈值</td><td>防止旧口径的结果混进来，口径和结果对不上</td></tr><tr><td><code>assert_decontam_coverage_valid</code></td><td>覆盖率在 [0, 1] 内，且等于两个比例中较大的那个</td><td>核对计算逻辑</td></tr></tbody></table></div>
-<p class="note">剔除并复查到 0 之后再同步和跑断言；第 5 步重跑过，所以 5、6 两步一起同步。</p><pre class="sh"><code>cd &quot;.&quot;
+<p class="note">剔除并复查到 0 之后再同步和跑断言；第 5 步重跑过，所以 5、6 两步一起同步。</p><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 5,6
 cd labs/pretrain/dbt
@@ -1812,7 +1812,7 @@ if exclude:
   <li><b>多种子</b>：单次训练有随机性。差异小的时候，要换 2–3 个种子确认结论稳定。</li>
 </ul>
 <h3>训练（每条命令单独跑，可以分几天完成）</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p7_train.py --recipe raw
 python labs/pretrain/p7_train.py --recipe heuristic
@@ -1822,13 +1822,13 @@ python labs/pretrain/p7_train.py --recipe mix_edu</code></pre>
 <p class="expect">预期：开头打印参数量（约 2000 万，不含位置向量）、本次训练的 token 数（3000 步 × 32 × 256 ≈ 2460 万，约 1.2 个 epoch）和设备；每 250 步打印一次验证 loss，从 10 左右一路下降到 5 上下。</p>
 <p class="note">时间不够时可以把 <code>--steps</code> 降到 1500 先跑一遍看趋势，但所有方案必须用同一个步数。</p>
 <h3>对比</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p7_compare.py --baseline raw
 open labs/pretrain/out/07_ablation/curves.png</code></pre>
 <p class="expect">预期：一张对比表，按验证 loss 从低到高排序，每行有 Δ（相对 raw）、95% 置信区间和结论（显著更好 / 无显著差异 / 显著更差），外加学习曲线图。按公开报告的经验，<code>edu3</code> 通常最好，但验证集来自原始分布，结论不一定和下游评测一致——这一点本身就是值得写进报告的发现。</p>
 <h3>复现稳定性</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p7_train.py --recipe raw --seed 1
 python labs/pretrain/p7_train.py --recipe edu3 --seed 1
@@ -1842,7 +1842,7 @@ python labs/pretrain/p7_compare.py --baseline raw</code></pre>
 <div class="tbl"><table>
 <thead><tr><th>用例</th><th>检查什么</th><th>为什么要查</th></tr></thead>
 <tbody><tr><td><code>assert_ablation_same_config</code></td><td>所有训练的结构、步数、批大小、学习率完全相同</td><td>配置不同，差异就不能归因于数据</td></tr><tr><td><code>assert_ablation_fingerprint_matches</code></td><td>训练记录的数据指纹等于该方案数据卡片的指纹</td><td>证明训练用的就是卡片描述的那份数据</td></tr><tr><td><code>assert_ablation_ci_consistent</code></td><td>置信区间包含点估计，且结论和区间一致</td><td>防止报告里写"显著更好"而区间其实跨了 0</td></tr><tr><td><code>assert_ablation_has_baseline</code></td><td>对比结果里恰好有一个基线</td><td>结论都是相对基线说的</td></tr><tr><td><code>sources.yml 列级</code></td><td><code>final_val_loss</code> 在 0–20 之间、<code>verdict</code> 只能是四种结论之一</td><td>训练发散（loss 变成 NaN 或巨大）时第一时间发现</td></tr></tbody></table></div>
-<p class="note"><code>p7_compare.py</code> 这次新增了 <code>compare.json</code> 输出，入湖后供断言使用；先运行一次 <code>p7_compare.py</code> 再同步。</p><pre class="sh"><code>cd &quot;.&quot;
+<p class="note"><code>p7_compare.py</code> 这次新增了 <code>compare.json</code> 输出，入湖后供断言使用；先运行一次 <code>p7_compare.py</code> 再同步。</p><pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py --steps 5,7
 cd labs/pretrain/dbt
@@ -2228,7 +2228,7 @@ sys.exit(0 if verdict in (&quot;pass&quot;, &quot;warn&quot;) else 3 if verdict 
   <li>在 <code>ds_sync.py</code> 加 <code>PRETRAIN</code>，同步到 DolphinScheduler，触发一次完整实例。</li>
   <li>按上面的检查清单逐项验证。</li>
 </ol>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 lsof -ti tcp:8400 | xargs kill
 node server.js</code></pre>
 <p class="note">这一节先写的是方案。实际落地时如果和控制台现有机制有出入（比如输入钉选的写法、门禁判定的读取方式），以代码为准，并回来更新这里。</p>
@@ -2530,7 +2530,7 @@ log-path: &quot;logs&quot;
 </tbody></table></div>
 
 <h3>一次跑完全部</h3>
-<pre class="sh"><code>cd &quot;.&quot;
+<pre class="sh"><code>cd &quot;<repo>&quot;
 source .venv-nu/bin/activate
 python labs/pretrain/p_lake_sync.py
 cd labs/pretrain/dbt
@@ -2638,7 +2638,7 @@ dbt test --profiles-dir .</code></pre>
 <p class="note">把两个项目连起来的一个练习：在项目 B 第 8 步的结论里判断，缺口是"后训练数据补得不够"，还是"基座能力不够"。比如 0.5B 模型做数学，补了 SFT 数据也提升不大，就属于要反馈给预训练的情况。面试时讲清楚这一点，能说明你理解两个阶段的边界在哪里。</p>
 <h3>十、还没做、但值得补的知识</h3>
 <div class="tbl"><table><thead><tr><th>主题</th><th>是什么</th><th>可以怎么练</th></tr></thead><tbody><tr><td>规模定律（Scaling Laws、Chinchilla）</td><td>参数量和训练 token 数怎么配比最省算力（约 20 token / 参数）</td><td>你的 20M 模型按此约需 4 亿 token，对比现在的 2460 万，说明实验处在"数据不足"区间</td></tr><tr><td>数据重复的收益递减</td><td>同一批数据重复读 4 遍以内接近新数据，之后收益快速下降（Muennighoff 等，2023）</td><td>用第一节建议的 600 步 / 3000 步实验验证</td></tr><tr><td>困惑度过滤</td><td>用小语言模型给文档算困惑度，过高的是乱码、过低的是模板</td><td>在第 4 步加一列 ppl，和 edu_score 对比</td></tr><tr><td>域配比优化（DoReMi 等）</td><td>自动学出各数据来源的最佳比例</td><td>在 mix_edu 之外，按 domain 分档配比再做一组</td></tr><tr><td>分词器的影响</td><td>同样的文本在不同分词器下 token 数不同，token 预算要说明用的哪个分词器</td><td>在数据卡片里记录 tokenizer，对比 GPT-2 和 Qwen 分词器的 token 数</td></tr><tr><td>语义去重（SemDeDup）</td><td>用句向量找"意思相同、措辞不同"的文档</td><td>在第 3 步之后加第 4 级去重，看能再删多少</td></tr><tr><td>PII 和有害内容</td><td>邮箱、电话、身份证号脱敏；有害内容分类器</td><td>参考项目 B 第 2 步的脱敏写法</td></tr><tr><td>数据血缘工具</td><td>OpenLineage、dbt docs 自动生成表间关系图</td><td><code>dbt docs generate && dbt docs serve</code> 看 sources 的血缘</td></tr></tbody></table></div>
-<pre class="sh"><code>cd &quot;./labs/pretrain/dbt&quot;
+<pre class="sh"><code>cd &quot;<repo>/labs/pretrain/dbt&quot;
 source ../../../.venv-nu/bin/activate
 dbt docs generate --profiles-dir .
 dbt docs serve --profiles-dir . --port 8085</code></pre>

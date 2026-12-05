@@ -1,0 +1,18 @@
+# 统一换行，避免 Windows 贡献者提交后整文件 diff
+* text=auto eol=lf
+
+# 明确的二进制文件
+*.pt   binary
+*.bin  binary
+*.parquet binary
+*.safetensors binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
+
+# 脚本的可执行位
+*.sh   text eol=lf
