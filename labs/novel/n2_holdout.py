@@ -209,7 +209,7 @@ def build_manifest(chapters_df, books, val_blocks, block_chapters, buffer):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--chapters", required=True)
+    ap.add_argument("chapters")  # 改为位置参数：卡片侧把上游版本解析结果作为第一个命令行参数传入（IN_CHAPTERS）
     ap.add_argument("--books-csv", required=True)
     ap.add_argument("--val-blocks", type=int, default=2)
     ap.add_argument("--block-chapters", type=int, default=2)

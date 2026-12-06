@@ -59,9 +59,9 @@ def val_windows(chapters, roles, book_ids, ctx, tok):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--chapters", required=True)
-    ap.add_argument("--manifest", required=True)
-    ap.add_argument("--replay-file", required=True)
+    ap.add_argument("chapters")  # 位置参数1：第一上游（IN_CHAPTERS）
+    ap.add_argument("manifest")  # 位置参数2：第二上游（IN_MANIFEST）
+    ap.add_argument("replay_file")  # 位置参数3：第三上游（IN_REPLAY），argparse 自动把中横线转下划线，位置参数名用下划线写法
     ap.add_argument("--recipe", choices=["single_book", "series", "no_replay"], default="series")
     ap.add_argument("--replay-ratio", type=float, default=0.2)
     ap.add_argument("--ctx", type=int, default=E.CTX)

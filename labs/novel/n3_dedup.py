@@ -140,8 +140,8 @@ def chapter_dedup(df, sim, ngram, num_perm):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--chapters", required=True)
-    ap.add_argument("--manifest", required=True)
+    ap.add_argument("chapters")  # 位置参数1：卡片侧第一上游（IN_CHAPTERS）
+    ap.add_argument("manifest")  # 位置参数2：卡片侧第二上游（IN_MANIFEST）
     ap.add_argument("--books-csv", required=True)
     ap.add_argument("--ngram", type=int, default=5)
     ap.add_argument("--num-perm", type=int, default=128)

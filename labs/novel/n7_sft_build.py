@@ -89,9 +89,9 @@ def parse_model_spec(spec, flag):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ledger-dir", required=True)
-    ap.add_argument("--chapters", required=True)
-    ap.add_argument("--manifest", required=True)
+    ap.add_argument("ledger_dir")  # 位置参数1：第一上游（IN_LEDGER）
+    ap.add_argument("chapters")  # 位置参数2：第二上游（IN_CHAPTERS）
+    ap.add_argument("manifest")  # 位置参数3：第三上游（IN_MANIFEST）
     ap.add_argument("--n-samples", type=int, default=6000)
     ap.add_argument("--noop-ratio", type=float, default=0.15)
     ap.add_argument("--nostate-ratio", type=float, default=0.2)

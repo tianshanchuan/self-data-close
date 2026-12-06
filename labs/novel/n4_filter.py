@@ -30,7 +30,7 @@ def features(text):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--chapters", required=True)
+    ap.add_argument("chapters")  # 改为位置参数：卡片侧把上游版本解析结果作为第一个命令行参数传入（IN_CHAPTERS）
     ap.add_argument("--min-cjk", type=float, default=0.6)
     ap.add_argument("--min-chars", type=int, default=300)
     ap.add_argument("--strict-lineage", action="store_true", help="要求 n3 summary 与输入产物指纹一致")

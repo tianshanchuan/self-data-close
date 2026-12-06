@@ -399,8 +399,8 @@ def make_llms(a, mock_fn, model_a, model_b):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--chapters", required=True)
-    ap.add_argument("--manifest", required=True)
+    ap.add_argument("chapters")  # 位置参数1：卡片侧第一上游（IN_CHAPTERS）
+    ap.add_argument("manifest")  # 位置参数2：卡片侧第二上游（IN_MANIFEST）
     ap.add_argument("--extractor-a", required=True)
     ap.add_argument("--extractor-b", required=True)
     ap.add_argument("--max-api-calls", type=int, default=None)

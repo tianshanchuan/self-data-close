@@ -8,7 +8,7 @@
 - 每批先做泄漏检查：x[t]==y[t] 的比例必须低于 0.2，否则立即退出。
 
 用法：
-  python n9_cpt_train.py --mix-dir 06_cpt_mix/series --model Qwen/Qwen3-8B-Base --mode full \
+  python n9_cpt_train.py 06_cpt_mix --model Qwen/Qwen3-8B-Base --mode full \
       --lr 1e-5 --lr-min 1e-6 --warmup 0.05 --wd 0.1 --clip 1.0 --global-batch-seqs 16 --micro-batch 1 \
       --grad-ckpt --eval-frac 0.1 --run-name r1 [--smoke] [--tiny] [--max-steps N]
 
@@ -162,7 +162,7 @@ def aux_eval(model, tok, probes_path, cmmlu_path, device, limit=20):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mix-dir", required=True, help="n6 的产出目录，如 06_cpt_mix/series")
+    ap.add_argument("mix_dir", help="n6 的产出目录（卡片侧由 IN_MIX 注入，位置参数1）")  # 改为位置参数：上游版本解析结果作为第一个命令行参数
     ap.add_argument("--model", default=E.BASE_MODEL)
     ap.add_argument("--mode", choices=["full", "lora"], default="full")
     ap.add_argument("--lora-r", type=int, default=64)
