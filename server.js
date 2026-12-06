@@ -4252,6 +4252,73 @@ async function route(req, res) {
       assets: readAssets(run.projectId || "default").filter((a) => a.runId === run.runId).map((a) => ({ id: a.id, name: a.name, kind: a.kind, path: a.path, files: a.files, bytes: a.bytes, note: a.note })) });
   }
 
+  // 作业历史输出汇总：供查看输出抽屉的三级折叠树使用。
+  // 注意：无论流水线触发还是非流水线（卡片单独运行）触发，snapshotAssets() 都会把产物快照进
+  // projects/{id}/assets/{stage}/{jobId}/v{版本号}/ 并登记进 assets.json（同一套全局递增版本号）——
+  // job.produces 指向的 projects/{id}/artifacts/... 只是运行期工作区中转站，会被下一次运行覆盖，不是真正的产出位置。
+  // 所以这里两类都从 assets 台账读，只按 run.orch 是否存在分组（「流水线产出」「非流水线产出」只是分类标签，不是真实目录层级）。
+  // 真实目录层级：分类（标签）→ 版本目录（nodeRoot/v{n}）→ 按磁盘真实结构递归展开的子目录/文件树（直接 readdirSync，不经台账里的多条资产记录分别展开再拼接，避免同一文件被多条资产记录重复数出来；systemJunk 过滤 .DS_Store 等噪音）。
+  const jobOutputsMatch = p.match(/^\/api\/jobs\/([\w.\-]+)\/outputs$/);
+  if (req.method === "GET" && jobOutputsMatch) {
+    const jobId = jobOutputsMatch[1];
+    const job = JOB_MAP.get(jobId);
+    if (!job) return sendError(res, 404, "作业不存在");
+    const projectId = url.searchParams.get("project") || "default";
+    const project = getProject(projectId);
+    if (!project) return sendError(res, 404, "项目不存在");
+
+    const nodeAssets = readAssets(projectId).filter((a) => a.node === jobId);
+    const pipelineVersions = new Map(); // version -> { version, runId, createdAt, files: [] }
+    const nonPipelineVersions = new Map(); // 同结构：非流水线触发的版本各自独立保留，不做「只留最新」的裁剪
+    const nodeRoot = path.join(projectAssetsRoot(projectId), job.stage, jobId); // v{n} 的真实父目录
+    const SYS_JUNK = /^(\.DS_Store|Thumbs\.db|\.localized)$/i; // 系统噪音文件，不是产出数据，过滤掉
+    for (const a of nodeAssets) {
+      const r = runById(a.runId);
+      const isPipeline = Boolean(r && r.orch && r.orch.instance);
+      const bucket = isPipeline ? pipelineVersions : nonPipelineVersions;
+      const key = a.version || 0;
+      const dirPath = path.join(nodeRoot, `v${key}`); // 这个版本在磁盘上的真实完整目录
+      if (!bucket.has(key)) bucket.set(key, { version: key, runId: a.runId, createdAt: a.createdAt, absDir: dirPath, dirPath: path.relative(ROOT, dirPath), pathToAssetId: new Map() });
+      // 同一版本下常有多条资产记录指向重叠路径（如一条指向子目录、一条指向版本根），按「资产路径」而非资产 id 登记，
+      // 后面按磁盘真实路径找文件时用这张表反查 assetId（给文件标出可预览），不再用资产记录自己的 scanFiles 结果去拼文件列表
+      bucket.get(key).pathToAssetId.set(path.resolve(ROOT, a.path), a.id);
+    }
+    // 递归读出版本目录在磁盘上的真实树（目录保留嵌套层级，不拍平），每一层都可折叠展开；
+    // 文件/目录能否预览靠 pathToAssetId 反查——某个节点的绝对路径正好等于某条资产记录登记的路径时才带 assetId
+    const buildRealTree = (absPath, relRoot, pathToAssetId) => {
+      let entries;
+      try { entries = fs.readdirSync(absPath, { withFileTypes: true }); } catch { return []; }
+      const nodes = [];
+      for (const e of entries.sort((x, y) => x.name.localeCompare(y.name))) {
+        if (SYS_JUNK.test(e.name)) continue; // 过滤系统噪音文件/目录
+        const abs = path.join(absPath, e.name);
+        const assetId = pathToAssetId.get(path.resolve(abs));
+        if (e.isDirectory()) {
+          nodes.push({ type: "dir", name: e.name, path: path.relative(ROOT, abs), id: assetId, children: buildRealTree(abs, relRoot, pathToAssetId) });
+        } else {
+          let bytes = 0;
+          try { bytes = fs.statSync(abs).size; } catch { /* 忽略 */ }
+          nodes.push({ type: "file", name: e.name, path: path.relative(ROOT, abs), bytes, id: assetId });
+        }
+      }
+      return nodes;
+    };
+    const expandVersionDir = (g) => {
+      const tree = buildRealTree(g.absDir, g.dirPath, g.pathToAssetId);
+      return { version: g.version, runId: g.runId, createdAt: g.createdAt, dirPath: g.dirPath, tree };
+    };
+    const pipeline = [...pipelineVersions.values()].sort((x, y) => (y.version || 0) - (x.version || 0)).map(expandVersionDir);
+    const nonPipeline = [...nonPipelineVersions.values()].sort((x, y) => (y.version || 0) - (x.version || 0)).map(expandVersionDir);
+
+    return sendJson(res, 200, {
+      ok: true,
+      jobId,
+      projectId,
+      pipeline,
+      nonPipeline,
+    });
+  }
+
   // 重新生成 LLM 解读（配置密钥后无需重跑作业）
   const llmMatch = p.match(/^\/api\/runs\/([\w\-]+)\/conclusion\/llm$/);
   if (req.method === "POST" && llmMatch) {

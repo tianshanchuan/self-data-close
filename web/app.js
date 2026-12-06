@@ -125,6 +125,10 @@ const ICON = {
   refresh: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5V5h-2.5"/></svg>',
   arrow: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 8h9M9 4l4 4-4 4"/></svg>',
   close: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  // 查看输出抽屉的 Finder 风格树：折叠箭头（随 <details open> 用 CSS 旋转）、文件夹、文件
+  caret: '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 3l6 5-6 5"/></svg>',
+  folder: '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M1.5 4.2c0-.66.54-1.2 1.2-1.2h3.1c.33 0 .64.14.87.38l.9.9h5.7c.66 0 1.2.54 1.2 1.2v6.3c0 .66-.54 1.2-1.2 1.2H2.7c-.66 0-1.2-.54-1.2-1.2z"/></svg>',
+  file: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M4 1.5h5.5L12.5 4.5V14.5H4z"/><path d="M9.3 1.5V4.8H12.5" stroke-linejoin="round"/></svg>',
 };
 
 // ── 状态与工具 ───────────────────────────────────────────────────
@@ -994,8 +998,8 @@ function jobCardHTML(job, opts = {}) {
     ${opts.seq && opts.seq.par.length ? `<div class="orch-par-row" title="工作流依赖图里与本节点互不为祖先或后代的节点：${esc(opts.seq.par.map((x) => String(x).padStart(2, "0")).join("、"))}">与 ${esc(orchRangeLabel(opts.seq.par))} 并排</div>` : ""}
     <p class="job-blurb" title="${esc(job.blurb)}">${esc(job.blurb)}</p>
     <div class="job-meta">${job.timeout ? `<span class="chip chip-mono">上限 ${job.timeout}s</span>` : ""}</div>
-    ${jobParamsHTML(job)}
     ${jobConfigHTML(job)}
+    ${jobParamsHTML(job)}
     ${jobFlowHTML(job)}
     ${actions}
     ${aux}
@@ -2902,6 +2906,24 @@ function closeOutputDrawer() {
   if (bd) bd.classList.remove("is-open");
   setTimeout(() => { el.remove(); bd?.remove(); }, 220);
 }
+// 隐藏查看输出抽屉但不销毁 DOM（点预览时用这个，而不是 closeOutputDrawer）：保留里面所有 <details> 的展开/折叠状态，
+// 这样「返回」时能看到和刚才一模一样的页面，不是重新请求数据、重新渲染成默认折叠态
+function hideOutputDrawer() {
+  const root = document.getElementById("drawer-root");
+  const el = root.querySelector(".output-drawer");
+  const bd = root.querySelector(".drawer-backdrop.output-backdrop");
+  if (el) el.classList.remove("is-open");
+  if (bd) bd.classList.remove("is-open");
+}
+// 把 hideOutputDrawer 隐藏的抽屉重新显示出来，原样恢复，不重新加载；若已被彻底关闭（DOM 不在了）则返回 false，调用方可退回重新打开
+function showOutputDrawer() {
+  const root = document.getElementById("drawer-root");
+  const el = root.querySelector(".output-drawer");
+  const bd = root.querySelector(".drawer-backdrop.output-backdrop");
+  if (!el) return false;
+  requestAnimationFrame(() => { if (bd) bd.classList.add("is-open"); el.classList.add("is-open"); });
+  return true;
+}
 let outputReq = 0;
 async function openRunOutputs(runId, jobId) {
   closeDrawer();
@@ -2923,22 +2945,80 @@ async function openRunOutputs(runId, jobId) {
   requestAnimationFrame(() => { backdrop.classList.add("is-open"); el.classList.add("is-open"); });
   const req = ++outputReq;
   try {
-    const d = await getJSON(`/api/runs/${encodeURIComponent(runId)}`);
+    const [d, out] = await Promise.all([
+      getJSON(`/api/runs/${encodeURIComponent(runId)}`),
+      getJSON(`/api/jobs/${encodeURIComponent(jobId)}/outputs?project=${encodeURIComponent(state.currentProjectId)}`).catch(() => null), // 旧作业/异常情况下新接口可能缺失，退回只展示本次运行数据
+    ]);
     if (req !== outputReq) return;
     const body = el.querySelector("[data-output-body]");
-    const assets = d.assets || [];
-    const declared = d.artifacts || [];
-    const assetHTML = assets.length
-      ? `<section class="asset-section"><h3 class="panel-title">可查看的输出目录</h3><div class="output-assets">${assets.map((a) => `<div class="output-asset"><div><b>${esc(a.name)}</b><p class="muted">${esc(a.kind)} · ${esc(a.path || "")} · ${a.files || 0} 个文件 · ${fmtBytes(a.bytes || 0)}</p><p class="muted">${esc(a.note || "按输出类型打开预览")}</p></div><button class="btn btn-primary btn-sm" data-output-asset="${esc(a.id)}" type="button">打开目录</button></div>`).join("")}</div></section>`
-      : `<div class="empty"><b>还没有版本化输出</b><p>该运行没有生成可入账的输出目录。可以查看下面的声明路径或打开日志。</p></div>`;
-    const declaredHTML = declared.length ? `<section class="asset-section"><h3 class="panel-title">作业声明的输出</h3><div class="io-list">${declared.map((a) => `<div class="io-item"><span class="io-path">${esc(a.path)}</span><span class="io-val">${a.exists ? `${a.files} 个文件 · ${fmtBytes(a.bytes)}` : "未生成"}</span></div>`).join("")}</div></section>` : "";
-    body.innerHTML = assetHTML + declaredHTML;
-    body.querySelectorAll("[data-output-asset]").forEach((b) => b.addEventListener("click", () => { const id = b.dataset.outputAsset; closeOutputDrawer(); openAsset(id, "preview"); }));
+    if (!out) {
+      // 新接口不可用时，退回旧的「本次运行资产 + 声明路径」平铺展示，保证功能不中断
+      const assets = d.assets || [];
+      const declared = d.artifacts || [];
+      body.innerHTML = (assets.length
+        ? `<section class="asset-section"><h3 class="panel-title">本次运行的输出</h3><div class="output-assets">${assets.map((a) => `<div class="output-asset"><div><b>${esc(a.name)}</b><p class="muted">${esc(a.kind)} · ${esc(a.path || "")} · ${a.files || 0} 个文件 · ${fmtBytes(a.bytes || 0)}</p></div><button class="btn btn-primary btn-sm" data-output-asset="${esc(a.id)}" type="button">打开目录</button></div>`).join("")}</div></section>`
+        : `<div class="empty"><b>还没有版本化输出</b></div>`)
+        + (declared.length ? `<section class="asset-section"><h3 class="panel-title">作业声明的输出</h3><div class="io-list">${declared.map((a) => `<div class="io-item"><span class="io-path">${esc(a.path)}</span><span class="io-val">${a.exists ? `${a.files} 个文件 · ${fmtBytes(a.bytes)}` : "未生成"}</span></div>`).join("")}</div></section>` : "");
+      body.querySelectorAll("[data-output-asset]").forEach((b) => b.addEventListener("click", () => { const id = b.dataset.outputAsset; hideOutputDrawer(); openAsset(id, "preview", { runId, jobId }); })); // 隐藏而不销毁，返回时原样恢复
+      return;
+    }
+    body.innerHTML = renderOutputTree(out);
+    body.querySelectorAll("[data-output-asset]").forEach((b) => b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); const id = b.dataset.outputAsset; hideOutputDrawer(); openAsset(id, "preview", { runId, jobId }); })); // preventDefault 避免触发所在 <details> 的展开/折叠；隐藏而不销毁，传 backTo 让预览能原样返回
   } catch (e) {
     if (req === outputReq) el.querySelector("[data-output-body]").innerHTML = `<div class="wb-error"><b>读取输出失败</b><p>${esc(e.message)}</p></div>`;
   }
 }
-async function openAsset(assetId, mode) {
+
+// 「查看输出」抽屉的三级折叠树：一级 流水线产出/非流水线产出（分类标签，非磁盘真实路径）
+// → 二级 版本目录（显示磁盘上的完整真实路径，而不是只显示 v4 这种短名）→ 三级 该目录下的真实文件（完整文件名+扩展名）
+function renderOutputTree(out) {
+  const pipeline = out.pipeline || [];
+  const nonPipeline = out.nonPipeline || [];
+  // 统计一棵真实子树里的目录数/文件数，用于版本行的汇总文案（递归，不拍平）
+  const countTree = (nodes) => nodes.reduce((acc, n) => {
+    if (n.type === "dir") { const c = countTree(n.children || []); return { dirs: acc.dirs + 1 + c.dirs, files: acc.files + c.files }; }
+    return { dirs: acc.dirs, files: acc.files + 1 };
+  }, { dirs: 0, files: 0 });
+  // 文件行（末级）：图标 + 完整文件名（带扩展名，单行截断）+ 大小（靠右，不参与撑宽）——磁盘真实文件名，点击可预览的才带 data-output-asset
+  const fileRow = (f) => `<div class="fs-row fs-file"${f.id ? ` data-output-asset="${esc(f.id)}" title="点击预览"` : ""}><span class="fs-icon">${ICON.file}</span><span class="fs-name" title="${esc(f.name)}">${esc(f.name)}</span><span class="fs-size">${f.bytes != null ? fmtBytes(f.bytes) : ""}</span></div>`;
+  // 子目录行：按磁盘真实层级递归展开，而不是把所有文件拍平挂在版本节点下——这样 03_dedup 这种嵌套目录会单独显示一层
+  // function 声明相互递归不受定义顺序限制（会被提升），避免 const 箭头函数的前向引用报错
+  function treeHTML(nodes) { return nodes.length ? nodes.map((n) => (n.type === "dir" ? subDirRow(n) : fileRow(n))).join("") : `<p class="io-empty">空目录</p>`; }
+  function subDirRow(n) { const c = countTree(n.children || []); return dirRow({ open: false, name: n.name, sub: `${c.dirs} 个子目录 · ${c.files} 个文件`, body: treeHTML(n.children || []), assetId: n.id }); }
+  // 版本目录行（二级）：折叠箭头 + 文件夹图标 + 真实完整路径，次要信息换行显示，绝不横向撑宽；
+  // summary 整行只负责展开/折叠（原生 <details> 行为），预览改成旁边独立的小按钮，否则点目录名会被预览点击劫持、打不开子目录
+  const dirRow = (opts) => `
+      <details class="fs-dir" ${opts.open ? "open" : ""}>
+        <summary class="fs-row fs-dir-head">
+          <span class="fs-caret">${ICON.caret}</span><span class="fs-icon">${ICON.folder}</span>
+          <span class="fs-name-wrap"><span class="fs-name" title="${esc(opts.name)}">${esc(opts.name)}</span><span class="fs-sub">${esc(opts.sub)}</span></span>
+          ${opts.assetId ? `<button class="fs-preview-btn" data-output-asset="${esc(opts.assetId)}" type="button" title="预览该目录">预览</button>` : ""}
+        </summary>
+        <div class="fs-children">${opts.body}</div>
+      </details>`;
+  // 一级分类行：只是分组标签，不是真实目录层级——不用文件夹图标，避免被误认成磁盘上真实存在的一层目录
+  const categoryRow = (opts) => `
+      <details class="fs-category" ${opts.open ? "open" : ""}>
+        <summary class="fs-row fs-category-head">
+          <span class="fs-caret">${ICON.caret}</span>
+          <span class="fs-name-wrap"><span class="fs-name">${esc(opts.name)}</span><span class="fs-sub">${esc(opts.sub)} · 分类标签，非磁盘路径</span></span>
+        </summary>
+        <div class="fs-children fs-category-children">${opts.body}</div>
+      </details>`;
+  // 版本目录名直接用磁盘上的完整相对路径（g.dirPath），子节点按 g.tree 的真实层级递归渲染（不拍平、不重复）
+  const versionGroupHTML = (versions, emptyText) => versions.length
+    ? versions.map((g, idx) => { const c = countTree(g.tree || []); return dirRow({
+        open: idx === 0,
+        name: g.dirPath,
+        sub: `${g.createdAt ? new Date(g.createdAt).toLocaleString() : ""} · ${c.dirs} 个子目录 · ${c.files} 个文件`,
+        body: treeHTML(g.tree || []),
+      }); }).join("")
+    : `<p class="io-empty">${esc(emptyText)}</p>`;
+  const pipelineHTML = versionGroupHTML(pipeline, "暂无流水线产出：该作业还没有被流水线调度触发过");
+  const nonPipelineHTML = versionGroupHTML(nonPipeline, "暂无非流水线产出：该作业还没有被单独调度运行过");
+  return `<div class="fs-tree">${categoryRow({ open: true, name: "流水线产出", sub: `${pipeline.length} 个版本`, body: pipelineHTML })}${categoryRow({ open: false, name: "非流水线产出", sub: `${nonPipeline.length} 个版本`, body: nonPipelineHTML })}</div>`;
+}
+async function openAsset(assetId, mode, backTo) {
   closeDrawer();
   closeAssetDrawer();
   closeCodeDrawer();
@@ -2952,6 +3032,8 @@ async function openAsset(assetId, mode) {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", "数据资产");
+  // backTo 只在从「查看输出」抽屉点预览打开时才有值，带了就显示「返回」按钮回到那个抽屉；其余入口（卡片列表等）调用 openAsset 不传则不显示
+  const backBtn = backTo ? `<button class="btn btn-quiet" id="asset-back" type="button">← 返回输出目录</button>` : "";
   el.innerHTML = `
     <div class="drawer-head">
       <div class="drawer-title-wrap">
@@ -2961,7 +3043,7 @@ async function openAsset(assetId, mode) {
       <button class="btn btn-quiet drawer-close" id="asset-close" type="button" aria-label="关闭">${ICON.close}</button>
     </div>
     <div class="drawer-body" id="asset-body"><p class="io-empty">正在读取资产…</p></div>
-    <div class="drawer-foot"><button class="btn btn-quiet" id="asset-close2" type="button">关闭</button></div>`;
+    <div class="drawer-foot">${backBtn}<button class="btn btn-quiet" id="asset-close2" type="button">关闭</button></div>`;
   root.appendChild(el);
   requestAnimationFrame(() => {
     backdrop.classList.add("is-open");
@@ -2969,6 +3051,15 @@ async function openAsset(assetId, mode) {
   });
   el.querySelector("#asset-close").addEventListener("click", closeAssetDrawer);
   el.querySelector("#asset-close2").addEventListener("click", closeAssetDrawer);
+  if (backTo) el.querySelector("#asset-back").addEventListener("click", () => {
+    document.removeEventListener("keydown", assetEscHandler);
+    const restored = showOutputDrawer(); // 先同步把输出抽屉的 is-open 加回去，避免下面移除资产抽屉时出现「drawer-root 下暂时没有任何 is-open 元素」的竞态窗口
+    el.classList.remove("is-open");
+    const bd0 = root.querySelector(".drawer-backdrop:not(.output-backdrop)");
+    if (bd0) bd0.classList.remove("is-open");
+    setTimeout(() => { el.remove(); bd0?.remove(); }, 220); // 只移除资产抽屉自己的 DOM，不碰 drawer-root 里的其它抽屉（尤其是刚恢复显示的输出抽屉）
+    if (!restored) openRunOutputs(backTo.runId, backTo.jobId); // 兜底：输出抽屉 DOM 已经不存在了（例如被彻底关闭过），才退回重新打开
+  });
   document.addEventListener("keydown", assetEscHandler);
 
   const myReq = ++assetReq;
@@ -3227,6 +3318,35 @@ function setMain(html) {
   if (window.scrollY !== pageY) window.scrollTo(0, pageY);
 }
 
+// 可折叠表格：默认只渲染前 collapsedN 行，<details> 展开后渲染到 expandedN 行，可再折叠回默认行数——用原生 details/summary，无需额外 JS 绑定
+// 可折叠表格：只渲染一份 <table>（最多 expandedN 行），超出 collapsedN 的行默认 display:none；
+// 折叠/展开只是切换同一批 <tr> 的显示隐藏，不会出现两份重复表格占两块地方
+let tableToggleSeq = 0;
+function collapsibleTableHTML(cols, rows, opts) {
+  const collapsedN = (opts && opts.collapsedN) || 5;
+  const expandedN = (opts && opts.expandedN) || 100;
+  if (!cols.length) return "";
+  const visibleRows = rows.slice(0, expandedN);
+  if (visibleRows.length <= collapsedN) { // 总行数本就不超过默认行数，没必要提供展开/折叠按钮
+    const body = visibleRows.map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`).join("");
+    return `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  }
+  const tid = `tbl-toggle-${++tableToggleSeq}`; // 每个表格一个唯一 id，toggle 按钮只控制自己这张表的隐藏行
+  const body = visibleRows.map((r, i) => `<tr${i >= collapsedN ? ` class="row-extra" data-tbl="${tid}" hidden` : ""}>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`).join("");
+  return `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>
+    <button class="table-toggle-btn" type="button" data-table-toggle="${tid}" data-collapsed-text="展开查看前 ${visibleRows.length} 行（共 ${rows.length} 行）" data-expanded-text="折叠回默认 ${collapsedN} 行">展开查看前 ${visibleRows.length} 行（共 ${rows.length} 行）</button>`;
+}
+// 展开/折叠按钮的点击委托：挂在 document 上一次即可覆盖所有已渲染和之后新渲染的表格，避免每次 renderAssetBody 都要重新绑定
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-table-toggle]");
+  if (!btn) return;
+  const tid = btn.dataset.tableToggle;
+  const expanding = btn.getAttribute("aria-expanded") !== "true";
+  document.querySelectorAll(`tr.row-extra[data-tbl="${tid}"]`).forEach((tr) => { tr.hidden = !expanding; });
+  btn.setAttribute("aria-expanded", expanding ? "true" : "false");
+  btn.textContent = expanding ? btn.dataset.expandedText : btn.dataset.collapsedText;
+});
+
 function renderAssetBody() {
   const box = document.getElementById("asset-body");
   if (!box) return;
@@ -3291,15 +3411,7 @@ function renderAssetBody() {
   } else if (p.kind === "dataset") {
     const cols = (p.columns || []).map((c) => c.name);
     const rows = p.rows || [];
-    const body = rows
-      .slice(0, 100)
-      .map((r) => `<tr>${r.map((v) => `<td class="mono">${v === null ? '<span class="result-null">NULL</span>' : esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</td>`).join("")}</tr>`)
-      .join("");
-    previewHTML = `${p.card ? `<pre class="asset-text">${esc(p.card)}</pre>` : ""}${
-      cols.length
-        ? `<div class="table-wrap"><table class="table result-table"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`
-        : ""
-    }${(p.files || []).length ? `<div class="io-list">${p.files.map((f) => `<div class="io-item"><span class="io-path">${esc(f.name)}</span><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div>` : ""}`;
+    previewHTML = `${p.card ? `<pre class="asset-text">${esc(p.card)}</pre>` : ""}${collapsibleTableHTML(cols, rows, { collapsedN: 5, expandedN: 100 })}${(p.files || []).length ? `<div class="io-list">${p.files.map((f) => `<div class="io-item"><span class="io-path">${esc(f.name)}</span><span class="io-val">${fmtBytes(f.bytes)}</span></div>`).join("")}</div>` : ""}`;
   } else if (String(p.kind || "").startsWith("novel-")) {
     const tableHTML = (t) => {
       if (!t) return "";
@@ -4214,7 +4326,13 @@ function closeDrawer() {
     state.drawer.es.close();
     state.drawer.es = null;
   }
-  document.getElementById("drawer-root").innerHTML = "";
+  // 只清理日志抽屉自己的元素（靠固定 id 精确定位，#drawer-log 所在的 <aside> 和 #drawer-backdrop），
+  // 不要无条件清空整个 drawer-root——这会连带删掉其它正隐藏着、等待恢复的抽屉（例如「查看输出」点预览时被 hideOutputDrawer 隐藏但还没销毁的 DOM）
+  const log = document.getElementById("drawer-log");
+  const logEl = log ? log.closest(".drawer") : null;
+  if (logEl) logEl.remove();
+  const logBd = document.getElementById("drawer-backdrop");
+  if (logBd) logBd.remove();
   state.drawer.runId = null;
 }
 

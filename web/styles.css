@@ -614,6 +614,15 @@ pre { margin: 0; }
 .result-table td { font-family: var(--font-mono); font-size: var(--fs-label); white-space: nowrap; }
 .result-null { color: var(--muted); }
 
+/* 可折叠表格：同一张 <table>，折叠时只是把超出默认行数的 <tr> 隐藏（hidden 属性），不是渲染两份表格 */
+.table-toggle-btn {
+  margin-top: 4px; padding: 2px 0; border: none; background: none;
+  cursor: pointer; font-size: var(--fs-label); color: var(--signal); text-align: left;
+}
+.table-toggle-btn:hover { text-decoration: underline; }
+.table-toggle-btn::before { content: "▸ "; }
+.table-toggle-btn[aria-expanded="true"]::before { content: "▾ "; }
+
 /* ── 观测 ─────────────────────────────────────────────────────── */
 .probe-table td { font-size: var(--fs-ui); }
 .filter-row { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-bottom: var(--sp-3); }
@@ -2163,6 +2172,58 @@ a.cdot:hover { transform: scale(1.25); }
 .output-assets { display: grid; gap: var(--sp-2); }
 .output-asset { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--line); background: var(--surface); border-radius: 4px; }
 .output-asset p { margin: 2px 0 0; overflow-wrap: anywhere; }
+
+/* 查看输出抽屉：Mac Finder 风格的三级折叠树（一级 流水线产出/非流水线产出 → 二级 版本号/固定目录 → 三级 文件）
+   设计要点：每行只有「箭头+图标+名称」在一行，次要信息（时间/数量/大小）放在名称下方的小字里，
+   绝不与名称横向并排——这样文字再长也只会截断，不会把行撑宽。层级靠左侧缩进体现，不靠边框卡片堆叠。 */
+.fs-tree { font-size: var(--fs-body); }
+.fs-dir > summary.fs-dir-head { list-style: none; }
+.fs-dir > summary.fs-dir-head::-webkit-details-marker { display: none; }
+
+.fs-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px var(--sp-2); border-radius: 4px; min-width: 0;
+}
+.fs-dir-head { cursor: pointer; user-select: none; }
+.fs-category-head { cursor: pointer; user-select: none; }
+.fs-dir-head:hover, .fs-file:hover { background: var(--hover, rgba(0, 0, 0, 0.04)); }
+.fs-file[data-output-asset] { cursor: pointer; }
+.fs-file:not([data-output-asset]) { cursor: default; }
+
+.fs-caret {
+  flex: none; display: grid; place-items: center; width: 14px; color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.fs-dir[open] > .fs-dir-head .fs-caret { transform: rotate(90deg); }
+.fs-category[open] > .fs-category-head .fs-caret { transform: rotate(90deg); }
+.fs-icon { flex: none; display: grid; place-items: center; color: var(--ink-soft); }
+
+.fs-name-wrap { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+.fs-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.fs-dir-head .fs-name { font-weight: 500; }
+.fs-sub { color: var(--muted); font-size: var(--fs-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 一级分类（流水线产出/非流水线产出）：弱化样式，明确它只是分组标签，不是文件夹——不缩进图标位，字号略小、颜色更淡 */
+.fs-category > summary.fs-category-head { list-style: none; }
+.fs-category > summary.fs-category-head::-webkit-details-marker { display: none; }
+.fs-category-head .fs-name { font-weight: 600; font-size: var(--fs-body); color: var(--ink-soft); text-transform: none; }
+.fs-category + .fs-category { margin-top: var(--sp-2); }
+.fs-category-children { padding-top: 2px; }
+
+.fs-file .fs-name { flex: 1; }
+.fs-file .fs-size { flex: none; color: var(--muted); font-size: var(--fs-label); padding-left: var(--sp-2); }
+.fs-preview-btn { /* 目录行末尾的小预览按钮：不抢焦点，不影响 summary 的展开/折叠点击区域 */
+  flex: none; margin-left: auto; padding: 1px 8px; font-size: var(--fs-label);
+  border: 1px solid var(--line); border-radius: 3px; background: var(--paper); color: var(--ink-soft);
+  cursor: pointer;
+}
+.fs-preview-btn:hover { background: var(--hover, rgba(0, 0, 0, 0.04)); color: var(--ink); }
+
+/* 缩进：一级分类自身不缩进（它不是路径的一部分）；二级版本目录相对一级缩进一档；三级文件相对二级再缩进一档 */
+.fs-tree > .fs-category > .fs-children { padding-left: 14px; margin-left: 4px; }
+.fs-tree > .fs-category > .fs-children > .fs-dir > .fs-children { padding-left: 20px; border-left: 1px solid var(--line); margin-left: 10px; }
 .asset-subsection { margin-top: var(--sp-4); }
 .asset-subsection h4 { margin: 0 0 var(--sp-2); color: var(--ink-soft); }
 .asset-doc-meta {
