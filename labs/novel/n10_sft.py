@@ -283,7 +283,10 @@ def main():
         model = build_tiny()
     else:
         from transformers import AutoModelForCausalLM
-        model = AutoModelForCausalLM.from_pretrained(model_name, dtype=torch.bfloat16 if device == "cuda" else torch.float32)
+        # 与 n9 的 load_model 对齐：mps 也用 bf16。MPS 从 torch 2.x 起支持 bf16，
+        # 用 fp32 会让 0.6B 全参权重+梯度+AdamW 多占约 7GB，ctx=2048 时贴着 18GB 上限。
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name, dtype=torch.bfloat16 if device in ("cuda", "mps") else torch.float32)
     model.to(device)
 
     judge = None

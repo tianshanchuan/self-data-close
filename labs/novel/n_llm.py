@@ -8,6 +8,8 @@
 import json
 import os
 import re
+import time
+import urllib.error
 import urllib.request
 
 import n_env as E
@@ -23,23 +25,40 @@ def _cache_path(cache_dir, model, kind, values):
     return os.path.join(cache_dir, key + ".json")
 
 
-def _api_call(model, prompt, temperature):
+def _api_call(model, prompt, temperature, retries=4):
     base = E.cfg("NOVEL_API_BASE") or E.cfg("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
     key = E.cfg("NOVEL_API_KEY") or E.cfg("DEEPSEEK_API_KEY")
     if not base or not key:
         raise NotConfigured("未配置 NOVEL_API_BASE / NOVEL_API_KEY（也可使用 DEEPSEEK_BASE_URL / DEEPSEEK_API_KEY）。API 模型名、密钥和预算需要用户提供，本模块不会自行调用。")
     payload = {"model": model, "temperature": temperature,
                "messages": [{"role": "user", "content": prompt}]}
-    # GLM-5.2 支持关闭思考；glm-5.3-flash 这类强制思考模型要改成 low/high/max 或留空。
+    # GLM-5.2 支持关闭思考；glm-5.3-flash 强制思考，传 disabled/low 会 400（code 1210），必须留空不带该字段。
     thinking = E.cfg("NOVEL_THINKING_TYPE", "disabled")
     if thinking:
         payload["thinking"] = {"type": thinking}
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=body,
-                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=180) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    return data["choices"][0]["message"]["content"]
+    # 账本抽取要跑上万次调用，偶发超时/限流不能让整个作业崩掉：网络错误和 429/5xx 退避重试。
+    last = None
+    for attempt in range(retries):
+        req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=body,
+                                     headers={"Authorization": "Bearer " + key,
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "ignore")[:300]
+            # 400/401/403 是配置或余额问题，重试没有意义，直接抛出可读原因。
+            if e.code in (400, 401, 403) or attempt == retries - 1:
+                raise RuntimeError(f"API {e.code}: {detail}")
+            last = e
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            if attempt == retries - 1:
+                raise
+            last = e
+        time.sleep(2 ** attempt)
+    raise RuntimeError(f"API 调用重试 {retries} 次仍失败：{last}")
 
 
 def parse_json(text):
